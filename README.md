@@ -73,13 +73,24 @@ npm run watch       # 监听模式（仍需在扩展页手动刷新）
 | 文件 | 执行世界 | 职责 |
 |---|---|---|
 | `src/page/probe.ts` | MAIN | 读 `galleryinfo`，调用站点 `url_from_url_from_hash()` 生成图片 URL，postMessage 回传 |
-| `src/content/index.tsx` | ISOLATED | 顶栏按钮、Side Panel/抽屉桥接、过滤调度、**接管 #dl-button**、原版进度条同步、注入隐藏 worker iframe |
-| `src/panel/App.tsx` | ISOLATED | Preact 共享面板（Side Panel 与移动抽屉复用） |
-| `src/sidepanel/index.tsx` | 扩展页 | 桌面常驻侧栏入口 |
+| `src/content/index.tsx` | ISOLATED | 顶栏按钮、注入 Shadow DOM 侧栏、调度过滤/增强/翻译、**接管 #dl-button**、原版进度条同步、注入隐藏 worker iframe |
+| `src/content/filter.ts` | ISOLATED | 类型 / 语言 / 页数 / 黑名单过滤与喜好厌恶高亮，`a & b \| c` 表达式 |
+| `src/content/enhance.ts` | ISOLATED | 标签内联展开、列表页数徽章（IntersectionObserver 懒加载）、预览新标签、跳页输入框 |
+| `src/content/translate.ts` | ISOLATED | UI 字典（不走网络）+ 标签/画师/标题译文注入 |
+| `src/content/reader.ts` | ISOLATED | 在线阅读浮层（捕获阶段接管 `read-online`），顺带修 `#comicImages` 裁切 |
+| `src/content/wheel.ts` | ISOLATED | 滚轮快滑到列表底部自动翻页 |
+| `src/panel/App.tsx` | ISOLATED | Preact 面板（桌面侧栏与移动抽屉复用，6 个 tab） |
+| `src/panel/panel.css` | ISOLATED | 面板样式（注入 Shadow DOM，不受站点 CSS 影响） |
 | `src/worker/index.ts` | 扩展页(iframe) | **下载执行器**：取图、零依赖 ZIP 打包、落盘、AIMD 并发控制、进度广播 |
 | `src/shared/zip.ts` | — | 手写 store 模式 ZIP（图片已压缩，deflate 纯浪费 CPU） |
-| `src/background/index.ts` | SW | 仅轻量编排：DNR 规则、windowId、侧栏打开、页数批量查询 |
+| `src/shared/translate.ts` | 扩展页(iframe) | Bing 主 / Google 备的机器翻译，result 缓存 |
+| `src/shared/types.ts` | — | 设置契约、`DEFAULT_SETTINGS`、消息类型 |
+| `src/shared/settings.ts` | — | `normalizeSettings` 深合并 + clamp + 0.1.x 配置迁移 |
+| `src/background/index.ts` | SW | 仅轻量编排：DNR 规则兜底、windowId、页数批量查询 |
 | `public/rules.json` | DNR | 给 CDN 请求补 `Referer: https://hitomi.la/` |
+
+侧栏是**页内 Shadow DOM**（`aside#hitomi-enhancer-sidebar`），不使用 `chrome.sidePanel`——
+manifest 不申请该权限，工具栏图标也没有 popup，点击无行为，只有悬停标题。
 
 下载执行器通过 content script 注入的**隐藏 iframe**（`web_accessible_resources`）运行，
 拥有完整扩展 API 且不受 SW 回收影响；DNR 的 Referer 补头对它的 fetch 生效。

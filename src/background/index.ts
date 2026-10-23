@@ -69,20 +69,6 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
       sendResponse({ windowId: sender.tab?.windowId ?? null });
       return false;
 
-    case `${CHANNEL}:open-sidepanel`: {
-      const sp = (chrome as unknown as { sidePanel?: { open: (o: { windowId: number }) => Promise<void> } }).sidePanel;
-      const windowId = sender.tab?.windowId;
-      if (!sp || windowId == null) {
-        sendResponse({ ok: false, error: 'sidePanel unavailable' });
-        return false;
-      }
-      void sp.open({ windowId }).then(
-        () => sendResponse({ ok: true }),
-        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
-      );
-      return true;
-    }
-
     case `${CHANNEL}:start-download`:
       // 广播即达 content 注入的 worker iframe，SW 无需转发
       sendResponse({ accepted: true });
@@ -107,7 +93,4 @@ chrome.runtime.onInstalled.addListener(() => {
     if (!cfg.settings) chrome.storage.local.set({ settings: DEFAULT_SETTINGS });
   });
   void ensureRefererRule();
-  const sp = (chrome as unknown as { sidePanel?: { setPanelBehavior: (o: { openPanelOnActionClick: boolean }) => Promise<void> } })
-    .sidePanel;
-  void sp?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
 });
