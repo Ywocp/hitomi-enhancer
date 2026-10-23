@@ -1,0 +1,61 @@
+{
+  "manifest_version": 3,
+  "name": "Hitomi 增强",
+  "version": "0.3.0",
+  "description": "页内常驻侧栏、筛选高亮、ZIP 批量下载与翻译",
+  "minimum_chrome_version": "114",
+  "permissions": [
+    "storage",
+    "downloads",
+    "declarativeNetRequest",
+    "unlimitedStorage"
+  ],
+  "host_permissions": [
+    "*://*.hitomi.la/*",
+    "*://*.gold-usergeneratedcontent.net/*",
+    "https://translate.googleapis.com/*",
+    "https://translate.google.com/*",
+    "https://edge.microsoft.com/*",
+    "https://api-edge.cognitive.microsofttranslator.com/*",
+    "https://www.bing.com/*",
+    "https://cn.bing.com/*",
+    "https://raw.githubusercontent.com/*",
+    "https://github.com/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["worker.html", "worker.js"],
+      "matches": ["*://*.hitomi.la/*"]
+    }
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*.hitomi.la/*"],
+      "js": ["content.js"],
+      "run_at": "document_end",
+      "all_frames": false
+    },
+    {
+      "matches": ["*://*.hitomi.la/*"],
+      "js": ["probe.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "net",
+        "enabled": true,
+        "path": "rules/rules.json"
+      }
+    ]
+  },
+  "action": {
+    "default_title": "Hitomi 增强"
+  }
+}

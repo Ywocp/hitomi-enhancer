@@ -1,0 +1,494 @@
+import { render } from 'preact';
+import { App } from '../panel/App';
+import css from '../panel/panel.css';
+import { applyFilter, applyHighlight, injectPageCss } from './filter';
+import { applyEnhance, applyDetailPages, resetPages } from './enhance';
+import { applyTranslations } from './translate';
+import { initWheelNav, setWheelNav } from './wheel';
+import { hookReadOnline } from './reader';
+import { loadSettings, normalizeSettings, saveSettings } from '../shared/settings';
+import {
+  CHANNEL,
+  DEFAULT_SETTINGS,
+  type DownloadProgress,
+  type GalleryData,
+  type PageStats,
+  type Settings,
+} from '../shared/types';
+
+const SIDEBAR_ID = 'hitomi-enhancer-sidebar';
+const BTN_ID = 'hitomi-enh-btn';
+const PAGE_STYLE_ID = 'hitomi-enhancer-page-css';
+const DESKTOP_MIN = 1460; // 站点内容固定 1060px，加上侧栏 360 与左右留白，低于此宽度会挤压布局
+const SIDEBAR_WIDTH = 360;
+
+let settings: Settings = structuredClone(DEFAULT_SETTINGS);
+let gallery: GalleryData | null = null;
+let progress: DownloadProgress | null = null;
+let stats: PageStats = { total: 0, visible: 0, types: {}, languages: {} };
+let lastAllHidden = false;
+
+let sidebarEl: HTMLElement | null = null;
+let mountEl: HTMLElement | null = null;
+let drawerOpen = false;
+let anchorPos = { top: 0, left: 0 };
+let cachedWindowId: number | null = null;
+const galleryWaiters: ((g: GalleryData) => void)[] = [];
+
+const isDesktop = (): boolean => window.innerWidth >= DESKTOP_MIN;
+const isReaderPage = (): boolean => /\/(reader|vreader)\//.test(location.pathname) || !!document.querySelector('#comicImages');
+
+// ---------- 探针通信 ----------
+
+window.addEventListener('message', (e) => {
+  if (e.source !== window) return;
+  const d = e.data;
+  if (d?.channel !== CHANNEL || d?.type !== 'hitomi-enhancer:gallery') return;
+  gallery = d as GalleryData;
+  (window as unknown as { __heGallery?: GalleryData }).__heGallery = gallery;
+  galleryWaiters.splice(0).forEach((fn) => fn(gallery!));
+  applyDetailPages(document, gallery);
+  hookReadOnline(settings.enhance.readerOverlay);
+});
+
+function requestGallery(timeout = 1500): Promise<GalleryData | null> {
+  if (gallery && gallery.fileCount > 0) return Promise.resolve(gallery);
+  window.postMessage({ channel: CHANNEL, type: 'hitomi-enhancer:query' }, '*');
+  return new Promise((resolve) => {
+    const t = window.setTimeout(() => resolve(gallery), timeout);
+    galleryWaiters.push((g) => {
+      window.clearTimeout(t);
+      resolve(g);
+    });
+  });
+}
+
+// ---------- 页面级样式（侧栏布局 / sticky / 翻译块） ----------
+
+function injectPageStyle(): void {
+  if (document.getElementById(PAGE_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = PAGE_STYLE_ID;
+  style.textContent = `
+#${SIDEBAR_ID}{position:fixed;z-index:1000;display:none;background:#fff}
+#${SIDEBAR_ID}.he-embedded{display:block;top:0;right:0;width:${SIDEBAR_WIDTH}px;height:100vh}
+#${SIDEBAR_ID}.he-drawer{display:block;top:48px;left:8px;right:8px;height:auto;max-height:calc(100vh - 60px);border-radius:3px;box-shadow:0 6px 20px rgba(0,0,0,.22)}
+body.he-sidebar-on{box-sizing:border-box;padding-right:${SIDEBAR_WIDTH}px}
+@media (max-width:${DESKTOP_MIN - 1}px){body.he-sidebar-on{padding-right:0}}
+body.he-sticky .container{overflow:visible !important}
+body.he-sticky .navbar{position:sticky;top:0;z-index:900}
+/* 译文放进标题内部，跟随标题的字色与内边距，只缩小字号 */
+.he-tr-title{display:block;margin:1px 0 0;font-size:.72em;line-height:1.45;font-weight:400;opacity:.92;text-transform:none;letter-spacing:0;white-space:normal;word-break:break-word}
+`;
+  document.head.appendChild(style);
+}
+
+/** 从站点元素读取真实字体，避免侧栏和页面字形不一致 */
+function adoptSiteFont(shadow: ShadowRoot): void {
+  const font = getComputedStyle(document.body).fontFamily || 'Arial, Helvetica, sans-serif';
+  const style = document.createElement('style');
+  style.textContent = `:host{--he-font:${font}}`;
+  shadow.appendChild(style);
+}
+
+// ---------- 侧栏 ----------
+
+function ensureSidebar(): void {
+  if (sidebarEl?.isConnected && mountEl) return;
+
+  sidebarEl = document.createElement('aside');
+  sidebarEl.id = SIDEBAR_ID;
+  document.body.appendChild(sidebarEl);
+
+  const shadow = sidebarEl.attachShadow({ mode: 'open' });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(css);
+  shadow.adoptedStyleSheets = [sheet];
+  adoptSiteFont(shadow);
+
+  mountEl = document.createElement('div');
+  mountEl.style.height = '100%';
+  shadow.appendChild(mountEl);
+}
+
+function applySidebarLayout(): void {
+  if (!sidebarEl) return;
+  const desktop = isDesktop();
+  const visible = desktop ? settings.ui.sidebarOpen : drawerOpen;
+
+  sidebarEl.className = visible ? (desktop ? 'he-embedded' : 'he-drawer') : '';
+  document.body.classList.toggle('he-sidebar-on', visible && desktop);
+  document.body.classList.toggle('he-sticky', !isReaderPage());
+}
+
+function paint(): void {
+  if (!mountEl) return;
+  const desktop = isDesktop();
+  const visible = desktop ? settings.ui.sidebarOpen : drawerOpen;
+  if (!visible) {
+    render(null, mountEl);
+    return;
+  }
+
+  render(
+    <App
+      settings={settings}
+      stats={stats}
+      gallery={gallery}
+      progress={progress}
+      mode={desktop ? 'embedded' : 'drawer'}
+      position={anchorPos}
+      onPatch={(fn) => {
+        settings = fn(settings);
+        void saveSettings(settings);
+        applySidebarLayout();
+        runAll();
+        paint();
+      }}
+      onReplace={(next) => {
+        settings = next;
+        void saveSettings(settings);
+        applySidebarLayout();
+        runAll();
+        paint();
+      }}
+      onDownload={() => void startDownload()}
+      onCancel={() => void chrome.runtime.sendMessage({ type: 'hitomi-enhancer:cancel-download' }).catch(() => undefined)}
+      onClose={() => {
+        if (desktop) {
+          settings = { ...settings, ui: { ...settings.ui, sidebarOpen: false } };
+          void saveSettings(settings);
+        } else {
+          drawerOpen = false;
+        }
+        applySidebarLayout();
+        paint();
+      }}
+    />,
+    mountEl
+  );
+}
+
+/** 顶栏按钮：桌面切换常驻侧栏，移动端开关抽屉 */
+function togglePanel(anchor: HTMLElement): void {
+  ensureSidebar();
+
+  if (isDesktop()) {
+    settings = { ...settings, ui: { ...settings.ui, sidebarOpen: !settings.ui.sidebarOpen } };
+    void saveSettings(settings);
+  } else {
+    const r = anchor.getBoundingClientRect();
+    anchorPos = {
+      top: Math.round(r.bottom + 6),
+      left: Math.round(Math.min(Math.max(8, r.right - SIDEBAR_WIDTH), window.innerWidth - SIDEBAR_WIDTH - 8)),
+    };
+    drawerOpen = !drawerOpen;
+  }
+
+  applySidebarLayout();
+  paint();
+
+  if (!gallery && isDetailPage()) {
+    void requestGallery().then(() => paint());
+  }
+}
+
+// ---------- 顶栏按钮 ----------
+
+function isZhSite(): boolean {
+  const cur = document.querySelector('#lang > a')?.textContent ?? '';
+  if (/中文|简体|繁體|语言|言語/i.test(cur)) return true;
+  return /^zh/i.test(navigator.language);
+}
+
+function isDetailPage(): boolean {
+  return /-\d+\.html$/.test(location.pathname);
+}
+
+function injectButton(): void {
+  const mobile = !isDesktop() && window.innerWidth <= 768;
+  const navUl = document.querySelector('.navbar nav > ul');
+  const drop = document.querySelector<HTMLElement>('.navbar .drop-button');
+
+  if (mobile && !drop) return;
+  if (!mobile && !navUl) return;
+
+  const existing = document.getElementById(BTN_ID);
+  if (existing) {
+    const placedRight = mobile ? existing.previousElementSibling === drop : existing.parentElement === navUl;
+    if (placedRight) return;
+    existing.remove();
+  }
+
+  const li = document.createElement('li');
+  li.id = BTN_ID;
+
+  const a = document.createElement('a');
+  a.textContent = isZhSite() ? '增强' : 'enhance';
+  a.setAttribute('role', 'button');
+  a.tabIndex = 0;
+  a.style.cursor = 'pointer';
+  a.addEventListener('click', (e) => {
+    e.preventDefault();
+    togglePanel(a);
+  });
+  li.appendChild(a);
+
+  if (mobile) {
+    li.style.cssText = 'float:right;margin:5px 0 0;display:block;';
+    a.style.cssText = 'display:block;padding:0 8px;font-size:13px;line-height:28px;color:#fff;';
+    drop!.after(li);
+  } else {
+    // 桌面端必须留在 ul 的正常流里：float:right 会脱离 nav，侵占右侧搜索区
+    navUl!.appendChild(li);
+    li.style.cssText = 'display:inline-block;';
+    a.style.cssText = 'padding:0 12px;line-height:40px;color:#fff;text-decoration:none;display:block;';
+  }
+}
+
+// ---------- 下载按钮接管 / 进度 ----------
+
+/**
+ * 隐藏 iframe 加载扩展 worker 页面（完整 chrome API，含 downloads）：
+ * 取图、ZIP 打包、落盘、翻译请求都在这里执行。
+ */
+function ensureWorker(): void {
+  if (document.getElementById('hitomi-enhancer-worker')) return;
+  const iframe = document.createElement('iframe');
+  iframe.id = 'hitomi-enhancer-worker';
+  iframe.src = chrome.runtime.getURL('worker.html');
+  iframe.style.cssText = 'display:none;width:0;height:0;border:0;';
+  (document.body ?? document.documentElement).appendChild(iframe);
+}
+
+function hookDlButton(): void {
+  const btn = document.querySelector<HTMLElement>('#dl-button');
+  if (!btn || btn.dataset.heHooked) return;
+  btn.dataset.heHooked = '1';
+  btn.removeAttribute('href');
+  btn.style.cursor = 'pointer';
+  btn.addEventListener(
+    'click',
+    (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      void startDownload();
+    },
+    true
+  );
+}
+
+function syncDlButtonLabel(): void {
+  const btn = document.querySelector<HTMLElement>('#dl-button');
+  if (!btn?.dataset.heHooked || !progress) return;
+  if (progress.active) {
+    btn.textContent = progress.phase === 'zipping' ? '打包中…' : `下载中 ${progress.done}/${progress.total}`;
+  } else if (progress.total > 0) {
+    btn.textContent = progress.cancelled ? '已取消' : '下载完成';
+  } else {
+    btn.textContent = '下载';
+  }
+}
+
+function syncPageProgress(): void {
+  const bar = document.querySelector<HTMLElement>('#progressbar');
+  if (!bar) return;
+  if (!progress || (!progress.active && progress.total === 0)) {
+    bar.style.display = 'none';
+    return;
+  }
+
+  bar.style.display = 'block';
+  let track = bar.querySelector<HTMLElement>('.he-track');
+  if (!track) {
+    bar.innerHTML = '<div class="he-track"><div class="he-fill"></div></div><span class="he-text"></span>';
+    track = bar.querySelector('.he-track');
+  }
+  const fill = bar.querySelector<HTMLElement>('.he-fill');
+  const text = bar.querySelector<HTMLElement>('.he-text');
+  if (!fill || !text || !progress) return;
+
+  const pct = progress.total ? Math.round((progress.done / progress.total) * 100) : 0;
+  fill.style.width = `${pct}%`;
+  text.textContent =
+    progress.phase === 'zipping'
+      ? `打包中… ${progress.done}/${progress.total} 已取回`
+      : progress.active
+        ? `下载中 ${progress.done}/${progress.total}（${pct}%）· 并发 ${progress.effectiveConcurrency ?? '-'}`
+        : progress.cancelled
+          ? '已取消'
+          : '下载完成 ✓';
+}
+
+// ---------- 过滤 / 增强 / 翻译 ----------
+
+function runAll(): void {
+  try {
+    injectPageCss();
+    injectPageStyle();
+    const res = applyFilter(document, settings);
+    stats = res.stats;
+    lastAllHidden = res.allHidden;
+
+    applyHighlight(document, settings.highlight);
+    applyEnhance(document, settings.enhance);
+    setWheelNav(settings.enhance.wheelNav);
+    hookReadOnline(settings.enhance.readerOverlay);
+
+    void applyTranslations(document, settings.translate);
+
+    if ((isDesktop() ? settings.ui.sidebarOpen : drawerOpen)) paint();
+    maybeAutoNext();
+  } catch (e) {
+    const msg = e instanceof Error ? `${e.message} | ${(e.stack ?? '').split('\n').slice(0, 2).join(' ')}` : String(e);
+    document.documentElement.dataset.heError = msg;
+    console.error('[hitomi-enhancer] runAll failed', e);
+  }
+}
+
+function findNextPage(): boolean {
+  const items = [...document.querySelectorAll<HTMLElement>('.page-container:not(.page-top) li')];
+  const active = items.find((li) => !li.querySelector('a'));
+  const next = active?.nextElementSibling;
+  return !!next?.querySelector('a');
+}
+
+function maybeAutoNext(): void {
+  if (!settings.filter.enabled || !settings.filter.autoNext || !lastAllHidden) return;
+  if (!findNextPage()) return;
+
+  const current = Number(new URL(location.href).searchParams.get('page') ?? '1');
+  const guardKey = 'hitomi-enhancer:auto-next';
+  if (Number(sessionStorage.getItem(guardKey) ?? '0') === current) return;
+  sessionStorage.setItem(guardKey, String(current + 1));
+
+  const url = new URL(location.href);
+  url.searchParams.set('page', String(current + 1));
+  location.href = url.toString();
+}
+
+// ---------- 下载 ----------
+
+async function startDownload(): Promise<void> {
+  if (!gallery) gallery = await requestGallery(2000);
+  if (!gallery) return;
+
+  const useAvif = settings.download.format === 'avif' && gallery.filesAvif.some((f) => f.url);
+  const files = (useAvif ? gallery.filesAvif : gallery.files).filter((f) => f.url);
+  if (files.length === 0) return;
+
+  await chrome.runtime
+    .sendMessage({
+      type: 'hitomi-enhancer:start-download',
+      title: gallery.title,
+      files,
+      concurrency: settings.download.concurrency,
+      archive: settings.download.archive,
+    })
+    .catch(() => undefined);
+}
+
+// ---------- 消息 / 存储 ----------
+
+chrome.runtime.onMessage.addListener((msg: { type?: string }, _sender, sendResponse) => {
+  if (msg?.type === 'hitomi-enhancer:query-gallery') {
+    void (async () => {
+      if (isDetailPage() && !gallery) gallery = await requestGallery(2000);
+      sendResponse({ gallery, stats, isDetail: isDetailPage() });
+    })();
+    return true;
+  }
+  return false;
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (changes.downloadProgress) {
+    progress = (changes.downloadProgress.newValue as DownloadProgress | undefined) ?? null;
+    syncDlButtonLabel();
+    syncPageProgress();
+  }
+  if (changes.settings) {
+    settings = normalizeSettings(changes.settings.newValue);
+    runAll();
+    applySidebarLayout();
+  }
+});
+
+// ---------- 启动 ----------
+
+async function main(): Promise<void> {
+  settings = await loadSettings();
+  const cfg = await chrome.storage.local.get('downloadProgress');
+  progress = (cfg.downloadProgress as DownloadProgress | undefined) ?? null;
+
+  void chrome.runtime
+    .sendMessage({ type: 'hitomi-enhancer:window-id' })
+    .then((r) => {
+      cachedWindowId = (r as { windowId?: number } | undefined)?.windowId ?? null;
+    })
+    .catch(() => undefined);
+
+  injectPageCss();
+  injectPageStyle();
+  initWheelNav();
+  ensureWorker();
+  ensureSidebar();
+  injectButton();
+  hookDlButton();
+  applySidebarLayout();
+  paint();
+  runAll();
+
+  let scheduled = 0;
+  let lastCardCount = -1;
+  const mo = new MutationObserver(() => {
+    if (scheduled) return;
+    scheduled = window.setTimeout(() => {
+      scheduled = 0;
+      injectButton();
+      hookDlButton();
+      const gc = document.querySelector('.gallery-content');
+      if (!gc) return;
+      const count = gc.children.length;
+      if (count === lastCardCount) return;
+      lastCardCount = count;
+      resetPages();
+      runAll();
+    }, 250);
+  });
+  mo.observe(document.body, { childList: true, subtree: true });
+
+  let resizeTimer = 0;
+  let wasDesktop = isDesktop();
+  window.addEventListener('resize', () => {
+    window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(() => {
+      const nowDesktop = isDesktop();
+      if (nowDesktop !== wasDesktop) {
+        wasDesktop = nowDesktop;
+        drawerOpen = false;
+        injectButton();
+      }
+      applySidebarLayout();
+      paint();
+    }, 200);
+  });
+
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (isDesktop() || !drawerOpen) return;
+      const path = e.composedPath();
+      if (sidebarEl && path.includes(sidebarEl)) return;
+      const btn = document.getElementById(BTN_ID);
+      if (btn && path.includes(btn)) return;
+      drawerOpen = false;
+      applySidebarLayout();
+      paint();
+    },
+    true
+  );
+}
+
+void main();

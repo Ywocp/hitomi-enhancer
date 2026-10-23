@@ -1,0 +1,71 @@
+/**
+ * 构建脚本。
+ *
+ * 走 esbuild 的 **CLI** 而不是 JS API：
+ * JS API 会用管道 stdio 拉起原生二进制，在受限沙箱 / 部分 CI 里直接 `spawn EPERM`；
+ * CLI 子进程用 `stdio:'inherit'`，任何环境都能跑，产物逐字节一致
+ * （content 63185B / probe 963B / worker 8619B / background 2148B，与旧版 JS API 完全对齐）。
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = dirname(fileURLToPath(import.meta.url));
+const watch = process.argv.includes('--watch');
+const ESBUILD = join(root, 'node_modules', 'esbuild', 'bin', 'esbuild');
+
+const common = [
+  '--bundle',
+  '--target=chrome114',
+  '--legal-comments=none',
+  watch ? '--sourcemap=inline' : '--minify',
+];
+
+/** 每个入口单独一次调用：CLI 的多入口按 basename 命名，两个 index 会撞名 */
+const BUILDS = [
+  {
+    entry: 'src/content/index.tsx',
+    out: 'dist/content.js',
+    extra: ['--format=iife', '--loader:.css=text', '--jsx=automatic', '--jsx-import-source=preact'],
+  },
+  { entry: 'src/page/probe.ts', out: 'dist/probe.js', extra: ['--format=iife'] },
+  { entry: 'src/worker/index.ts', out: 'dist/worker.js', extra: ['--format=iife'] },
+  { entry: 'src/background/index.ts', out: 'dist/background.js', extra: ['--format=esm'] },
+];
+
+const argsOf = (b) => [...common, ...b.extra, `--outfile=${b.out}`, b.entry];
+
+function runSync(args) {
+  const r = spawnSync(process.execPath, [ESBUILD, ...args], { cwd: root, stdio: 'inherit' });
+  if (r.error) throw r.error;
+  if (r.status !== 0) process.exit(r.status ?? 1);
+}
+
+await mkdir(join(root, 'dist/rules'), { recursive: true });
+
+if (watch) {
+  for (const b of BUILDS) {
+    const child = spawn(process.execPath, [ESBUILD, ...argsOf(b), '--watch'], { cwd: root, stdio: 'inherit' });
+    child.on('exit', (code) => {
+      if (code) console.error(`[watch] ${b.entry} 退出，code=${code}`);
+    });
+  }
+  console.log('[watch] 监听中，改动后请在 edge://extensions 点刷新');
+} else {
+  for (const b of BUILDS) runSync(argsOf(b));
+}
+
+// 静态资源
+const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
+await writeFile(join(root, 'dist/manifest.json'), JSON.stringify(manifest, null, 2));
+await copyFile(join(root, 'public/rules.json'), join(root, 'dist/rules/rules.json'));
+await copyFile(join(root, 'public/worker.html'), join(root, 'dist/worker.html'));
+
+const size = async (p) => `${((await stat(join(root, p))).size / 1024).toFixed(1)}KB`;
+if (!watch) {
+  console.log(
+    `[build] content ${await size('dist/content.js')}  probe ${await size('dist/probe.js')}  ` +
+      `worker ${await size('dist/worker.js')}  background ${await size('dist/background.js')}`
+  );
+}

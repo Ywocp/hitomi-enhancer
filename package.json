@@ -1,0 +1,20 @@
+{
+  "name": "hitomi-enhancer",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "verify": "node tools/verify.mjs"
+  },
+  "dependencies": {
+    "preact": "^10.24.3"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.279",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2"
+  }
+}

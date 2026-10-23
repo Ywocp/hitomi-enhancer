@@ -1,0 +1,20 @@
+[
+  {
+    "id": 1,
+    "priority": 10,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        {
+          "header": "Referer",
+          "operation": "set",
+          "value": "https://hitomi.la/"
+        }
+      ]
+    },
+    "condition": {
+      "requestDomains": ["gold-usergeneratedcontent.net"],
+      "resourceTypes": ["image", "media", "xmlhttprequest", "other"]
+    }
+  }
+]

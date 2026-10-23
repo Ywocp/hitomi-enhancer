@@ -1,0 +1,182 @@
+import type { PageStats, Settings } from '../shared/types';
+
+const CARD_SELECTOR =
+  '.gallery-content > .dj, .gallery-content > .manga, .gallery-content > .acg, .gallery-content > .cg, .gallery-content > .imageset, .gallery-content > .anime';
+
+const TYPE_KEYS = ['dj', 'manga', 'acg', 'cg', 'imageset', 'anime'];
+
+const SLUG_RE = /\/(tag|artist|series|character|type|language|group|circle)\/(.+?)-all\.html/i;
+
+export interface CardInfo {
+  el: HTMLElement;
+  type: string;
+  language: string;
+  slugs: string[];
+  pages: number;
+}
+
+function decode(s: string): string {
+  try {
+    return decodeURIComponent(s).toLowerCase();
+  } catch {
+    return s.toLowerCase();
+  }
+}
+
+/** 一个卡片上所有可用于匹配的标识：裸名 + kind:name */
+export function slugsOf(card: HTMLElement): string[] {
+  const out = new Set<string>();
+  card.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((a) => {
+    const m = SLUG_RE.exec(a.getAttribute('href') ?? '');
+    if (!m) return;
+    const kind = m[1].toLowerCase();
+    const name = decode(m[2]);
+    out.add(name);
+    out.add(`${kind}:${name}`);
+    if (kind === 'tag' && name.includes(':')) out.add(name.slice(name.indexOf(':') + 1));
+  });
+  return [...out];
+}
+
+export function readCard(card: HTMLElement): CardInfo {
+  const type = TYPE_KEYS.find((t) => card.classList.contains(t)) ?? '';
+  const langLink = card.querySelector<HTMLAnchorElement>('a[href^="/index-"]');
+  const language = langLink ? (/\/index-(.+)\.html/.exec(langLink.getAttribute('href') ?? '')?.[1] ?? '') : '';
+  const pages = Number(card.dataset.hePages) || 0;
+  return { el: card, type, language, slugs: slugsOf(card), pages };
+}
+
+function hitList(slug: string, list: string[]): boolean {
+  if (list.includes(slug)) return true;
+  const bare = slug.includes(':') ? slug.slice(slug.indexOf(':') + 1) : slug;
+  return list.includes(bare);
+}
+
+/** 单条表达式匹配：支持 a & b | c */
+export function exprMatch(expr: string, candidates: string[]): boolean {
+  return expr
+    .split('|')
+    .some((group) =>
+      group
+        .split('&')
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean)
+        .every((term) => candidates.some((c) => c === term || c.endsWith(':' + term)))
+    );
+}
+
+function keepCard(info: CardInfo, s: Settings['filter']): boolean {
+  if (s.types.length > 0 && !s.types.includes(info.type)) return false;
+  // 语言识别失败时不过滤，避免误杀
+  if (s.languages.length > 0 && info.language && !s.languages.includes(info.language)) return false;
+  if (info.pages > 0) {
+    if (s.minPages > 0 && info.pages < s.minPages) return false;
+    if (s.maxPages > 0 && info.pages > s.maxPages) return false;
+  }
+  if (s.blacklist.length > 0 && info.slugs.some((sl) => hitList(sl, s.blacklist))) return false;
+  return true;
+}
+
+export interface ApplyResult {
+  stats: PageStats;
+  hidden: number;
+  allHidden: boolean;
+}
+
+export function applyFilter(root: ParentNode, settings: Settings): ApplyResult {
+  const cards = [...root.querySelectorAll<HTMLElement>(CARD_SELECTOR)];
+  const s = settings.filter;
+  const stats: PageStats = { total: cards.length, visible: 0, types: {}, languages: {} };
+  let hidden = 0;
+
+  cards.forEach((card) => {
+    const info = readCard(card);
+    if (info.type) stats.types[info.type] = (stats.types[info.type] ?? 0) + 1;
+    if (info.language) stats.languages[info.language] = (stats.languages[info.language] ?? 0) + 1;
+
+    const keep = !s.enabled || keepCard(info, s);
+    const nextDisplay = keep ? '' : 'none';
+    if (card.style.display !== nextDisplay) card.style.display = nextDisplay;
+    if (keep) stats.visible++;
+    else hidden++;
+  });
+
+  return { stats, hidden, allHidden: cards.length > 0 && stats.visible === 0 };
+}
+
+const HL_CLASS = ['he-fav', 'he-dis'];
+
+export function applyHighlight(root: ParentNode, s: Settings['highlight']): void {
+  const nodes = root.querySelectorAll<HTMLAnchorElement>(
+    '.gallery-content .relatedtags a, .gallery-content .artist-list a, .gallery-content .series-list a'
+  );
+
+  if (s.favorite.length === 0 && s.disliked.length === 0) {
+    nodes.forEach((a) => a.classList.remove(...HL_CLASS));
+    return;
+  }
+
+  nodes.forEach((a) => {
+    const m = SLUG_RE.exec(a.getAttribute('href') ?? '');
+    if (!m) return;
+    const kind = m[1].toLowerCase();
+    const name = decode(m[2]);
+    const cands = [name, kind === 'tag' && name.includes(':') ? name.slice(name.indexOf(':') + 1) : name];
+
+    const fav = s.favorite.some((e) => exprMatch(e, cands));
+    const dis = s.disliked.some((e) => exprMatch(e, cands));
+
+    a.classList.toggle('he-fav', fav && !dis);
+    a.classList.toggle('he-dis', dis);
+  });
+}
+
+export const PAGE_CSS = `
+.he-fav{background-color:#3fb950 !important;color:#fff !important}
+.he-fav:hover{background-color:#2ea043 !important}
+.he-dis{background-color:#f85149 !important;color:#fff !important}
+.he-dis:hover{background-color:#da3633 !important}
+.he-pages{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;background:#2563eb;color:#fff;font-size:11px;font-style:normal;vertical-align:middle}
+.he-jump{width:62px;margin-left:8px;padding:2px 6px;border:1px solid #d0d7de;border-radius:5px;font-size:12px}
+/* 列表标题自动换行（对齐 430203 的行为） */
+.gallery-content > div > h1.lillie{white-space:normal}
+#gallery-brand{white-space:normal;word-break:break-word}
+/* 标签折叠切换器 */
+.he-tag-toggle a{cursor:pointer;font-weight:600;color:#30425f}
+.he-tag-toggle a:hover{text-decoration:underline}
+#progressbar{margin:6px auto;max-width:460px;text-align:center}
+.he-track{height:8px;background:#e5e7eb;border-radius:999px;overflow:hidden}
+.he-fill{height:100%;width:0;background:linear-gradient(90deg,#2563eb,#60a5fa);transition:width .25s}
+.he-text{display:inline-block;margin-top:4px;font-size:12px;color:#57606a}
+/* 列表缩略图垂直居中（不同长宽比的封面不再顶对齐） */
+.gallery-content .dj-img1{display:flex;align-items:center;justify-content:center}
+/* 阅读页：图片宽度自适应并居中，修掉站点 calc(100% - 41px) 造成的横向裁切 */
+#comicImages img{max-width:100%;height:auto;display:block;margin:0 auto}
+/* ---------- 在线阅读浮层 ---------- */
+.he-reader{position:fixed;inset:0;z-index:2147483646;background:#111;display:none;flex-direction:column}
+.he-reader.on{display:flex}
+.he-reading{overflow:hidden !important}
+.he-reader-bar{display:flex;align-items:center;gap:12px;padding:8px 14px;background:rgba(20,26,36,.96);color:#e6ebf2;font:13px/1.4 Arial,Helvetica,"Microsoft YaHei",sans-serif;flex:0 0 auto}
+.he-reader-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.he-reader-count{opacity:.75;font-variant-numeric:tabular-nums}
+.he-reader-x{background:none;border:0;color:#e6ebf2;font-size:22px;line-height:1;cursor:pointer;padding:0 4px}
+.he-reader-stage{flex:1;display:flex;align-items:center;justify-content:center;overflow:auto;cursor:pointer}
+.he-reader-img{max-width:100%;max-height:100%;object-fit:contain;user-select:none}
+.he-reader-nav{position:absolute;top:50%;transform:translateY(-50%);width:52px;height:88px;border:0;background:rgba(0,0,0,.35);color:#fff;font-size:34px;line-height:1;cursor:pointer;opacity:0;transition:opacity .18s}
+.he-reader:hover .he-reader-nav{opacity:1}
+.he-reader-nav:hover{background:rgba(0,0,0,.6)}
+.he-reader-nav.prev{left:0;border-radius:0 6px 6px 0}
+.he-reader-nav.next{right:0;border-radius:6px 0 0 6px}
+.he-reader-nav:disabled{opacity:0 !important;pointer-events:none}
+@media (max-width:768px){
+  .he-reader-nav{width:38px;height:64px;font-size:26px;opacity:.5}
+}
+`;
+
+export function injectPageCss(): void {
+  if (document.getElementById('hitomi-enhancer-css')) return;
+  const style = document.createElement('style');
+  style.id = 'hitomi-enhancer-css';
+  style.textContent = PAGE_CSS;
+  document.head.appendChild(style);
+}

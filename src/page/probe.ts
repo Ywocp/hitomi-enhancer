@@ -1,0 +1,89 @@
+/**
+ * MAIN world 探针：在页面上下文运行，读取 isolated world 拿不到的全局变量。
+ * 只做采集与转发，不操作 DOM、不注入 UI。
+ */
+import { CHANNEL, type DownloadFile } from '../shared/types';
+
+interface RawFile {
+  hash: string;
+  name: string;
+  haswebp?: number;
+  hasavif?: number;
+}
+
+interface PageWindow {
+  galleryinfo?: {
+    galleryid?: number;
+    title?: string;
+    artists?: { artist: string }[];
+    files?: RawFile[];
+  };
+  galleryid?: number;
+  url_from_url_from_hash?: (
+    galleryid: number,
+    image: RawFile,
+    dir: string,
+    ext: string,
+    base?: string
+  ) => string;
+}
+
+const w = window as unknown as PageWindow;
+
+function build(dir: 'webp' | 'avif'): DownloadFile[] {
+  const gi = w.galleryinfo;
+  const fn = w.url_from_url_from_hash;
+  if (!gi?.files?.length || typeof fn !== 'function') return [];
+
+  const gid = gi.galleryid ?? w.galleryid ?? 0;
+  return gi.files.map((f) => {
+    let url = '';
+    try {
+      url = fn(gid, f, dir, dir, undefined) || '';
+    } catch {
+      url = '';
+    }
+    const name = f.name || `${f.hash}.${dir}`;
+    return { name, url, hash: f.hash };
+  });
+}
+
+function emit(): void {
+  const gi = w.galleryinfo;
+  if (!gi) return;
+  window.postMessage(
+    {
+      channel: CHANNEL,
+      type: 'hitomi-enhancer:gallery',
+      galleryid: gi.galleryid ?? w.galleryid ?? 0,
+      title: gi.title || document.title,
+      artists: (gi.artists ?? []).map((a) => a.artist),
+      fileCount: gi.files?.length ?? 0,
+      files: build('webp'),
+      filesAvif: build('avif'),
+    },
+    '*'
+  );
+}
+
+// galleryinfo 由页面脚本异步写入，且慢网时可能晚于 10s 才出现：
+// 轮询窗口给到 120s，收到 query 时也无条件重试一次（emit 幂等）。
+function tryEmit(): boolean {
+  if (w.galleryinfo && typeof w.url_from_url_from_hash === 'function') {
+    emit();
+    return true;
+  }
+  return false;
+}
+
+tryEmit();
+const timer = window.setInterval(() => {
+  if (tryEmit()) window.clearInterval(timer);
+}, 250);
+window.setTimeout(() => window.clearInterval(timer), 120000);
+
+window.addEventListener('message', (e) => {
+  if (e.source !== window) return;
+  const d = e.data;
+  if (d?.channel === CHANNEL && d?.type === 'hitomi-enhancer:query') tryEmit();
+});

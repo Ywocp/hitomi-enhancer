@@ -1,0 +1,131 @@
+# Hitomi 增强
+
+Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
+
+## 安装
+
+1. 打开 `edge://extensions/`（Chrome 用 `chrome://extensions/`）
+2. 打开左下角「**开发人员模式**」
+3. 点「**加载解压缩的扩展**」，选择本项目的 `dist/` 目录
+4. 打开 hitomi.la，顶栏右侧出现「设置」
+
+> 开发人员模式是硬性前提：Chromium 不允许加载未签名目录。开关关闭时，「加载解压缩的扩展」按钮根本不会出现。
+
+## 功能
+
+### 界面
+- **页内常驻侧栏**（视口 ≥1460 时自动展开，主内容让位不遮挡）；窄屏降级为抽屉
+- 顶栏吸顶悬浮（阅读页自动关闭，避免挤压画面）
+- 标签折叠改为内联「展开 +N / 收起」按钮，不再跳转标签页
+- 列表标题自动换行，长标题不再被截断
+
+### 翻译
+- 网页 UI 文案：内置字典，不走网络
+- 标签 / 画师 / 系列：Bing 免费接口 + Google 备选，结果本地缓存
+- 标题译文：插入标题元素内部，跟随原标题字色与内边距，字号 0.72em
+
+### 过滤
+- 类型过滤（6 类复选）+ 语言过滤（40 种，带搜索）+ 页数范围
+- 标签黑名单：匹配标签、作者、系列、角色、类型、语言
+- 同时接受全 slug（`female:apron`）和裸名（`apron`），支持 `a & b | c` 表达式
+- 喜好（绿）/ 厌恶（红）标签高亮
+- 本页全部被过滤时自动跳下一页（带防循环保护）
+- 翻页、排序、筛选后自动重新应用（MutationObserver）
+
+### 翻页
+- 非搜索页分页条插入跳页输入框
+- 滚轮快滑自动翻页：底部翻页条可见时连续两次快速下滑进入下一页
+
+### 在线阅读
+- 接管画廊页「在线阅读」，用扩展自己的图片 URL 起全屏浮层，不跳 `/reader/`
+- 左右区域点击 / `←` `→` / `PageUp` `PageDown` / 空格翻页，`Home` `End` 跳首尾，`Esc` 关闭
+- 预加载后 2 张，翻页无白屏
+- 顺带修掉站点阅读页 `#comicImages` 的宽度裁切，图片按比例居中
+
+### 批量下载
+- **接管画廊页原版「下载」按钮**，进度同步到原版 `#progressbar` 和按钮文本
+- 静默 ZIP 模式（默认）：后台取完全部图片打包成单个 `作品名.zip`，不落散图
+- 也可切换为逐张落盘 `下载/hitomi/<作品名>/001.webp`
+- 格式 webp / avif（同一作品 avif 通常小 15–38%）
+- 并发 1–512 可配，**慢启动爬坡**：从 4 起步，成功就 +1 贴住服务端限流线；
+  遇 503 自动减半 + 指数退避（最长 8 次尝试不丢单）
+- **分卷**：`download.volumeMB` 设 100–2048 时按体积切成 `作品名.part1.zip`、`.part2.zip`…
+  （0 = 不分卷；单卷不拆分单个文件）
+- 进度写入 `chrome.storage`，刷新页面不丢
+
+### 配置备份
+- 「配置」页可导出/导入 JSON（含全部设置），也支持一键恢复默认
+- 导入兼容旧版 0.1.x 的配置结构，会自动迁移
+
+## 开发
+
+```bash
+npm install
+npm run typecheck   # tsc --noEmit
+npm run build       # 产物输出到 dist/
+npm run watch       # 监听模式（仍需在扩展页手动刷新）
+```
+
+改动后到 `edge://extensions` 点该扩展卡片上的刷新按钮。
+
+## 架构
+
+| 文件 | 执行世界 | 职责 |
+|---|---|---|
+| `src/page/probe.ts` | MAIN | 读 `galleryinfo`，调用站点 `url_from_url_from_hash()` 生成图片 URL，postMessage 回传 |
+| `src/content/index.tsx` | ISOLATED | 顶栏按钮、Side Panel/抽屉桥接、过滤调度、**接管 #dl-button**、原版进度条同步、注入隐藏 worker iframe |
+| `src/panel/App.tsx` | ISOLATED | Preact 共享面板（Side Panel 与移动抽屉复用） |
+| `src/sidepanel/index.tsx` | 扩展页 | 桌面常驻侧栏入口 |
+| `src/worker/index.ts` | 扩展页(iframe) | **下载执行器**：取图、零依赖 ZIP 打包、落盘、AIMD 并发控制、进度广播 |
+| `src/shared/zip.ts` | — | 手写 store 模式 ZIP（图片已压缩，deflate 纯浪费 CPU） |
+| `src/background/index.ts` | SW | 仅轻量编排：DNR 规则、windowId、侧栏打开、页数批量查询 |
+| `public/rules.json` | DNR | 给 CDN 请求补 `Referer: https://hitomi.la/` |
+
+下载执行器通过 content script 注入的**隐藏 iframe**（`web_accessible_resources`）运行，
+拥有完整扩展 API 且不受 SW 回收影响；DNR 的 Referer 补头对它的 fetch 生效。
+
+## 验证
+
+```bash
+# 前置：启动带调试端口的 Edge 并加载 dist（见上）
+npm run verify
+```
+
+`tools/verify.mjs` 会跑 19 项断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文对齐、徽章行内）、
+详情页（标题译文、页数、下载按钮接管、阅读浮层打开/翻页/关闭）、配置页入口、分卷算法。
+
+## 实测约束（踩过的坑，别重犯）
+
+1. **DNR 的 `modifyHeaders` 不作用于 `chrome.downloads`**。直下 CDN 返回 `SERVER_BAD_CONTENT`。必须在扩展页面内 `fetch`（DNR 对 fetch 生效）→ blob → downloads。
+2. **Referer 必须精确等于 `https://hitomi.la/`**。`www.hitomi.la`、CDN 自身子域、任意第三方站全部 404。
+3. **CDN 有 IP 级动态限流**：短时间重复下载同批内容全体 503（curl 单个仍 200）。没有硬并发上限——32 并发实测 0.4s/请求全部成功，64+ 排队但 0 失败。对策是 AIMD 爬坡 + 无限退避重试，而不是降并发上限。
+4. **Edge 155 的 `chrome.offscreen.createDocument` 创建的是 about:blank 空壳**（location=about:blank、零脚本），offscreen API 不可用。用 content script 注入的隐藏 iframe（worker.html）替代。
+5. **SW 里 `chrome.runtime.sendMessage` 发往扩展页面的响应会丢**（实测返回 undefined）。请求-响应用 `chrome.runtime.connect` 长连接，或干脆让扩展页面直接监听广播。
+6. **Edge 对 zip 的安全扫描会让 `downloads.download()` 的 promise 拖几分钟**，期间下载项 bytes 已到位但 state 仍是 in_progress。落盘完成判定必须用 `downloads.onChanged` 事件驱动，且 `download()` 要限时（4s）拿 id，拿不到就用 `filenameRegex` 轮询找回。
+7. **静态 DNR `rule_resources` 在 CDP `loadUnpacked` 加载路径下不注册**（`getEnabledRulesets()` 返回空）。动态 `updateDynamicRules` 兜底。
+8. **移动端 `nav` 是 `display:none`**。按钮必须挂到 `.drop-button` 旁边（float:right），挂 `nav ul` 里会不可见。
+9. **`galleryinfo.files[].name` 是 `001.htm` 占位名**。扩展名一律从 URL 取。
+10. **`downloads.download()` 对 data/blob URL 可能先完成再 resolve**。等待逻辑必须先 `downloads.search` 查状态。
+11. **IntersectionObserver 在后台标签页不触发**。懒加载页数在用户切回标签页时恢复。
+12. **侧栏打开后原标签失去 active 状态**。tab 定位按 URL 查询（host_permissions 使 url 字段可用），不能只靠 `active:true`。
+
+## 调试工具
+
+```bash
+node tools/cdp.mjs targets               # 列出页面
+node tools/cdp.mjs nav <url>             # 导航
+node tools/cdp.mjs eval "expr"           # 页面上下文执行
+node tools/cdp.mjs sw                    # 列出扩展 Service Worker
+node tools/cdp.mjs eval-sw "expr"        # 在扩展 SW 内执行
+node tools/cdp.mjs load-ext <path>       # 加载未打包扩展（绕开 --load-extension 限制）
+node tools/e2e.mjs 390 844 <url>         # 单会话视口 + 导航 + 断言（E2E_EXPR）
+```
+
+启动调试实例：
+
+```bash
+msedge --remote-debugging-port=9333 \
+  --user-data-dir='C:\path\profile' \
+  --no-first-run --disable-gpu about:blank
+# 然后用 tools/cdp.mjs load-ext 载入 dist/
+```

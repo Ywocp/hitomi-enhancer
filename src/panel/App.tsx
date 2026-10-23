@@ -1,0 +1,496 @@
+import { useRef, useState } from 'preact/hooks';
+import { normalizeSettings } from '../shared/settings';
+import { DEFAULT_SETTINGS } from '../shared/types';
+import {
+  GALLERY_TYPES,
+  LANGUAGES,
+  splitList,
+  type DownloadProgress,
+  type GalleryData,
+  type PageStats,
+  type Settings,
+} from '../shared/types';
+
+type TabId = 'filter' | 'highlight' | 'enhance' | 'translate' | 'download' | 'config';
+
+export interface AppProps {
+  settings: Settings;
+  stats: PageStats;
+  gallery: GalleryData | null;
+  progress: DownloadProgress | null;
+  mode: 'embedded' | 'drawer';
+  position?: { top: number; left: number };
+  onPatch: (fn: (s: Settings) => Settings) => void;
+  /** 整体替换配置（导入 / 恢复默认） */
+  onReplace: (s: Settings) => void;
+  onDownload: () => void;
+  onCancel: () => void;
+  onClose?: () => void;
+}
+
+const TABS: { id: TabId; label: string }[] = [
+  { id: 'filter', label: '筛选' },
+  { id: 'highlight', label: '高亮' },
+  { id: 'enhance', label: '增强' },
+  { id: 'translate', label: '翻译' },
+  { id: 'download', label: '下载' },
+  { id: 'config', label: '配置' },
+];
+
+function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label class="sw">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange((e.target as HTMLInputElement).checked)} />
+      <i />
+    </label>
+  );
+}
+
+function Row({ label, children }: { label: string; children?: unknown }) {
+  return (
+    <div class="row">
+      <span class="lbl">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+function NumField(props: {
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  suffix?: string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <span class="num">
+      <input
+        type="number"
+        value={props.value}
+        min={props.min}
+        max={props.max}
+        step={props.step ?? 1}
+        onInput={(e) => props.onChange(Number((e.target as HTMLInputElement).value) || 0)}
+      />
+      {props.suffix ? <em>{props.suffix}</em> : null}
+    </span>
+  );
+}
+
+function Chips(props: {
+  options: readonly { key: string; label: string }[];
+  selected: string[];
+  counts?: Record<string, number>;
+  onToggle: (key: string) => void;
+}) {
+  return (
+    <div class="chips">
+      {props.options.map((o) => {
+        const on = props.selected.includes(o.key);
+        const n = props.counts?.[o.key];
+        return (
+          <button key={o.key} class={on ? 'chip on' : 'chip'} onClick={() => props.onToggle(o.key)}>
+            {o.label}
+            {n ? <em>{n}</em> : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function App(props: AppProps) {
+  const [tab, setTab] = useState<TabId>('filter');
+  const [langQuery, setLangQuery] = useState('');
+  const [showAllLang, setShowAllLang] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [cfgMsg, setCfgMsg] = useState('');
+
+  function exportConfig(): void {
+    const payload = {
+      app: 'hitomi-enhancer',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      settings: props.settings,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `hitomi-enhancer-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    setCfgMsg('已导出配置。');
+  }
+
+  async function importConfig(e: Event): Promise<void> {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    try {
+      const raw = JSON.parse(await file.text()) as { settings?: unknown };
+      const next = normalizeSettings(raw.settings ?? raw);
+      props.onReplace(next);
+      setCfgMsg('配置已导入并生效。');
+    } catch {
+      setCfgMsg('导入失败：文件不是有效的配置 JSON。');
+    }
+  }
+
+  const s = props.settings;
+  const { stats, gallery, progress } = props;
+  const pct = progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
+
+  const patchFilter = (k: keyof Settings['filter'], v: unknown) =>
+    props.onPatch((prev) => ({ ...prev, filter: { ...prev.filter, [k]: v } }));
+  const patchEnhance = (k: keyof Settings['enhance'], v: boolean) =>
+    props.onPatch((prev) => ({ ...prev, enhance: { ...prev.enhance, [k]: v } }));
+  const toggleIn = (list: string[], key: string) =>
+    list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
+
+  const langs = LANGUAGES.filter(
+    (l) => !langQuery || l.label.toLowerCase().includes(langQuery.toLowerCase()) || l.key.includes(langQuery.toLowerCase())
+  );
+  const visibleLangs = showAllLang || langQuery ? langs : langs.slice(0, 8);
+
+  return (
+    <div
+      class={props.mode === 'embedded' ? 'panel embedded' : 'panel drawer'}
+      style={props.mode === 'drawer' && props.position ? { top: `${props.position.top}px`, left: `${props.position.left}px` } : undefined}
+    >
+      <div class="hd">
+        <h2>Hitomi 增强</h2>
+        <button class="x" onClick={() => props.onClose?.()} title={props.mode === 'embedded' ? '收起侧栏' : '关闭'}>
+          ×
+        </button>
+      </div>
+
+      <div class="tabs">
+        {TABS.map((t) => (
+          <button key={t.id} class={tab === t.id ? 'tab on' : 'tab'} onClick={() => setTab(t.id)}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'filter' ? (
+        <div class="bd">
+          <div class="row between">
+            <span class="lbl">启用筛选</span>
+            <Toggle checked={s.filter.enabled} onChange={(v) => patchFilter('enabled', v)} />
+          </div>
+          <div class="stat">
+            显示 {stats.visible} / {stats.total}
+          </div>
+
+          <div class="sec">作品类型<em>不选 = 全部</em></div>
+          <Chips
+            options={GALLERY_TYPES.map((g) => ({ key: g.key, label: g.label }))}
+            selected={s.filter.types}
+            counts={stats.types}
+            onToggle={(k) => patchFilter('types', toggleIn(s.filter.types, k))}
+          />
+
+          <div class="sec">语言<em>不选 = 全部</em></div>
+          <input
+            class="search"
+            type="text"
+            placeholder="搜索语言…"
+            value={langQuery}
+            onInput={(e) => setLangQuery((e.target as HTMLInputElement).value)}
+          />
+          <Chips
+            options={visibleLangs.map((l) => ({ key: l.key, label: l.label }))}
+            selected={s.filter.languages}
+            counts={stats.languages}
+            onToggle={(k) => patchFilter('languages', toggleIn(s.filter.languages, k))}
+          />
+          {!showAllLang && !langQuery ? (
+            <button class="more" onClick={() => setShowAllLang(true)}>
+              展开全部 {langs.length} 种语言
+            </button>
+          ) : null}
+
+          <div class="sec">页数范围<em>0 = 不限</em></div>
+          <div class="row">
+            <NumField value={s.filter.minPages} min={0} max={9999} onChange={(v) => patchFilter('minPages', v)} />
+            <span class="dash">—</span>
+            <NumField value={s.filter.maxPages} min={0} max={9999} onChange={(v) => patchFilter('maxPages', v)} />
+          </div>
+
+          <div class="sec">标签黑名单</div>
+          <textarea
+            placeholder="例：sole male, guro, 男性向"
+            defaultValue={s.filter.blacklist.join(', ')}
+            onInput={(e) => patchFilter('blacklist', splitList((e.target as HTMLTextAreaElement).value))}
+          />
+          <div class="hint">匹配标签 / 作者 / 系列 / 角色 / 类型 / 语言，支持裸名（apron）和全 slug（female:apron）。</div>
+
+          <div class="row between">
+            <span class="lbl">全部被过滤时自动下一页</span>
+            <Toggle checked={s.filter.autoNext} onChange={(v) => patchFilter('autoNext', v)} />
+          </div>
+        </div>
+      ) : null}
+
+      {tab === 'highlight' ? (
+        <div class="bd">
+          <div class="sec">喜好标签<em>绿色高亮</em></div>
+          <textarea
+            placeholder="例：females only, stockings"
+            defaultValue={s.highlight.favorite.join(', ')}
+            onInput={(e) =>
+              props.onPatch((prev) => ({ ...prev, highlight: { ...prev.highlight, favorite: splitList((e.target as HTMLTextAreaElement).value) } }))
+            }
+          />
+          <div class="sec">厌恶标签<em>红色高亮</em></div>
+          <textarea
+            placeholder="例：guro, scat"
+            defaultValue={s.highlight.disliked.join(', ')}
+            onInput={(e) =>
+              props.onPatch((prev) => ({ ...prev, highlight: { ...prev.highlight, disliked: splitList((e.target as HTMLTextAreaElement).value) } }))
+            }
+          />
+          <div class="hint">
+            支持 <code>a &amp; b</code>（同时满足）与 <code>a | b</code>（任一满足），例如 <code>stockings &amp; maid | kimono</code>。
+          </div>
+        </div>
+      ) : null}
+
+      {tab === 'enhance' ? (
+        <div class="bd">
+          <div class="row between">
+            <span class="lbl">展开被省略的标签</span>
+            <Toggle checked={s.enhance.expandTags} onChange={(v) => patchEnhance('expandTags', v)} />
+          </div>
+          <div class="hint">列表卡片默认只显示 10 个标签，开启后移除末尾省略号并全部展开。</div>
+
+          <div class="row between">
+            <span class="lbl">列表显示总页数</span>
+            <Toggle checked={s.enhance.showPages} onChange={(v) => patchEnhance('showPages', v)} />
+          </div>
+          <div class="hint">按需请求作品元数据（懒加载，滚动到可见才取），每页最多额外 25 个请求。</div>
+
+          <div class="row between">
+            <span class="lbl">预览图新标签打开</span>
+            <Toggle checked={s.enhance.previewNewTab} onChange={(v) => patchEnhance('previewNewTab', v)} />
+          </div>
+
+          <div class="row between">
+            <span class="lbl">非搜索页显示选页器</span>
+            <Toggle checked={s.enhance.pageJump} onChange={(v) => patchEnhance('pageJump', v)} />
+          </div>
+          <div class="hint">在分页条插入页码输入框，回车直达。</div>
+
+          <div class="row between">
+            <span class="lbl">滚轮快滑自动翻页</span>
+            <Toggle checked={s.enhance.wheelNav} onChange={(v) => patchEnhance('wheelNav', v)} />
+          </div>
+          <div class="hint">滚到底部翻页条可见时，连续两次快速下滑直接进入下一页。</div>
+        </div>
+      ) : null}
+
+      {tab === 'translate' ? (
+        <div class="bd">
+          <div class="row between">
+            <span class="lbl">网页界面文案</span>
+            <Toggle
+              checked={s.translate.ui}
+              onChange={(v) => props.onPatch((p) => ({ ...p, translate: { ...p.translate, ui: v } }))}
+            />
+          </div>
+          <div class="hint">内置字典（Order by / Search / tags…），不走网络，即时生效。</div>
+
+          <div class="row between">
+            <span class="lbl">标签 / 画师 / 系列</span>
+            <Toggle
+              checked={s.translate.tags}
+              onChange={(v) => props.onPatch((p) => ({ ...p, translate: { ...p.translate, tags: v } }))}
+            />
+          </div>
+          <div class="hint">按需翻译并本地缓存，同一标签只请求一次；鼠标悬停显示原文。</div>
+
+          <div class="row between">
+            <span class="lbl">作品标题</span>
+            <Toggle
+              checked={s.translate.titles}
+              onChange={(v) => props.onPatch((p) => ({ ...p, translate: { ...p.translate, titles: v } }))}
+            />
+          </div>
+          <div class="hint">显示在原版标题下方；列表页最多处理当前页前 15 个卡片。</div>
+
+          <div class="sec">目标语言</div>
+          <div class="seg">
+            <button
+              class={s.translate.target === 'zh-Hans' ? 'on' : ''}
+              onClick={() => props.onPatch((p) => ({ ...p, translate: { ...p.translate, target: 'zh-Hans' } }))}
+            >
+              简中
+            </button>
+            <button
+              class={s.translate.target === 'zh-Hant' ? 'on' : ''}
+              onClick={() => props.onPatch((p) => ({ ...p, translate: { ...p.translate, target: 'zh-Hant' } }))}
+            >
+              繁中
+            </button>
+            <button
+              class={s.translate.target === 'en' ? 'on' : ''}
+              onClick={() => props.onPatch((p) => ({ ...p, translate: { ...p.translate, target: 'en' } }))}
+            >
+              English
+            </button>
+          </div>
+
+          <div class="sec">翻译服务</div>
+          <div class="seg">
+            <button
+              class={s.translate.provider === 'auto' ? 'on' : ''}
+              onClick={() => props.onPatch((p) => ({ ...p, translate: { ...p.translate, provider: 'auto' } }))}
+            >
+              自动
+            </button>
+            <button
+              class={s.translate.provider === 'bing' ? 'on' : ''}
+              onClick={() => props.onPatch((p) => ({ ...p, translate: { ...p.translate, provider: 'bing' } }))}
+            >
+              Bing
+            </button>
+            <button
+              class={s.translate.provider === 'google' ? 'on' : ''}
+              onClick={() => props.onPatch((p) => ({ ...p, translate: { ...p.translate, provider: 'google' } }))}
+            >
+              Google
+            </button>
+          </div>
+          <div class="hint">
+            自动 = Bing 优先，失败转 Google。Google 在部分网络下会要求人机验证（302），此时请用 Bing 或自备代理。
+          </div>
+        </div>
+      ) : null}
+
+      {tab === 'download' ? (
+        <div class="bd">
+          <div class="row between">
+            <span class="lbl">当前作品</span>
+            <span class="meta">{gallery ? `${gallery.fileCount} 页` : '非详情页'}</span>
+          </div>
+
+          <div class="row between">
+            <span class="lbl">格式</span>
+            <div class="seg">
+              <button class={s.download.format === 'webp' ? 'on' : ''} onClick={() => props.onPatch((p) => ({ ...p, download: { ...p.download, format: 'webp' } }))}>
+                webp
+              </button>
+              <button class={s.download.format === 'avif' ? 'on' : ''} onClick={() => props.onPatch((p) => ({ ...p, download: { ...p.download, format: 'avif' } }))}>
+                avif
+              </button>
+            </div>
+          </div>
+
+          <div class="row between">
+            <span class="lbl">静默打包成 ZIP</span>
+            <Toggle
+              checked={s.download.archive === 'zip'}
+              onChange={(v) => props.onPatch((p) => ({ ...p, download: { ...p.download, archive: v ? 'zip' : 'none' } }))}
+            />
+          </div>
+          <div class="hint">
+            开启后不在下载列表里出现散图：后台静默取完全部图片，打包成单个
+            <code>作品名.zip</code> 落盘。超大图集内存占用约等于作品总体积。
+          </div>
+
+          <div class="row between">
+            <span class="lbl">并发线程</span>
+            <NumField
+              value={s.download.concurrency}
+              min={1}
+              max={512}
+              onChange={(v) => props.onPatch((p) => ({ ...p, download: { ...p.download, concurrency: v } }))}
+            />
+          </div>
+          <div class="hint">
+            1–512。慢启动从 4 爬坡，贴住服务端限流线跑满带宽；遇到 503 自动减半并指数退避，不会丢单。
+          </div>
+
+          <div class="row between">
+            <span class="lbl">分卷体积（MB）</span>
+            <NumField
+              value={s.download.volumeMB}
+              min={0}
+              max={4096}
+              onChange={(v) => props.onPatch((p) => ({ ...p, download: { ...p.download, volumeMB: v } }))}
+            />
+          </div>
+          <div class="hint">
+            0 = 不分卷。设为 100–2048 时按体积切成 <code>作品名.part1.zip</code>、<code>.part2.zip</code>…
+            卷内不拆分单个文件，适合几百页的大图集。
+          </div>
+
+          <div class="row" style={{ paddingTop: '6px' }}>
+            {progress?.active ? (
+              <button class="btn danger" onClick={props.onCancel}>取消下载</button>
+            ) : (
+              <button class="btn" disabled={!gallery || gallery.fileCount === 0} onClick={props.onDownload}>
+                开始下载
+              </button>
+            )}
+          </div>
+
+          {progress && (progress.active || progress.done + progress.failed > 0) ? (
+            <>
+              <div class="bar">
+                <i style={{ width: `${pct}%` }} />
+              </div>
+              <div class="row between">
+                <span class="meta">
+                  {progress.phase === 'zipping'
+                    ? '打包中…'
+                    : `完成 ${progress.done} · 失败 ${progress.failed} · 共 ${progress.total}`}
+                  {progress.cancelled ? ' · 已取消' : ''}
+                </span>
+                <span class="meta">{pct}%</span>
+              </div>
+              {progress.effectiveConcurrency ? (
+                <div class="meta">当前并发 {progress.effectiveConcurrency}</div>
+              ) : null}
+              {progress.lastError ? <div class="hint err">{progress.lastError}</div> : null}
+            </>
+          ) : null}
+
+          <div class="hint">落盘 下载/hitomi/&lt;作品名&gt;/001.webp，重名覆盖。</div>
+        </div>
+      ) : null}
+
+      {tab === 'config' ? (
+        <div class="bd">
+          <div class="row between">
+            <span class="lbl">备份</span>
+            <span class="meta">筛选 / 高亮 / 翻译 / 下载</span>
+          </div>
+          <div class="row" style={{ paddingTop: '6px' }}>
+            <button class="btn" onClick={exportConfig}>导出 JSON</button>
+            <button class="btn" onClick={() => fileRef.current?.click()}>导入 JSON</button>
+          </div>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="application/json,.json"
+            style={{ display: 'none' }}
+            onChange={importConfig}
+          />
+          <div class="hint">导出文件名带日期；导入会整体覆盖当前配置，旧版 0.1.x 配置也能迁移。</div>
+
+          <div class="sec">维护</div>
+          <button class="btn danger" onClick={() => props.onReplace(structuredClone(DEFAULT_SETTINGS))}>
+            恢复默认设置
+          </button>
+          <div class="hint">只重置设置，不清空标签与标题的翻译缓存。</div>
+
+          {cfgMsg ? <div class="hint">{cfgMsg}</div> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
