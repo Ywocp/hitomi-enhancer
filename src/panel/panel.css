@@ -50,6 +50,36 @@
   letter-spacing: 0.3px;
 }
 
+.hd-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.master {
+  border: 1px solid #cfd6e2;
+  background: #fff;
+  color: #30425f;
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.master.on {
+  border-color: #50d08a;
+  background: #eafaf1;
+  color: #1f7a4d;
+}
+
+.master.off {
+  border-color: #e0b4b4;
+  background: #fdf1f1;
+  color: #a13a3a;
+}
+
 .x {
   width: 22px;
   height: 22px;

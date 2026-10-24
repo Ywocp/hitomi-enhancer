@@ -11,13 +11,31 @@ Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过�
 
 > 开发人员模式是硬性前提：Chromium 不允许加载未签名目录。开关关闭时，「加载解压缩的扩展」按钮根本不会出现。
 
+打包成 `.crx`（拷到模拟器 / 另一台机器测试用）：
+
+```bash
+npm run build
+"/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" --pack-extension="D:\\path\\to\\dist" --no-message-box
+# 生成 dist.crx + dist.pem（dist.pem 是私钥，务必留在 .keys/ 且不要提交；同一个 pem 才能保持扩展 ID 不变）
+```
+
+Edge / Chrome 现在默认拒绝安装第三方商店外的 crx（会提示「无法从此网站添加到浏览器」），
+测试机上需要把 `dist/` 直接「加载解压缩的扩展」，或者用企业策略 `ExtensionInstallForcelist` 白名单。
+MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能给桌面 Chromium 用。
+
 ## 功能
 
 ### 界面
+- **总开关**：工具栏点扩展图标即可开关（`chrome.action.onClicked`，没有 popup 才收得到点击）。
+  关闭后页内一切注入（侧栏、顶栏按钮、阅读器接管、翻译、下载按钮、广告拦截）全部撤掉，
+  图标显示灰色 `OFF` 徽章；再点一次恢复。面板标题右侧也有同样的开关（状态同步）
 - **页内常驻侧栏**（视口 ≥1460 时自动展开，主内容让位不遮挡）；窄屏降级为抽屉
 - 顶栏吸顶悬浮（阅读页自动关闭，避免挤压画面）
 - 标签折叠改为内联「展开 +N / 收起」按钮，不再跳转标签页
 - 列表标题自动换行，长标题不再被截断
+- **封面渲染一律交回站点**：原站用 `.dj-img1` + `.dj-img2` 两个绝对定位元素叠出「书页错位」效果，
+  扩展早期给它加过 `display:flex` 做垂直居中，结果重新布局了绝对定位子元素、封面被顶起并跨卡片溢出。
+  现在扩展不写任何 `.dj-img*` 规则
 
 ### 广告拦截
 - 用 `declarativeNetRequest` **整域拦截** hitomi.la 页面上的一切第三方请求：条件是
@@ -31,6 +49,14 @@ Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过�
   1px 跟踪像素、随机 class 弹窗容器），清理后空壳祖先最多上溯 3 层、只删无内容层
 - 站内资源（hitomi.la 与图片 CDN）完全不受影响；面板开关即时生效（`chrome.storage` 变更 → SW 重算动态规则），
   无需刷新；关闭时只保留 id=1 的 Referer 兜底规则
+- **叠加公用订阅清单**（和 uBlock / AdBlock / AdGuard 用同一批公开订阅）：
+  - 默认订阅 EasyList、AdGuard Base（`filters.adtidy.org/.../filters/2.txt`）、Peter Lowe 域名表
+  - 只取其中的**域名型规则**（`||host^`、`||host^$opts`、裸域名、`0.0.0.0 host`），
+    元素隐藏（`##`）、例外（`@@`）、正则规则全部丢弃 —— DNR 的 block 规则按域名/路径拦，解析不了 CSS 选择器
+  - 解析结果去重后落 `chrome.storage.local['adblock:subs']`（24 小时 TTL），
+    按每 300 个域名一条规则切成 `requestDomains` 规则（id 200 起，priority 150），上限 40 条 / 12000 个域名
+  - 面板「更新订阅」可强制重拉；全部源都失败时沿用旧缓存，不会把已有防护清空
+  - 订阅里的站内域（hitomi.la / gold-usergeneratedcontent.net 及其子域）会被自动丢弃，避免自伤
 
 ### 翻译
 - 网页 UI 文案：内置字典，不走网络
@@ -42,6 +68,9 @@ Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过�
 
 ### 过滤
 - 类型过滤（6 类复选）+ 语言过滤（40 种，带搜索）+ 页数范围
+- **页数徽章统一为 `(N)` 且放在标题之前**：列表页与详情页都是 `(98) 原标题`，样式一致（
+  `.he-pages` 与 `.he-detail-pages` 共用一条规则：inline、opacity .72、等宽数字、margin-right 6px）；
+  列表页以前是标题后面的 `98P` 蓝色胶囊，与详情页的 `(98)` 前缀不一致
 - 语言名全部中文化（`English` 保留原名），chip 悬停显示站点 lang 键（`chinese` / `french`…），
   搜索同时匹配中文名与 lang 键，输入 `fren`、`法`、`chinese` 都能命中
 - 数字输入框（并发数 / 分卷体积 / 历史条数 / 页数范围）为**草稿式**：输入过程不写设置，
@@ -71,6 +100,18 @@ Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过�
   / `Home` `End` 跳首尾；首尾有 toast 提示，不静默
 - **缩放** `+` `-`（0.5–4 倍，会话内记忆）、`F` 全屏、`Esc` 关闭
 - **预加载**当前页前后 N 页（可配 1–10），翻页基本无白屏
+- **详情页就开始预热**：收到 gallery 数据后（`document_end` 第一轮）在 `requestIdleCallback` 里
+  用 `new Image()` 预取前 `min(12, preload+3)` 页，塞进浏览器缓存 —— 用户点封面时首屏直接命中缓存，
+  不用等网络。按「标题+页数+首末 URL」指纹去重，同一作品只预热一次，上限 12 张 FIFO 淘汰
+- **千页不卡**（针对 1000+ 页作品）：
+  - `syncScrollIndex()` 用二分查找定位当前页（`offsetTop` 随 `data-index` 单调递增），
+    不再每帧线性扫上千个节点读 `offsetTop`（那是每帧上千次强制重排，原卡顿主因）
+  - `fit=page` 下给 `.he-reader-page` 加 `content-visibility:auto` +
+    `contain-intrinsic-size:auto var(--he-page-h)`，屏幕外页面跳过渲染；
+    `width` 档高度随图片比例变化、估算会抖，故不启用
+  - 已加载的 `<img>` 上限 `MAX_LIVE_IMGS = 120`，超出后淘汰「离当前页最远且距离 > max(4, preload×3)」的那张，
+    退回「第 N 页」占位，避免千页把整本书的解码位图都留在内存里
+  - 图片加载窗口从固定 ±1 页改为 ±preload 页，滚动时预取更宽
 - 单页加载失败显示「第 N 页加载失败 · 点击重试」占位，不白屏
 - 顺带修掉站点阅读页 `#comicImages` 的宽度裁切，图片按比例居中
 
@@ -126,11 +167,12 @@ npm run watch       # 监听模式（仍需在扩展页手动刷新）
 | 文件 | 执行世界 | 职责 |
 |---|---|---|
 | `src/page/probe.ts` | MAIN | 读 `galleryinfo`，调用站点 `url_from_url_from_hash()` 生成图片 URL，postMessage 回传 |
-| `src/content/index.tsx` | ISOLATED | 顶栏按钮、注入 Shadow DOM 侧栏、调度过滤/增强/翻译、**接管 #dl-button**（写原版 `<h1>`、复原 jQuery-UI 进度条）、注入隐藏 worker iframe |
-| `src/content/filter.ts` | ISOLATED | 类型 / 语言 / 页数 / 黑名单过滤与喜好厌恶高亮，`a & b \| c` 表达式 |
-| `src/content/enhance.ts` | ISOLATED | 标签内联展开、列表页数徽章（IntersectionObserver 懒加载）、预览新标签、跳页输入框 |
+| `src/content/index.tsx` | ISOLATED | 顶栏按钮、注入 Shadow DOM 侧栏、调度过滤/增强/翻译、**接管 #dl-button**（写原版 `<h1>`、复原 jQuery-UI 进度条）、注入隐藏 worker iframe、**总开关**（关闭时 `teardownExtension()` 撤掉全部注入）、**详情页预热** |
+| `src/content/preload.ts` | ISOLATED | 详情页预热：`requestIdleCallback` 里 `new Image()` 预取前 N 页，按作品指纹去重、12 张 FIFO 上限 |
+| `src/content/filter.ts` | ISOLATED | 类型 / 语言 / 页数 / 黑名单过滤与喜好厌恶高亮，`a & b \| c` 表达式；页数徽章与详情页共用一套样式 |
+| `src/content/enhance.ts` | ISOLATED | 标签内联展开、列表页数徽章 `(N)` 插在标题链接**之前**（IntersectionObserver 懒加载）、预览新标签、跳页输入框 |
 | `src/content/translate.ts` | ISOLATED | UI 字典（不走网络）+ 标签/画师/标题译文注入；标签优先查离线词库 |
-| `src/content/reader.ts` | ISOLATED | 在线阅读浮层（捕获阶段接管 `read-online` + `.cover a` + 缩略图）：paged/scroll 双模式、四档适配、预加载、缩放快捷键 |
+| `src/content/reader.ts` | ISOLATED | 在线阅读浮层（捕获阶段接管 `read-online` + `.cover a` + 缩略图）：paged/scroll 双模式、四档适配、预加载、缩放快捷键；千页优化（二分定位 + `content-visibility` + 已加载图片上限 120） |
 | `src/content/wheel.ts` | ISOLATED | 滚轮快滑到列表底部自动翻页 |
 | `src/content/ads.ts` | ISOLATED | 广告 DOM 清理：`__clb` iframe / `ins.eas6a…` / 投放标记属性 / 1px 跟踪像素 / 随机 class 弹窗容器 |
 | `src/panel/App.tsx` | ISOLATED | Preact 面板（桌面侧栏与移动抽屉复用，6 个 tab）；草稿式数字输入 |
@@ -139,22 +181,25 @@ npm run watch       # 监听模式（仍需在扩展页手动刷新）
 | `src/shared/zip.ts` | — | 手写 store 模式 ZIP（图片已压缩，deflate 纯浪费 CPU） |
 | `src/shared/translate.ts` | 扩展页(iframe) | Bing 主 / Google 备的机器翻译，result 缓存 + 连续失败熔断 |
 | `src/shared/ehtag.ts` | — | EhTagTranslation 发布库解析（全 slug + 裸名双 key）与查表，纯逻辑 |
-| `src/shared/ads.ts` | — | DNR 广告规则生成器（整域第三方 block + 路径兜底），纯逻辑，SW 与测试共用 |
-| `src/shared/types.ts` | — | 设置契约、`DEFAULT_SETTINGS`、消息类型、`EHTAG_KEY` / `DL_JOB_PREFIX` / `DL_HISTORY_KEY` |
-| `src/shared/settings.ts` | — | `normalizeSettings` 深合并 + clamp + 0.1.x 配置迁移 |
-| `src/background/index.ts` | SW | 轻量编排：DNR 规则兜底、**广告规则同步**、windowId、页数批量查询、**离线词库下载与缓存** |
+| `src/shared/ads.ts` | — | DNR 广告规则生成器：整域第三方 block + 路径兜底 + **公用订阅域名解析/切块**（`parseSubscription` / `normalizeDomain` / `buildSubscriptionRules`），纯逻辑，SW 与测试共用 |
+| `src/shared/types.ts` | — | 设置契约、`DEFAULT_SETTINGS`、`DEFAULT_AD_SUBSCRIPTIONS`、消息类型、`EHTAG_KEY` / `ADBLOCK_SUBS_KEY` / `DL_JOB_PREFIX` / `DL_HISTORY_KEY` |
+| `src/shared/settings.ts` | — | `normalizeSettings` 深合并 + clamp + 0.1.x 配置迁移 + 订阅 URL 校验 |
+| `src/background/index.ts` | SW | 轻量编排：DNR 规则兜底、**广告规则同步（含订阅拉取 + 24h TTL 缓存）**、**工具栏图标总开关**、windowId、页数批量查询、**离线词库下载与缓存** |
 | `public/rules.json` | DNR | 给 CDN 请求补 `Referer: https://hitomi.la/` |
 
 侧栏是**页内 Shadow DOM**（`aside#hitomi-enhancer-sidebar`），不使用 `chrome.sidePanel`——
-manifest 不申请该权限，工具栏图标也没有 popup，点击无行为，只有悬停标题。
+manifest 不申请该权限。工具栏图标**没有** `default_popup`，所以 `chrome.action.onClicked`
+能收到点击，用来切换总开关（有关 `popup` 时该事件永不触发）。
 
 下载执行器通过 content script 注入的**隐藏 iframe**（`web_accessible_resources`）运行，
 拥有完整扩展 API 且不受 SW 回收影响；DNR 的 Referer 补头对它的 fetch 生效。
 
-广告拦截走**动态 DNR 规则**（id 100–103）而不是静态 `rule_resources`：静态规则无法按设置开关，
+广告拦截走**动态 DNR 规则**（id 100–103 基线 + 200–239 订阅）而不是静态 `rule_resources`：静态规则无法按设置开关，
 且实测在 CDP `loadUnpacked` 路径下根本不注册（见坑 7）。SW 在启动、`onInstalled`、
-以及 `chrome.storage` 的 `settings` 变更时调 `updateDynamicRules` 幂等重算，
+以及 `chrome.storage` 的 `settings` / `adblock:subs` 变更时调 `updateDynamicRules` 幂等重算，
 所以面板上的开关是**即时生效**的（无需刷新页面）。id=1 的 Referer 兜底规则与它互不干扰。
+删规则时按**满额 id 段**删（`adRuleIds()` 固定返回 100–103 与 200–239），因为订阅条数会随清单变化，
+按当前条数删会留下残条；`removeRuleIds` 对不存在的 id 是无操作。
 
 离线词库由 SW 拉取：URL 是 `github.com/EhTagTranslation/Database/releases/latest/download/db.text.json`，
 会 302 到 `release-assets.githubusercontent.com`，所以 manifest 的 `host_permissions`
@@ -174,14 +219,21 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 停滞看门狗 / 取消下载（取消后 `active:false` `cancelled:true` 无 `lastError`、`dl:job` 记 `cancelled`、
 取消后可立刻重开）。
 
-`tools/verify.mjs` 目前 **31 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文对齐、徽章行内）、
-详情页（标题译文、页数、下载按钮接管、**按钮 h1 结构未被抹平**、**进度条 jQuery-UI 同构**、
+`tools/verify.mjs` 目前 **36 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
+**页数徽章在标题链接之前且格式 `(N)` 与详情页一致**）、详情页（标题译文、页数、**详情页已开始预热前几页**、
+下载按钮接管、**按钮 h1 结构未被抹平**、**进度条 jQuery-UI 同构**、
 **进度条配色/高度对齐原站 gallery.css**、**indeterminate 斜条纹**、**空闲态无 indeterminate 残留**、
 阅读浮层打开/翻页/关闭）、阅读器增强（模式与四档适配属性、**「整页」单页高度不超可视区**、缩放、
-**封面大图已接管**、**点封面直接进浮层且默认长条滚动**）、配置页入口、v0.4.1 新增分区、离线词库直出、分卷算法。
+**封面大图已接管**、**点封面直接进浮层且默认长条滚动**）、配置页入口、v0.4.1 新增分区、离线词库直出、
+**封面布局交回站点（不许再出现 `.dj-img1{display:flex}`）**、**广告规则已下发（含公用订阅）**、
+**公用订阅解析出 >1000 个域名**、**总开关关掉撤注入 / 打开恢复**、分卷算法。
 
-广告拦截开着与关着都必须 **31/31**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
+广告拦截开着与关着都必须 **36/36**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
 改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
+
+「公用订阅」两条断言在首次启动、订阅还没拉回来时会记 **SKIP** —— 在面板点「更新订阅」或等 SW 首次拉取
+（24h TTL）后转 PASS。实测三份默认清单合计解析出 **12000 个域名**（正好撞上 `MAX_SUB_DOMAINS` 上限），
+共 40 条订阅规则 + 4 条基线规则。
 
 > `tools/verify.mjs` 在 `Emulation.setDeviceMetricsOverride` 之后必须 `Page.bringToFront`。
 > 页面处于 `hidden` 时 Chromium 会把 `setTimeout` 节流到每分钟一次，脚本里所有页面内轮询都会挂到 CDP 超时
@@ -246,6 +298,21 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
     标记与接管判断都要以「有 gallery 数据」为前提（否则回归里阅读器断言会偶发失败）。
 29. **广告拦截的 DNR 规则不要写进静态 `rule_resources`**。静态规则不能按设置开关，且 CDP `loadUnpacked`
     下不注册（见坑 7）；用动态规则（id 100–103）+ `chrome.storage.onChanged` 重算，才能做到面板开关即时生效。
+30. **别给站点的绝对定位封面容器改布局**。`.dj-img1` 是 `position:absolute` 的层叠封面（`.dj-img2` 做书页错位），
+    加 `display:flex` 会把它的绝对定位子元素重新布局，封面被顶起、跨卡片溢出。
+    实测对比：无扩展时首图 `y=175`、卡片高 238；带扩展时首图 `y=50`、卡片高 283。
+    封面渲染一律交回站点，扩展不写任何 `.dj-img*` 规则。
+31. **`chrome.action.onClicked` 只在没有 `default_popup` 时触发**。manifest 里一旦给了 `default_popup`，
+    这个事件永远收不到，工具栏开关就会静默失效。
+32. **公用订阅清单里大部分规则 DNR 用不了**。EasyList 以元素隐藏（`##`）为主，`block` 规则只能吃
+    「域名 / 路径」，所以只能抽 `||host^`、裸域名、hosts 格式；解析时务必丢掉站内域
+    （`normalizeDomain` 里排掉 `FIRST_PARTY`），否则订阅一旦列了 CDN 域名就会自伤。
+33. **删 DNR 规则要按「满额 id 段」删**。订阅条数随清单变化，按当前条数删会留下上一次的高位 id 残条；
+    `removeRuleIds` 对不存在的 id 是无操作，所以直接删整个段最省事。
+34. **1000+ 页的滚动阅读器不能每帧线性扫子节点**。`syncScrollIndex()` 原来逐帧读上千个 `offsetTop`
+    是强制重排地狱（这是千页卡顿的主因）；改成二分查找（`offsetTop` 随 `data-index` 单调递增），
+    再叠 `content-visibility:auto` 与「已加载图片上限 120」才稳。`content-visibility` 只在 `fit=page` 开，
+    `width` 档每页高度不等，估算值会让滚动条跳动。
 
 ## 调试工具
 

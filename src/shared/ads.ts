@@ -43,8 +43,8 @@ const BLOCKED_RESOURCE_TYPES = [
  */
 const PATH_FILTERS = ['/lv/esnk/', 'adManager.js', 'ad-provider.js'];
 
-/** 动态规则 id 段：100 主规则，101+ 路径兜底。避开 id 1 的 Referer 规则 */
-export function buildAdRules(): chrome.declarativeNetRequest.Rule[] {
+/** 动态规则 id 段：100 主规则，101-103 路径兜底。避开 id 1 的 Referer 规则 */
+export function buildAdRules(subscriptionDomains?: string[]): chrome.declarativeNetRequest.Rule[] {
   const rules: chrome.declarativeNetRequest.Rule[] = [
     {
       id: AD_RULE_ID_BASE,
@@ -78,10 +78,110 @@ export function buildAdRules(): chrome.declarativeNetRequest.Rule[] {
     } as chrome.declarativeNetRequest.Rule);
   });
 
+  if (subscriptionDomains && subscriptionDomains.length > 0) {
+    rules.push(...buildSubscriptionRules(subscriptionDomains));
+  }
+
   return rules;
 }
 
-/** 本模块占用的动态规则 id（用于精准增删，不碰 id 1 的 Referer 规则） */
+// ---------- 公用广告订阅清单 ----------
+
+/** 订阅规则 id 段起点 */
+const SUB_RULE_ID_BASE = 200;
+/** 订阅规则条数上限（每条塞 SUBS_PER_RULE 个域名） */
+const MAX_SUB_RULES = 40;
+/** 单条规则里的域名数：太大容易撞上规则体积上限，太小会浪费规则配额 */
+const SUBS_PER_RULE = 300;
+/** 订阅域名总数上限 */
+export const MAX_SUB_DOMAINS = MAX_SUB_RULES * SUBS_PER_RULE;
+
+/**
+ * 归一化一个订阅里的主机名，返回 null 表示这条规则不该用。
+ * 站内域一律丢弃——订阅清单里偶尔会误伤图片 CDN。
+ */
+export function normalizeDomain(raw: string): string | null {
+  let d = raw.trim().toLowerCase();
+  if (d.startsWith('*.')) d = d.slice(2);
+  if (d.startsWith('.')) d = d.slice(1);
+  if (!d || d.length > 253) return null;
+  if (d === 'localhost') return null;
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d)) return null;
+  for (const p of FIRST_PARTY) {
+    if (d === p || d.endsWith(`.${p}`)) return null;
+  }
+  return d;
+}
+
+/**
+ * 从一份订阅清单文本里抽出「域名型」规则。
+ *
+ * 只认三类写法，其余（元素隐藏 ##、例外 @@、正则 /…/、带通配的复杂规则）一律跳过：
+ *   ||example.com^             EasyList / AdGuard 的域名锚定
+ *   ||example.com^$third-party  同上，带选项
+ *   example.com                Peter Lowe 纯域名表
+ *   0.0.0.0 example.com        hosts 格式
+ */
+export function parseSubscription(text: string): string[] {
+  const out = new Set<string>();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('!') || line.startsWith('[') || line.startsWith('#')) continue;
+    if (line.startsWith('@@') || line.includes('##') || line.includes('#@#') || line.startsWith('/')) continue;
+
+    let host = '';
+    if (line.startsWith('||')) {
+      const m = /^\|\|([^/^$*|]+)/.exec(line);
+      if (!m) continue;
+      host = m[1];
+    } else {
+      const hosts = /^(?:0\.0\.0\.0|127\.0\.0\.1)\s+(\S+)$/.exec(line);
+      if (hosts) {
+        host = hosts[1];
+      } else if (/^[a-z0-9*._-]+$/i.test(line) && line.includes('.')) {
+        host = line;
+      } else {
+        continue;
+      }
+    }
+
+    const d = normalizeDomain(host);
+    if (d) out.add(d);
+  }
+  return [...out];
+}
+
+/** 把域名列表切成若干条 block 规则（id 从 200 起） */
+export function buildSubscriptionRules(domains: string[]): chrome.declarativeNetRequest.Rule[] {
+  const uniq = [...new Set(domains.map((d) => normalizeDomain(d)).filter((d): d is string => !!d))].slice(
+    0,
+    MAX_SUB_DOMAINS
+  );
+  const rules: chrome.declarativeNetRequest.Rule[] = [];
+  for (let i = 0; i < uniq.length; i += SUBS_PER_RULE) {
+    const idx = i / SUBS_PER_RULE;
+    if (idx >= MAX_SUB_RULES) break;
+    rules.push({
+      id: SUB_RULE_ID_BASE + idx,
+      priority: 150,
+      action: { type: 'block' as chrome.declarativeNetRequest.RuleActionType },
+      condition: {
+        requestDomains: uniq.slice(i, i + SUBS_PER_RULE),
+        resourceTypes: BLOCKED_RESOURCE_TYPES,
+      },
+    } as chrome.declarativeNetRequest.Rule);
+  }
+  return rules;
+}
+
+/**
+ * 本模块占用的动态规则 id（用于精准增删，不碰 id 1 的 Referer 规则）。
+ * 固定返回整个 id 段：订阅条数会随清单变化，删规则时按满额删才不会留残条
+ * （removeRuleIds 里不存在的 id 是无操作，安全）。
+ */
 export function adRuleIds(): number[] {
-  return buildAdRules().map((r) => r.id);
+  const ids: number[] = [];
+  for (let i = 0; i <= PATH_FILTERS.length; i++) ids.push(AD_RULE_ID_BASE + i);
+  for (let i = 0; i < MAX_SUB_RULES; i++) ids.push(SUB_RULE_ID_BASE + i);
+  return ids;
 }

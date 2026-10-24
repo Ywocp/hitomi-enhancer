@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { normalizeSettings } from '../shared/settings';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import {
+  ADBLOCK_SUBS_KEY,
   CHANNEL,
   DL_HISTORY_KEY,
   DL_JOB_PREFIX,
@@ -220,9 +221,15 @@ export function App(props: AppProps) {
   const [hist, setHist] = useState<DownloadJobRecord[]>([]);
   const [job, setJob] = useState<DownloadJobRecord | null>(null);
   const [retryMsg, setRetryMsg] = useState('');
+  const [subsBusy, setSubsBusy] = useState(false);
+  const [subsMsg, setSubsMsg] = useState('');
+  const [subsInfo, setSubsInfo] = useState('读取中…');
 
   const describeDict = (c?: EhtagCache): string =>
     c ? `${c.count} 条 · ${new Date(c.updatedAt).toLocaleDateString('zh-CN')}` : '未安装';
+
+  const describeSubs = (c?: { count?: number; updatedAt?: number }): string =>
+    c && c.count ? `${c.count} 条域名 · ${new Date(c.updatedAt ?? 0).toLocaleDateString('zh-CN')}` : '未更新';
 
   useEffect(() => {
     void (async () => {
@@ -231,6 +238,17 @@ export function App(props: AppProps) {
         setDictInfo(describeDict(cfg[EHTAG_KEY] as EhtagCache | undefined));
       } catch {
         setDictInfo('读取失败');
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const cfg = await chrome.storage.local.get(ADBLOCK_SUBS_KEY);
+        setSubsInfo(describeSubs(cfg[ADBLOCK_SUBS_KEY] as { count?: number; updatedAt?: number } | undefined));
+      } catch {
+        setSubsInfo('读取失败');
       }
     })();
   }, []);
@@ -298,6 +316,26 @@ export function App(props: AppProps) {
     }
   }
 
+  async function updateSubs(): Promise<void> {
+    setSubsBusy(true);
+    setSubsMsg('');
+    try {
+      const r = (await chrome.runtime.sendMessage({ type: `${CHANNEL}:subs-update` })) as
+        | { ok?: boolean; count?: number; error?: string }
+        | undefined;
+      if (r?.ok) {
+        setSubsMsg(`已更新 ${r.count ?? 0} 条拦截域名`);
+        setSubsInfo(`${r.count ?? 0} 条域名 · ${new Date().toLocaleDateString('zh-CN')}`);
+      } else {
+        setSubsMsg(`更新失败：${r?.error ?? '后台无响应'}`);
+      }
+    } catch (e) {
+      setSubsMsg(`更新失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSubsBusy(false);
+    }
+  }
+
   function exportConfig(): void {
     const payload = {
       app: 'hitomi-enhancer',
@@ -340,8 +378,8 @@ export function App(props: AppProps) {
     props.onPatch((prev) => ({ ...prev, enhance: { ...prev.enhance, [k]: v } }));
   const patchReader = <K extends keyof Settings['reader']>(k: K, v: Settings['reader'][K]) =>
     props.onPatch((prev) => ({ ...prev, reader: { ...prev.reader, [k]: v } }));
-  const patchAdblock = (v: boolean) =>
-    props.onPatch((prev) => ({ ...prev, adblock: { ...prev.adblock, enabled: v } }));
+  const patchAdblock = <K extends keyof Settings['adblock']>(k: K, v: Settings['adblock'][K]) =>
+    props.onPatch((prev) => ({ ...prev, adblock: { ...prev.adblock, [k]: v } }));
   const toggleIn = (list: string[], key: string) =>
     list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
 
@@ -358,9 +396,18 @@ export function App(props: AppProps) {
     >
       <div class="hd">
         <h2>Hitomi 增强</h2>
-        <button class="x" onClick={() => props.onClose?.()} title={props.mode === 'embedded' ? '收起侧栏' : '关闭'}>
-          ×
-        </button>
+        <div class="hd-right">
+          <button
+            class={s.enabled ? 'master on' : 'master off'}
+            onClick={() => props.onPatch((prev) => ({ ...prev, enabled: !prev.enabled }))}
+            title="也可以直接点工具栏上的扩展图标切换总开关"
+          >
+            {s.enabled ? '已开启' : '已关闭'}
+          </button>
+          <button class="x" onClick={() => props.onClose?.()} title={props.mode === 'embedded' ? '收起侧栏' : '关闭'}>
+            ×
+          </button>
+        </div>
       </div>
 
       <div class="tabs">
@@ -495,12 +542,31 @@ export function App(props: AppProps) {
           <div class="sec">广告拦截<em>第三方整域</em></div>
           <div class="row between">
             <span class="lbl">屏蔽站点广告</span>
-            <Toggle checked={s.adblock.enabled} onChange={patchAdblock} />
+            <Toggle checked={s.adblock.enabled} onChange={(v) => patchAdblock('enabled', v)} />
           </div>
           <div class="hint">
             用 declarativeNetRequest 拦掉 hitomi.la 页面上所有第三方脚本 / 广告位，并清理已插入的占位节点。
             站内资源（hitomi.la 与图片 CDN）不受影响，切换后立即生效、无需刷新。
           </div>
+
+          <div class="row between">
+            <span class="lbl">叠加公用订阅清单</span>
+            <Toggle checked={s.adblock.useSubscriptions} onChange={(v) => patchAdblock('useSubscriptions', v)} />
+          </div>
+          <div class="hint">
+            复用 uBlock / AdBlock / AdGuard 那批公开订阅（EasyList、AdGuard Base、Peter Lowe），
+            只取其中的域名规则——元素隐藏类规则 DNR 用不了。和上面的整域拦截叠加，能多拦站外跳转页与公共统计域。
+          </div>
+          <div class="row between">
+            <span class="lbl">订阅状态</span>
+            <span class="meta">{subsInfo}</span>
+          </div>
+          <div class="row">
+            <button class="btn" disabled={subsBusy} onClick={updateSubs}>
+              {subsBusy ? '更新中…' : '更新订阅'}
+            </button>
+          </div>
+          {subsMsg ? <div class="hint">{subsMsg}</div> : null}
 
           <div class="sec">阅读器<em>接管后生效</em></div>
           <div class="seg">

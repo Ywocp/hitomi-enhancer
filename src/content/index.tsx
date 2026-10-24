@@ -6,6 +6,7 @@ import { applyEnhance, applyDetailPages, resetPages } from './enhance';
 import { applyTranslations } from './translate';
 import { initWheelNav, setWheelNav } from './wheel';
 import { hookReadOnline } from './reader';
+import { warmGallery } from './preload';
 import { cleanAds, markAdblockState } from './ads';
 import { loadSettings, normalizeSettings, saveSettings } from '../shared/settings';
 import {
@@ -50,6 +51,8 @@ window.addEventListener('message', (e) => {
   galleryWaiters.splice(0).forEach((fn) => fn(gallery!));
   applyDetailPages(document, gallery);
   hookReadOnline(settings.enhance.readerOverlay);
+  // 详情页就开始预热头部几页，点封面进浮层时不用等网络
+  if (settings.enabled) warmGallery(gallery, Math.min(12, settings.reader.preload + 3));
 });
 
 function requestGallery(timeout = 1500): Promise<GalleryData | null> {
@@ -521,8 +524,41 @@ function applyAdblock(): void {
 
 // ---------- 过滤 / 增强 / 翻译 ----------
 
+/** 扩展总开关（settings.enabled）关闭时，把页面上所有注入物撤掉 */
+function teardownExtension(): void {
+  document.getElementById(BTN_ID)?.remove();
+  sidebarEl?.remove();
+  sidebarEl = null;
+  mountEl = null;
+  try {
+    hookReadOnline(false);
+    setWheelNav(false);
+  } catch {
+    // 关闭流程不该因为单个模块出错而中断
+  }
+  document.documentElement.classList.remove('he-reading');
+  document.documentElement.dataset.heOff = '1';
+}
+
+let masterOn = true;
+
 function runAll(): void {
   try {
+    if (!settings.enabled) {
+      if (masterOn) {
+        masterOn = false;
+        teardownExtension();
+      }
+      return;
+    }
+    if (!masterOn) {
+      masterOn = true;
+      delete document.documentElement.dataset.heOff;
+      // 重新打开时把之前撤掉的侧栏与顶栏按钮补回来
+      ensureSidebar();
+      injectButton();
+    }
+
     injectPageCss();
     injectPageStyle();
     applyAdblock();

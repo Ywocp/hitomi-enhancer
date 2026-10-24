@@ -108,11 +108,10 @@ function setBadge(card: HTMLElement, pages: number): void {
   if (!h1) return;
   const em = document.createElement('em');
   em.className = 'he-pages';
-  em.textContent = `${pages}P`;
-  // 紧跟标题链接之后插入；appendChild 会落到译文块之后，被挤到下一行
-  const link = h1.querySelector('a');
-  if (link) link.after(em);
-  else h1.insertBefore(em, h1.firstChild);
+  em.textContent = `(${pages})`;
+  // 统一成「(N) 标题」——与详情页 applyDetailPages 的写法一致。
+  // 必须插在 h1 的第一个子节点位置：插到链接之后会落到译文块后面，被挤到下一行。
+  h1.insertBefore(em, h1.firstChild);
 }
 
 const pageCache = new Map<number, number>();
@@ -203,7 +202,7 @@ export function applyDetailPages(root: ParentNode, gallery: GalleryData | null):
   brand.dataset.hePages = '1';
   const span = document.createElement('span');
   span.className = 'he-detail-pages';
-  span.textContent = `(${gallery.fileCount}) `;
+  span.textContent = `(${gallery.fileCount})`;
   brand.prepend(span);
 }
 

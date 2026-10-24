@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, type Settings } from './types';
+import { DEFAULT_AD_SUBSCRIPTIONS, DEFAULT_SETTINGS, type Settings } from './types';
 
 export function clamp(n: number, min: number, max: number): number {
   return Math.min(Math.max(n, min), max);
@@ -47,6 +47,7 @@ export function normalizeSettings(raw: unknown): Settings {
   }
 
   const merged = deepMerge(structuredClone(DEFAULT_SETTINGS), r);
+  merged.enabled = merged.enabled !== false;
   merged.download.concurrency = clamp(Number(merged.download.concurrency) || 8, 1, 512);
   merged.download.volumeMB = clamp(Number(merged.download.volumeMB) || 0, 0, 4096);
   merged.download.historyLimit = clamp(Number(merged.download.historyLimit) || 0, 0, 100);
@@ -55,6 +56,16 @@ export function normalizeSettings(raw: unknown): Settings {
   if (!['page', 'width', 'height', 'original'].includes(merged.reader.fit)) merged.reader.fit = 'page';
   merged.filter.minPages = Math.max(0, Number(merged.filter.minPages) || 0);
   merged.filter.maxPages = Math.max(0, Number(merged.filter.maxPages) || 0);
+  merged.adblock.enabled = merged.adblock.enabled !== false;
+  merged.adblock.useSubscriptions = merged.adblock.useSubscriptions !== false;
+  merged.adblock.subscriptions = (Array.isArray(merged.adblock.subscriptions) ? merged.adblock.subscriptions : [])
+    .filter((u): u is string => typeof u === 'string' && /^https?:\/\/\S+$/i.test(u.trim()))
+    .map((u) => u.trim())
+    .slice(0, 10);
+  if (merged.adblock.subscriptions.length === 0) {
+    merged.adblock.subscriptions = [...DEFAULT_AD_SUBSCRIPTIONS];
+  }
+  merged.adblock.subsUpdatedAt = Math.max(0, Number(merged.adblock.subsUpdatedAt) || 0);
   return merged;
 }
 

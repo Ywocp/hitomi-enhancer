@@ -78,6 +78,11 @@ export const LANGUAGES = [
 ] as const;
 
 export interface Settings {
+  /**
+   * 扩展总开关。关闭后页内增强、下载按钮、翻译、广告拦截全部停用；
+   * 由工具栏点击扩展图标切换（chrome.action.onClicked），也可在面板配置页切换。
+   */
+  enabled: boolean;
   filter: {
     enabled: boolean;
     /** 空数组 = 不限制 */
@@ -135,6 +140,12 @@ export interface Settings {
    */
   adblock: {
     enabled: boolean;
+    /** 叠加公用广告过滤订阅（EasyList / AdGuard Base / Peter Lowe） */
+    useSubscriptions: boolean;
+    /** 订阅清单 URL，可增删 */
+    subscriptions: string[];
+    /** 上次成功更新的时间戳（ms），0 = 从未更新 */
+    subsUpdatedAt: number;
   };
   /** 阅读浮层（enhance.readerOverlay 控制是否接管，这里管接管后的行为） */
   reader: {
@@ -157,7 +168,15 @@ export interface Settings {
   };
 }
 
+/** 默认广告订阅清单：EasyList（社区事实标准）、AdGuard Base（含中文常见投放）、Peter Lowe（纯域名表，最省） */
+export const DEFAULT_AD_SUBSCRIPTIONS: string[] = [
+  'https://easylist.to/easylist/easylist.txt',
+  'https://filters.adtidy.org/extension/chromium/filters/2.txt',
+  'https://pgl.yoyo.org/adservers/serverlist.php?hostformat=plain&showintro=0&mimetype=plaintext',
+];
+
 export const DEFAULT_SETTINGS: Settings = {
+  enabled: true,
   filter: {
     enabled: false,
     types: [],
@@ -178,7 +197,12 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   download: { format: 'webp', concurrency: 8, archive: 'zip', volumeMB: 0, resume: true, historyLimit: 20 },
   translate: { ui: true, tags: true, titles: true, target: 'zh-Hans', provider: 'auto', offlineDict: true },
-  adblock: { enabled: true },
+  adblock: {
+    enabled: true,
+    useSubscriptions: true,
+    subscriptions: [...DEFAULT_AD_SUBSCRIPTIONS],
+    subsUpdatedAt: 0,
+  },
   reader: { mode: 'scroll', fit: 'page', preload: 3, shortcuts: true },
   ui: { sidebarOpen: true },
 };
@@ -189,6 +213,8 @@ export const DL_JOB_PREFIX = 'dl:job:';
 export const DL_HISTORY_KEY = 'dl:history';
 /** EhTagTranslation 离线词库缓存 */
 export const EHTAG_KEY = 'ehtag:dict';
+/** 广告订阅清单解析结果缓存 */
+export const ADBLOCK_SUBS_KEY = 'adblock:subs';
 
 export interface DownloadJobRecord {
   galleryid: number;

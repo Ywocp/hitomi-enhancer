@@ -14,6 +14,7 @@
  */
 import { DEFAULT_SETTINGS, type GalleryData, type Settings } from '../shared/types';
 import { clamp, loadSettings } from '../shared/settings';
+import { hasWarm } from './preload';
 
 const ROOT_CLASS = 'he-reader';
 const STYLE_ID = 'hitomi-enhancer-reader-css';
@@ -106,7 +107,7 @@ const CSS = `
 .${ROOT_CLASS}[data-mode="scroll"][data-fit="original"] .he-reader-simg{width:auto;max-width:none}
 /* 整页适配（滚动模式）：每页占满一屏（--he-page-h 由 JS 按流容器实测高度写入），
    图片宽高同时受限，一屏正好看完整一页；放大后单页高度跟着长，不会裁切。 */
-.${ROOT_CLASS}[data-mode="scroll"][data-fit="page"] .he-reader-page{height:auto;min-height:var(--he-page-h,100vh)}
+.${ROOT_CLASS}[data-mode="scroll"][data-fit="page"] .he-reader-page{height:auto;min-height:var(--he-page-h,100vh);content-visibility:auto;contain-intrinsic-size:auto var(--he-page-h,100vh)}
 .${ROOT_CLASS}[data-mode="scroll"][data-fit="page"] .he-reader-simg{width:auto;height:auto;max-width:calc(100% * var(--he-zoom));max-height:calc(var(--he-page-h,100vh) * var(--he-zoom));object-fit:contain}
 
 /* 翻页按钮 */
@@ -384,7 +385,8 @@ function loadScrollPage(fig: HTMLElement): void {
 
   fig.dataset.state = 'loading';
   const ph = fig.querySelector<HTMLElement>('.he-reader-ph');
-  if (ph) ph.textContent = `第 ${i + 1} 页加载中…`;
+  // 详情页已经预热过的页直接走浏览器缓存，不必闪一下「加载中」
+  if (ph && !hasWarm(url)) ph.textContent = `第 ${i + 1} 页加载中…`;
 
   const im = document.createElement('img');
   im.className = 'he-reader-simg';
@@ -393,6 +395,7 @@ function loadScrollPage(fig: HTMLElement): void {
 
   im.addEventListener('load', () => {
     fig.dataset.state = 'loaded';
+    rememberLive(i);
     fig.classList.remove('err');
     fig.querySelector('.he-reader-ph')?.remove();
     if (cfg.fit === 'original') {
@@ -421,10 +424,58 @@ function loadScrollPage(fig: HTMLElement): void {
   fig.insertBefore(im, fig.firstChild);
 }
 
+/**
+ * 千页级长图流：同时在内存里保留的 <img> 数量上限。
+ * 1000+ 页全量驻留会让解码后的位图吃掉数百 MB，滚动反而更卡，
+ * 所以只保留当前页附近的窗口，远端页把 img 摘掉、退回占位态（滚回来会重新加载，
+ * 命中浏览器 HTTP 缓存所以很快）。
+ */
+const MAX_LIVE_IMGS = 120;
+/** 按加载顺序记录已加载页的下标，用于淘汰 */
+const livePages: number[] = [];
+
+function rememberLive(i: number): void {
+  const at = livePages.indexOf(i);
+  if (at >= 0) livePages.splice(at, 1);
+  livePages.push(i);
+  if (livePages.length <= MAX_LIVE_IMGS) return;
+
+  // 淘汰离当前页最远、且已经离屏足够远的一页
+  const keepAhead = Math.max(4, cfg.preload * 3);
+  let worstAt = -1;
+  let worstDist = -1;
+  for (let k = 0; k < livePages.length; k++) {
+    const dist = Math.abs(livePages[k] - index);
+    if (dist <= keepAhead) continue;
+    if (dist > worstDist) {
+      worstDist = dist;
+      worstAt = k;
+    }
+  }
+  if (worstAt < 0) return;
+  const victim = livePages.splice(worstAt, 1)[0];
+  unloadScrollPage(victim);
+}
+
+function unloadScrollPage(i: number): void {
+  const fig = streamEl?.querySelector<HTMLElement>(`.he-reader-page[data-index="${i}"]`);
+  if (!fig) return;
+  if (fig.dataset.state !== 'loaded') return;
+  fig.querySelector('.he-reader-simg')?.remove();
+  fig.dataset.state = '';
+  if (!fig.querySelector('.he-reader-ph')) {
+    const ph = document.createElement('span');
+    ph.className = 'he-reader-ph';
+    ph.textContent = `第 ${i + 1} 页`;
+    fig.appendChild(ph);
+  }
+}
+
 /** 首屏附近主动取图，不依赖 IntersectionObserver 首次回调的时序 */
 function loadNearbyScrollPages(center: number): void {
   if (!streamEl) return;
-  for (let d = -1; d <= 1; d++) {
+  const span = Math.max(1, Math.round(clamp(cfg.preload, 1, 10)));
+  for (let d = -span; d <= span; d++) {
     const fig = streamEl.querySelector<HTMLElement>(`.he-reader-page[data-index="${center + d}"]`);
     if (fig) loadScrollPage(fig);
   }
@@ -446,6 +497,7 @@ function buildStream(): void {
   }
 
   streamEl.innerHTML = '';
+  livePages.length = 0;
 
   const frag = document.createDocumentFragment();
   for (let i = 0; i < images.length; i++) {
@@ -473,14 +525,27 @@ function buildStream(): void {
 function syncScrollIndex(): void {
   if (!streamEl || cfg.mode !== 'scroll') return;
   if (Date.now() < scrollLockUntil) return;
-  const mid = streamEl.scrollTop + streamEl.clientHeight / 2;
-  let best = index;
   const figs = streamEl.children;
-  for (let i = 0; i < figs.length; i++) {
-    const f = figs[i] as HTMLElement;
-    if (f.offsetTop <= mid) best = i;
-    else break;
+  const n = figs.length;
+  if (n === 0) return;
+
+  const mid = streamEl.scrollTop + streamEl.clientHeight / 2;
+  // offsetTop 随 data-index 单调递增，用二分代替线性扫描：
+  // 1000+ 页时每帧读上千次 offsetTop 会反复强制重排，这是千页卡顿的主因之一。
+  let lo = 0;
+  let hi = n - 1;
+  let best = 0;
+  while (lo <= hi) {
+    const m = (lo + hi) >> 1;
+    const f = figs[m] as HTMLElement;
+    if (f.offsetTop <= mid) {
+      best = m;
+      lo = m + 1;
+    } else {
+      hi = m - 1;
+    }
   }
+
   if (best !== index) {
     index = best;
     updateBar();
@@ -734,6 +799,7 @@ export function closeReader(): void {
     onResize = null;
   }
   preloaded.clear();
+  livePages.length = 0;
 
   root?.remove();
   root = null;

@@ -136,7 +136,9 @@ export const PAGE_CSS = `
 .he-fav:hover{background-color:#2ea043 !important}
 .he-dis{background-color:#f85149 !important;color:#fff !important}
 .he-dis:hover{background-color:#da3633 !important}
-.he-pages{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;background:#2563eb;color:#fff;font-size:11px;font-style:normal;vertical-align:middle}
+/* 页数徽章：列表页与详情页统一成「(N)」前缀、统一放在标题文字之前，
+   视觉上并入标题，不再用蓝色胶囊（蓝色块会让标题行显得突兀） */
+.he-pages,.he-detail-pages{display:inline;margin-right:6px;font-style:normal;font-weight:400;opacity:.72;font-variant-numeric:tabular-nums;vertical-align:baseline}
 .he-jump{width:62px;margin-left:8px;padding:2px 6px;border:1px solid #d0d7de;border-radius:5px;font-size:12px}
 /* 列表标题自动换行（对齐 430203 的行为） */
 .gallery-content > div > h1.lillie{white-space:normal}
@@ -148,8 +150,10 @@ export const PAGE_CSS = `
 .he-track{height:8px;background:#e5e7eb;border-radius:999px;overflow:hidden}
 .he-fill{height:100%;width:0;background:linear-gradient(90deg,#2563eb,#60a5fa);transition:width .25s}
 .he-text{display:inline-block;margin-top:4px;font-size:12px;color:#57606a}
-/* 列表缩略图垂直居中（不同长宽比的封面不再顶对齐） */
-.gallery-content .dj-img1{display:flex;align-items:center;justify-content:center}
+/* 注意：这里曾经有一条 .gallery-content .dj-img1{display:flex} 想给封面做垂直居中，
+   但站点的 .dj-img1 是 position:absolute 的层叠封面（.dj-img2 做书页错位效果），
+   改成 flex 会重新布局其绝对定位子元素，导致封面被顶起、跨卡片溢出。
+   封面渲染一律交回站点自己负责，扩展不再干预。 */
 /* 阅读页：图片宽度自适应并居中，修掉站点 calc(100% - 41px) 造成的横向裁切 */
 #comicImages img{max-width:100%;height:auto;display:block;margin:0 auto}
 /* ---------- 在线阅读浮层 ---------- */
