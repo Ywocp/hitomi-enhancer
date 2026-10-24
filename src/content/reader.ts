@@ -1,37 +1,171 @@
 /**
  * 在线阅读浮层：接管画廊页的「在线阅读」，用扩展自己的图片 URL 直接翻页，
  * 不跳转 /reader/ 页面，也就没有站点那套 calc(100% - 41px) 的布局问题。
+ *
+ * 两条阅读路径（settings.reader.mode）：
+ *   - paged：单页居中，点击左/右半屏、←/→、滚轮翻页，首尾页给边界提示
+ *   - scroll：纵向长图流，IntersectionObserver 滚到附近才取图（懒加载）
+ *
+ * settings.reader.fit 决定尺寸：width=图宽占满视口 / height=图高占满视口 /
+ * original=原始像素尺寸（容器可滚动、可拖拽平移）。
+ *
+ * 注意：本文件是 content script 的 ISOLATED world 模块，浮层用**独立容器 + 自己注入的
+ * <style>**，宿主结构保持 light DOM，便于 tools/verify.mjs 直接断言。
  */
-import type { GalleryData } from '../shared/types';
+import { DEFAULT_SETTINGS, type GalleryData, type Settings } from '../shared/types';
+import { clamp, loadSettings } from '../shared/settings';
 
 const ROOT_CLASS = 'he-reader';
-const PRELOAD = 2;
+const STYLE_ID = 'hitomi-enhancer-reader-css';
+
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 4;
+const ZOOM_STEP = 0.1;
+/** 滚轮翻页的冷却时间，避免一次快滑连翻多页 */
+const WHEEL_GAP = 380;
+/** 缓存的 Image 对象上限，防止预加载把内存吃满 */
+const PRELOAD_CACHE_MAX = 40;
+
+type ReaderCfg = Settings['reader'];
+type PagedState = 'none' | 'loading' | 'error';
+
+// ---------- 模块状态 ----------
 
 let root: HTMLElement | null = null;
+let stage: HTMLElement | null = null;
+let streamEl: HTMLElement | null = null;
+let img: HTMLImageElement | null = null;
+let stateEl: HTMLElement | null = null;
+let hintEl: HTMLElement | null = null;
+
 let images: string[] = [];
-let index = 0;
 let title = '';
+let index = 0;
+/** 缩放只在本次会话记忆，绝不写 storage */
+let zoom = 1;
+let cfg: ReaderCfg = { ...DEFAULT_SETTINGS.reader };
+
 let onKey: ((e: KeyboardEvent) => void) | null = null;
+let onStore: ((changes: Record<string, chrome.storage.StorageChange>, area: string) => void) | null = null;
+let io: IntersectionObserver | null = null;
+
+let hintTimer = 0;
+let lastWheelAt = 0;
+let suppressClick = false;
+/** 滚动模式下的 scroll 事件节流句柄 */
+let scrollRaf = 0;
+/** 程序化滚动后短暂锁住「当前页」推算，避免计数抖动 */
+let scrollLockUntil = 0;
+
+/** 小图预加载缓存：url → Image，按需淘汰 */
+const preloaded = new Map<string, HTMLImageElement>();
+
+// ---------- 样式（自己注入，不碰 panel.css） ----------
+
+const CSS = `
+.${ROOT_CLASS}{position:fixed;inset:0;z-index:2147483646;background:#0b0e13;display:none;flex-direction:column;--he-zoom:1;color:#e6ebf2;font:13px/1.4 Arial,Helvetica,"Microsoft YaHei",sans-serif}
+.${ROOT_CLASS}.on{display:flex}
+.he-reading{overflow:hidden !important}
+.${ROOT_CLASS} .he-reader-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:rgba(20,26,36,.96);flex:0 0 auto;border-bottom:1px solid rgba(255,255,255,.08)}
+.${ROOT_CLASS} .he-reader-badge{flex:0 0 auto;padding:1px 6px;border-radius:3px;background:rgba(255,255,255,.12);font-size:11px;font-variant-numeric:tabular-nums;opacity:.9}
+.${ROOT_CLASS} .he-reader-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.${ROOT_CLASS} .he-reader-count{flex:0 0 auto;opacity:.75;font-variant-numeric:tabular-nums}
+.${ROOT_CLASS} .he-reader-btn,.${ROOT_CLASS} .he-reader-x{flex:0 0 auto;background:none;border:0;color:#e6ebf2;cursor:pointer;padding:2px 7px;border-radius:3px;font-size:15px;line-height:1.3}
+.${ROOT_CLASS} .he-reader-btn:hover,.${ROOT_CLASS} .he-reader-x:hover{background:rgba(255,255,255,.14)}
+.${ROOT_CLASS} .he-reader-x{font-size:22px;line-height:1}
+
+/* 舞台：分页模式下是唯一可见区域，图片超尺寸时内部滚动 + 拖拽平移 */
+.${ROOT_CLASS} .he-reader-stage{position:relative;flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;overflow:auto;overscroll-behavior:contain;cursor:pointer;touch-action:pan-y}
+.${ROOT_CLASS} .he-reader-img{display:block;margin:auto;max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none}
+.${ROOT_CLASS}[data-fit="width"] .he-reader-img{max-width:none;max-height:none;width:calc(100% * var(--he-zoom));height:auto}
+.${ROOT_CLASS}[data-fit="height"] .he-reader-img{max-width:none;max-height:none;width:auto;height:calc(100% * var(--he-zoom))}
+.${ROOT_CLASS}[data-fit="original"] .he-reader-img{max-width:none;max-height:none;width:calc(var(--he-nat-w,100%) * var(--he-zoom));height:auto}
+
+/* 加载中 / 失败占位：任何情况下都不会白屏 */
+.${ROOT_CLASS} .he-reader-state{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;color:#cfd8e3;background:rgba(11,14,19,.9);pointer-events:none;font-size:14px}
+.${ROOT_CLASS} .he-reader-state.on{display:flex}
+.${ROOT_CLASS} .he-reader-state.err{pointer-events:auto;cursor:pointer;color:#ffb3b3}
+.${ROOT_CLASS} .he-reader-tip{font-size:12px;opacity:.8}
+.${ROOT_CLASS} .he-reader-spin{width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.22);border-top-color:#7cc4ff;animation:he-reader-spin .8s linear infinite}
+@keyframes he-reader-spin{to{transform:rotate(360deg)}}
+
+/* 滚动模式的长图流 */
+.${ROOT_CLASS} .he-reader-stream{position:relative;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;display:none;background:#0b0e13;padding:0 0 40px}
+.${ROOT_CLASS}[data-mode="scroll"] .he-reader-stream{display:block}
+.${ROOT_CLASS}[data-mode="scroll"] .he-reader-stage{display:none}
+.${ROOT_CLASS}[data-mode="scroll"] .he-reader-nav{display:none}
+.${ROOT_CLASS} .he-reader-page{position:relative;margin:0 auto;display:flex;align-items:center;justify-content:center;min-height:200px;background:rgba(255,255,255,.035);overflow:hidden}
+.${ROOT_CLASS} .he-reader-ph{color:#8b98a8;font-size:13px;padding:28px 12px;text-align:center}
+.${ROOT_CLASS} .he-reader-page.err .he-reader-ph{color:#ffb3b3;cursor:pointer}
+.${ROOT_CLASS} .he-reader-simg{display:block;max-width:100%;height:auto;user-select:none;-webkit-user-drag:none}
+.${ROOT_CLASS}[data-mode="scroll"][data-fit="width"] .he-reader-simg{width:calc(100% * var(--he-zoom));max-width:none}
+.${ROOT_CLASS}[data-mode="scroll"][data-fit="height"] .he-reader-simg{height:calc(100vh * var(--he-zoom));width:auto;max-width:none}
+.${ROOT_CLASS}[data-mode="scroll"][data-fit="original"] .he-reader-simg{width:auto;max-width:none}
+
+/* 翻页按钮 */
+.${ROOT_CLASS} .he-reader-nav{position:absolute;top:50%;transform:translateY(-50%);width:52px;height:88px;border:0;background:rgba(0,0,0,.35);color:#fff;font-size:34px;line-height:1;cursor:pointer;opacity:0;transition:opacity .18s;z-index:2}
+.${ROOT_CLASS}:hover .he-reader-nav{opacity:1}
+.${ROOT_CLASS} .he-reader-nav:hover{background:rgba(0,0,0,.6)}
+.${ROOT_CLASS} .he-reader-nav.prev{left:0;border-radius:0 6px 6px 0}
+.${ROOT_CLASS} .he-reader-nav.next{right:0;border-radius:6px 0 0 6px}
+.${ROOT_CLASS} .he-reader-nav:disabled{opacity:0 !important;pointer-events:none}
+
+/* 边界提示 */
+.${ROOT_CLASS} .he-reader-hint{position:absolute;left:50%;bottom:28px;transform:translate(-50%,10px);background:rgba(20,26,36,.95);color:#e6ebf2;padding:8px 16px;border-radius:999px;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;z-index:3}
+.${ROOT_CLASS} .he-reader-hint.on{opacity:1;transform:translate(-50%,0)}
+
+@media (max-width:768px){
+  .${ROOT_CLASS} .he-reader-nav{width:38px;height:64px;font-size:26px;opacity:.45}
+  .${ROOT_CLASS} .he-reader-badge{display:none}
+}
+`;
+
+function ensureStyle(): void {
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  (document.head || document.documentElement).appendChild(style);
+}
+
+// ---------- DOM ----------
 
 function ensureRoot(): HTMLElement {
+  ensureStyle();
   if (root) return root;
 
   const el = document.createElement('div');
   el.className = ROOT_CLASS;
+  el.dataset.mode = cfg.mode;
+  el.dataset.fit = cfg.fit;
+  el.style.setProperty('--he-zoom', String(zoom));
   el.innerHTML = `
     <div class="he-reader-bar">
+      <span class="he-reader-badge"></span>
       <span class="he-reader-title"></span>
       <span class="he-reader-count"></span>
+      <button class="he-reader-btn zoom-out" type="button" title="缩小 (-)">−</button>
+      <button class="he-reader-btn zoom-in" type="button" title="放大 (+)">+</button>
+      <button class="he-reader-btn fs" type="button" title="全屏 (F)">⛶</button>
       <button class="he-reader-x" type="button" title="关闭 (Esc)">×</button>
     </div>
     <div class="he-reader-stage">
-      <img class="he-reader-img" alt="" />
+      <img class="he-reader-img" alt="" decoding="async" />
+      <div class="he-reader-state"></div>
     </div>
+    <div class="he-reader-stream"></div>
     <button class="he-reader-nav prev" type="button" title="上一页 (←)">‹</button>
     <button class="he-reader-nav next" type="button" title="下一页 (→)">›</button>
+    <div class="he-reader-hint" role="status" aria-live="polite"></div>
   `;
   document.body.appendChild(el);
   root = el;
+
+  stage = el.querySelector<HTMLElement>('.he-reader-stage');
+  streamEl = el.querySelector<HTMLElement>('.he-reader-stream');
+  img = el.querySelector<HTMLImageElement>('.he-reader-img');
+  stateEl = el.querySelector<HTMLElement>('.he-reader-state');
+  hintEl = el.querySelector<HTMLElement>('.he-reader-hint');
 
   el.querySelector('.he-reader-x')?.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -45,61 +179,551 @@ function ensureRoot(): HTMLElement {
     e.stopPropagation();
     step(1);
   });
-  // 点击画面左右两侧翻页，中间不响应
-  el.querySelector('.he-reader-stage')?.addEventListener('click', (e) => {
-    const target = e.currentTarget as HTMLElement;
-    const x = (e as MouseEvent).clientX - target.getBoundingClientRect().left;
-    step(x < target.clientWidth / 2 ? -1 : 1);
+  el.querySelector('.zoom-in')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setZoom(zoom + ZOOM_STEP);
   });
+  el.querySelector('.zoom-out')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setZoom(zoom - ZOOM_STEP);
+  });
+  el.querySelector('.fs')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    void toggleFullscreen();
+  });
+
+  if (img) bindImage(img);
+  if (stage) bindStage(stage);
+  if (streamEl) bindStream(streamEl);
 
   return el;
 }
 
-function preload(): void {
-  for (let i = index - 1; i <= index + PRELOAD; i++) {
-    if (i < 0 || i >= images.length || i === index) continue;
-    const img = new Image();
-    img.src = images[i];
+/** 当前页图片的加载 / 失败回调（只关心「还是不是当前页」） */
+function bindImage(el: HTMLImageElement): void {
+  el.addEventListener('load', () => {
+    if (!root || el.dataset.want !== String(index)) return;
+    el.style.visibility = '';
+    setState('none');
+    applyNaturalSize();
+  });
+  el.addEventListener('error', () => {
+    if (!root || el.dataset.want !== String(index)) return;
+    // 藏起破图元素，只显示文字占位
+    el.style.visibility = 'hidden';
+    setState('error');
+  });
+}
+
+// ---------- 舞台交互（点击 / 滚轮 / 拖拽 / 触摸） ----------
+
+function bindStage(el: HTMLElement): void {
+  let downX = 0;
+  let downY = 0;
+  let downAt = 0;
+  let moved = false;
+  let dragging = false;
+  let startLeft = 0;
+  let startTop = 0;
+
+  const canPan = (): boolean => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+
+  el.addEventListener('pointerdown', (e) => {
+    suppressClick = false;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if ((e.target as Element | null)?.closest?.('button')) return;
+    dragging = true;
+    moved = false;
+    downX = e.clientX;
+    downY = e.clientY;
+    downAt = Date.now();
+    startLeft = el.scrollLeft;
+    startTop = el.scrollTop;
+  });
+
+  el.addEventListener('pointermove', (e) => {
+    if (!dragging || e.pointerType !== 'mouse' || !canPan()) return;
+    const dx = e.clientX - downX;
+    const dy = e.clientY - downY;
+    if (!moved && Math.abs(dx) + Math.abs(dy) > 6) moved = true;
+    if (!moved) return;
+    el.scrollLeft = startLeft - dx;
+    el.scrollTop = startTop - dy;
+  });
+
+  el.addEventListener('pointercancel', () => {
+    dragging = false;
+    moved = false;
+  });
+
+  el.addEventListener('pointerup', (e) => {
+    const wasDragging = dragging;
+    dragging = false;
+    if (!wasDragging) return;
+
+    const dx = e.clientX - downX;
+    const dy = e.clientY - downY;
+    const quick = Date.now() - downAt < 600;
+
+    if (e.pointerType === 'mouse') {
+      // 拖拽平移不算点击翻页
+      if (moved) suppressClick = true;
+      return;
+    }
+
+    // 触摸 / 触控笔：滚动模式交给原生滚动，分页模式支持左右滑与左右半屏点按
+    if (cfg.mode !== 'paged') return;
+    if (Math.abs(dx) > Math.abs(dy) * 1.2 && Math.abs(dx) > 40 && quick) {
+      suppressClick = true;
+      step(dx < 0 ? 1 : -1);
+      return;
+    }
+    if (!moved && quick) {
+      suppressClick = true;
+      const rect = el.getBoundingClientRect();
+      step(e.clientX - rect.left < rect.width / 2 ? -1 : 1);
+    }
+  });
+
+  el.addEventListener('click', (e) => {
+    if (suppressClick) {
+      suppressClick = false;
+      return;
+    }
+    if ((e.target as Element | null)?.closest?.('button')) return;
+    if (stateEl?.classList.contains('err')) {
+      retryCurrent();
+      return;
+    }
+    if (cfg.mode !== 'paged') return;
+    const rect = el.getBoundingClientRect();
+    step(e.clientX - rect.left < rect.width / 2 ? -1 : 1);
+  });
+
+  // 滚轮：页面本身能滚就先滚（长页不丢内容），滚到底/顶再翻页
+  el.addEventListener(
+    'wheel',
+    (e) => {
+      if (cfg.mode !== 'paged') return;
+      const dy = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (!dy) return;
+
+      const scrollable = el.scrollHeight > el.clientHeight + 1;
+      if (scrollable) {
+        const atTop = el.scrollTop <= 0;
+        const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        if (dy > 0 && !atBottom) return;
+        if (dy < 0 && !atTop) return;
+      }
+
+      e.preventDefault();
+      const now = Date.now();
+      if (now - lastWheelAt < WHEEL_GAP) return;
+      lastWheelAt = now;
+      step(dy > 0 ? 1 : -1);
+    },
+    { passive: false }
+  );
+}
+
+// ---------- 滚动模式 ----------
+
+function bindStream(el: HTMLElement): void {
+  el.addEventListener('click', (e) => {
+    const fig = (e.target as Element | null)?.closest?.('.he-reader-page') as HTMLElement | null;
+    if (!fig || fig.dataset.state !== 'error') return;
+    fig.dataset.state = '';
+    fig.classList.remove('err');
+    fig.querySelector('img')?.remove();
+    const ph = fig.querySelector('.he-reader-ph');
+    if (ph) ph.textContent = `第 ${Number(fig.dataset.index) + 1} 页`;
+    loadScrollPage(fig);
+  });
+
+  el.addEventListener('scroll', () => {
+    if (scrollRaf) return;
+    scrollRaf = window.requestAnimationFrame(() => {
+      scrollRaf = 0;
+      syncScrollIndex();
+    });
+  });
+}
+
+function observeStream(): void {
+  if (!streamEl) return;
+  io?.disconnect();
+  const ahead = Math.round(600 * clamp(cfg.preload, 1, 10));
+  io = new IntersectionObserver(
+    (entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        loadScrollPage(en.target as HTMLElement);
+      }
+    },
+    { root: streamEl, rootMargin: `${ahead}px 0px`, threshold: 0 }
+  );
+  for (const fig of streamEl.querySelectorAll('.he-reader-page')) io.observe(fig);
+}
+
+function loadScrollPage(fig: HTMLElement): void {
+  const state = fig.dataset.state;
+  if (state === 'loaded' || state === 'loading') return;
+  const i = Number(fig.dataset.index);
+  const url = images[i];
+  if (!url) return;
+
+  fig.dataset.state = 'loading';
+  const ph = fig.querySelector<HTMLElement>('.he-reader-ph');
+  if (ph) ph.textContent = `第 ${i + 1} 页加载中…`;
+
+  const im = document.createElement('img');
+  im.className = 'he-reader-simg';
+  im.alt = `${title} ${i + 1}`;
+  im.decoding = 'async';
+
+  im.addEventListener('load', () => {
+    fig.dataset.state = 'loaded';
+    fig.classList.remove('err');
+    fig.querySelector('.he-reader-ph')?.remove();
+    if (cfg.fit === 'original') {
+      const nw = im.naturalWidth || 0;
+      if (nw > 0) {
+        im.dataset.natw = String(nw);
+        im.style.width = `${Math.round(nw * zoom)}px`;
+      }
+    }
+  });
+  im.addEventListener('error', () => {
+    fig.dataset.state = 'error';
+    fig.classList.add('err');
+    // 破图元素直接摘掉，只留文字占位，避免出现浏览器默认的碎裂图标
+    im.remove();
+    let p = fig.querySelector<HTMLElement>('.he-reader-ph');
+    if (!p) {
+      p = document.createElement('span');
+      p.className = 'he-reader-ph';
+      fig.appendChild(p);
+    }
+    p.textContent = `第 ${i + 1} 页加载失败 · 点击重试`;
+  });
+
+  im.src = url;
+  fig.insertBefore(im, fig.firstChild);
+}
+
+/** 首屏附近主动取图，不依赖 IntersectionObserver 首次回调的时序 */
+function loadNearbyScrollPages(center: number): void {
+  if (!streamEl) return;
+  for (let d = -1; d <= 1; d++) {
+    const fig = streamEl.querySelector<HTMLElement>(`.he-reader-page[data-index="${center + d}"]`);
+    if (fig) loadScrollPage(fig);
   }
 }
 
-function render(): void {
-  if (!root) return;
-  const img = root.querySelector<HTMLImageElement>('.he-reader-img');
-  if (img) {
-    img.src = images[index];
-    img.alt = `${title} ${index + 1}`;
+function buildStream(): void {
+  if (!streamEl) return;
+  const keep = index;
+  io?.disconnect();
+  io = null;
+
+  // 同一份图集重复应用配置时不必重建 DOM，只对齐位置即可
+  if (images.length > 0 && streamEl.children.length === images.length) {
+    observeStream();
+    const cur = streamEl.querySelector<HTMLElement>(`.he-reader-page[data-index="${keep}"]`);
+    if (cur) streamEl.scrollTop = Math.max(0, cur.offsetTop - 8);
+    loadNearbyScrollPages(keep);
+    return;
   }
+
+  streamEl.innerHTML = '';
+
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < images.length; i++) {
+    const fig = document.createElement('figure');
+    fig.className = 'he-reader-page';
+    fig.dataset.index = String(i);
+    const ph = document.createElement('span');
+    ph.className = 'he-reader-ph';
+    ph.textContent = `第 ${i + 1} 页`;
+    fig.appendChild(ph);
+    frag.appendChild(fig);
+  }
+  streamEl.appendChild(frag);
+  observeStream();
+
+  window.requestAnimationFrame(() => {
+    if (!streamEl) return;
+    const fig = streamEl.querySelector<HTMLElement>(`.he-reader-page[data-index="${keep}"]`);
+    if (fig) streamEl.scrollTop = Math.max(0, fig.offsetTop - 8);
+    loadNearbyScrollPages(keep);
+  });
+}
+
+/** 滚动模式下用视口中线推算当前页，仅用于顶部计数 */
+function syncScrollIndex(): void {
+  if (!streamEl || cfg.mode !== 'scroll') return;
+  if (Date.now() < scrollLockUntil) return;
+  const mid = streamEl.scrollTop + streamEl.clientHeight / 2;
+  let best = index;
+  const figs = streamEl.children;
+  for (let i = 0; i < figs.length; i++) {
+    const f = figs[i] as HTMLElement;
+    if (f.offsetTop <= mid) best = i;
+    else break;
+  }
+  if (best !== index) {
+    index = best;
+    updateBar();
+  }
+}
+
+function scrollToIndex(): void {
+  if (!streamEl) return;
+  const fig = streamEl.querySelector<HTMLElement>(`.he-reader-page[data-index="${index}"]`);
+  if (!fig) return;
+  scrollLockUntil = Date.now() + 160;
+  const next = Math.max(0, fig.offsetTop - 8);
+  if (Math.abs(streamEl.scrollTop - next) > 4) streamEl.scrollTop = next;
+}
+
+// ---------- 分页渲染 ----------
+
+function setState(kind: PagedState): void {
+  if (!stateEl) return;
+  stateEl.classList.toggle('on', kind !== 'none');
+  stateEl.classList.toggle('err', kind === 'error');
+  if (kind === 'loading') {
+    stateEl.innerHTML = '<div class="he-reader-spin"></div><div>加载中…</div>';
+  } else if (kind === 'error') {
+    stateEl.innerHTML = `<div>第 ${index + 1} 页加载失败</div><div class="he-reader-tip">点击重试 · 请检查网络或原作是否被删除</div>`;
+  } else {
+    stateEl.innerHTML = '';
+  }
+}
+
+function applyNaturalSize(): void {
+  if (!root || !img || cfg.fit !== 'original') return;
+  const w = img.naturalWidth || 0;
+  if (w > 0) root.style.setProperty('--he-nat-w', `${w}px`);
+}
+
+function renderPaged(): void {
+  if (!root || !img) return;
+  if (index < 0 || index >= images.length) return;
+
+  const url = images[index];
+  img.dataset.want = String(index);
+  img.alt = `${title} ${index + 1}`;
+  root.style.setProperty('--he-nat-w', '100%');
+
+  const already = img.getAttribute('src') === url && img.complete && img.naturalWidth > 0;
+  if (already) {
+    setState('none');
+    applyNaturalSize();
+  } else {
+    setState('loading');
+    img.src = url;
+  }
+
+  if (stage) {
+    stage.scrollTop = 0;
+    stage.scrollLeft = 0;
+  }
+  updateBar();
+  preloadAround(index);
+}
+
+function retryCurrent(): void {
+  if (!img) return;
+  img.removeAttribute('src');
+  img.dataset.want = '';
+  setState('loading');
+  img.dataset.want = String(index);
+  img.src = images[index];
+}
+
+// ---------- 预加载 ----------
+
+function preloadAround(center: number): void {
+  if (!root) return;
+  const n = clamp(cfg.preload, 1, 10);
+  for (let d = 1; d <= n; d++) {
+    for (const p of [center + d, center - d]) {
+      if (p < 0 || p >= images.length) continue;
+      const url = images[p];
+      if (!url || preloaded.has(url)) continue;
+      const im = new Image();
+      im.decoding = 'async';
+      im.src = url;
+      preloaded.set(url, im);
+    }
+  }
+  // 只保留最近的一批，避免长作品把内存堆满
+  while (preloaded.size > PRELOAD_CACHE_MAX) {
+    const first = preloaded.keys().next();
+    if (first.done) break;
+    preloaded.delete(first.value);
+  }
+}
+
+// ---------- 顶栏 / 提示 ----------
+
+function updateBar(): void {
+  if (!root) return;
   const count = root.querySelector('.he-reader-count');
   if (count) count.textContent = `${index + 1} / ${images.length}`;
-  const titleEl = root.querySelector('.he-reader-title');
-  if (titleEl) titleEl.textContent = title;
+
+  const t = root.querySelector('.he-reader-title');
+  if (t) t.textContent = title;
+
+  const badge = root.querySelector('.he-reader-badge');
+  if (badge) {
+    const fitLabel = cfg.fit === 'width' ? '宽度' : cfg.fit === 'height' ? '高度' : '原始';
+    badge.textContent = `${cfg.mode === 'paged' ? '分页' : '滚动'} · ${fitLabel} · ${Math.round(zoom * 100)}%`;
+  }
 
   const prev = root.querySelector<HTMLButtonElement>('.he-reader-nav.prev');
   const next = root.querySelector<HTMLButtonElement>('.he-reader-nav.next');
   if (prev) prev.disabled = index <= 0;
   if (next) next.disabled = index >= images.length - 1;
+}
 
-  preload();
+function hint(msg: string): void {
+  if (!hintEl) return;
+  hintEl.textContent = msg;
+  hintEl.classList.add('on');
+  window.clearTimeout(hintTimer);
+  hintTimer = window.setTimeout(() => hintEl?.classList.remove('on'), 1200);
+}
+
+// ---------- 导航 / 缩放 / 全屏 ----------
+
+function gotoPage(next: number, silent = false): boolean {
+  if (images.length === 0) return false;
+  const target = clamp(next, 0, images.length - 1);
+  if (target === index) {
+    if (!silent) hint(next <= 0 ? '已经是第一页' : '已经是最后一页');
+    return false;
+  }
+  index = target;
+  if (cfg.mode === 'scroll') {
+    scrollToIndex();
+    updateBar();
+    loadNearbyScrollPages(index);
+  } else {
+    renderPaged();
+  }
+  return true;
 }
 
 function step(delta: number): void {
-  const next = Math.min(Math.max(index + delta, 0), images.length - 1);
-  if (next === index) return;
-  index = next;
-  render();
+  gotoPage(index + delta);
 }
 
+function setZoom(next: number): void {
+  const z = clamp(Math.round(next * 10) / 10, ZOOM_MIN, ZOOM_MAX);
+  if (z === zoom) {
+    if (next > ZOOM_MAX) hint('最大 4 倍');
+    else if (next < ZOOM_MIN) hint('最小 0.5 倍');
+    return;
+  }
+  zoom = z;
+  root?.style.setProperty('--he-zoom', String(zoom));
+  // 滚动模式的 original 尺寸是行内 px，需要逐张重算
+  if (cfg.mode === 'scroll' && cfg.fit === 'original' && streamEl) {
+    for (const im of streamEl.querySelectorAll<HTMLImageElement>('.he-reader-simg[data-natw]')) {
+      const nw = Number(im.dataset.natw || '0');
+      if (nw > 0) im.style.width = `${Math.round(nw * zoom)}px`;
+    }
+  }
+  updateBar();
+}
+
+async function toggleFullscreen(): Promise<void> {
+  const el = root;
+  if (!el) return;
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else {
+      await el.requestFullscreen();
+    }
+  } catch {
+    hint('当前环境不允许全屏');
+  }
+}
+
+// ---------- 配置 ----------
+
+function applyCfg(): void {
+  if (!root) return;
+  root.dataset.mode = cfg.mode;
+  root.dataset.fit = cfg.fit;
+  root.style.setProperty('--he-zoom', String(zoom));
+  if (cfg.mode === 'scroll') {
+    buildStream();
+  } else {
+    renderPaged();
+  }
+  updateBar();
+}
+
+async function refreshCfg(): Promise<void> {
+  try {
+    const s = await loadSettings();
+    cfg = {
+      mode: s.reader.mode === 'scroll' ? 'scroll' : 'paged',
+      fit: s.reader.fit,
+      preload: clamp(Number(s.reader.preload) || 3, 1, 10),
+      shortcuts: !!s.reader.shortcuts,
+    };
+  } catch {
+    /* 读不到设置就沿用缓存 */
+  }
+  if (root) applyCfg();
+}
+
+// ---------- 生命周期 ----------
+
 export function closeReader(): void {
-  root?.remove();
-  root = null;
-  images = [];
-  index = 0;
   if (onKey) {
     window.removeEventListener('keydown', onKey, true);
     onKey = null;
   }
+  if (onStore) {
+    try {
+      chrome.storage.onChanged.removeListener(onStore);
+    } catch {
+      /* 扩展上下文失效时忽略 */
+    }
+    onStore = null;
+  }
+  io?.disconnect();
+  io = null;
+  window.clearTimeout(hintTimer);
+  hintTimer = 0;
+  if (scrollRaf) {
+    window.cancelAnimationFrame(scrollRaf);
+    scrollRaf = 0;
+  }
+  preloaded.clear();
+
+  root?.remove();
+  root = null;
+  stage = null;
+  streamEl = null;
+  img = null;
+  stateEl = null;
+  hintEl = null;
+
+  images = [];
+  index = 0;
+  title = '';
+  suppressClick = false;
+  lastWheelAt = 0;
+
   document.documentElement.classList.remove('he-reading');
+  if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
 }
 
 export function openReader(g: GalleryData, startAt = 0): void {
@@ -107,42 +731,93 @@ export function openReader(g: GalleryData, startAt = 0): void {
   if (list.length === 0) return;
 
   images = list;
-  index = Math.min(Math.max(startAt, 0), list.length - 1);
   title = g.title;
+  index = clamp(startAt, 0, list.length - 1);
 
   const el = ensureRoot();
   el.classList.add('on');
   document.documentElement.classList.add('he-reading');
-  render();
+
+  // 打开时按最新设置渲染，之后异步补一次刷新（storage 读取是异步的）
+  applyCfg();
+  void refreshCfg();
 
   if (!onKey) {
     onKey = (e: KeyboardEvent) => {
+      if (!root) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+
+      // Esc 永远可用，不能被 shortcuts 关掉，否则有卡死的风险
       if (e.key === 'Escape') {
         e.preventDefault();
         closeReader();
-      } else if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
-        e.preventDefault();
-        step(1);
-      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
-        e.preventDefault();
-        step(-1);
-      } else if (e.key === 'Home') {
-        e.preventDefault();
-        index = 0;
-        render();
-      } else if (e.key === 'End') {
-        e.preventDefault();
-        index = images.length - 1;
-        render();
+        return;
+      }
+      if (!cfg.shortcuts) return;
+
+      switch (e.key) {
+        case 'ArrowRight':
+        case 'PageDown':
+        case ' ':
+          e.preventDefault();
+          if (cfg.mode === 'scroll') streamEl?.scrollBy({ top: window.innerHeight * 0.9 });
+          else step(1);
+          break;
+        case 'ArrowLeft':
+        case 'PageUp':
+          e.preventDefault();
+          if (cfg.mode === 'scroll') streamEl?.scrollBy({ top: -window.innerHeight * 0.9 });
+          else step(-1);
+          break;
+        case 'Home':
+          e.preventDefault();
+          gotoPage(0);
+          break;
+        case 'End':
+          e.preventDefault();
+          gotoPage(images.length - 1);
+          break;
+        case '+':
+        case '=':
+          e.preventDefault();
+          setZoom(zoom + ZOOM_STEP);
+          break;
+        case '-':
+        case '_':
+          e.preventDefault();
+          setZoom(zoom - ZOOM_STEP);
+          break;
+        case 'f':
+        case 'F':
+          e.preventDefault();
+          void toggleFullscreen();
+          break;
+        default:
+          break;
       }
     };
     window.addEventListener('keydown', onKey, true);
+  }
+
+  if (!onStore) {
+    onStore = (changes, area) => {
+      if (area !== 'local' || !changes.settings || !root) return;
+      void refreshCfg();
+    };
+    try {
+      chrome.storage.onChanged.addListener(onStore);
+    } catch {
+      onStore = null;
+    }
   }
 }
 
 export function isReaderOpen(): boolean {
   return root != null;
 }
+
+// ---------- 接管站点「在线阅读」入口 ----------
 
 /** 接管站点「在线阅读」入口。必须用 document 捕获阶段，
  *  否则站点的冒泡阶段处理函数会先执行并直接改 location。 */
@@ -168,12 +843,13 @@ export function hookReadOnline(on: boolean): void {
   if (!docHooked) {
     document.addEventListener('click', onDocClick, true);
     docHooked = true;
+    // 预热设置，点击时能立刻按用户配置渲染
+    void refreshCfg();
   }
+  if (!on && root) closeReader();
   // 标记只用于自动化断言，便于确认接管开关已生效
   for (const a of document.querySelectorAll<HTMLAnchorElement>('a[href*="/reader/"], #read-online-button')) {
     if (on) a.dataset.heReaderHooked = '1';
     else delete a.dataset.heReaderHooked;
   }
 }
-
-

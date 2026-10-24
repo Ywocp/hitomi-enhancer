@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS } from '../shared/types';
 import {
   CHANNEL,
   DL_HISTORY_KEY,
+  DL_JOB_PREFIX,
   EHTAG_KEY,
   GALLERY_TYPES,
   LANGUAGES,
@@ -122,6 +123,8 @@ export function App(props: AppProps) {
   const [dictMsg, setDictMsg] = useState('');
   const [dictInfo, setDictInfo] = useState('读取中…');
   const [hist, setHist] = useState<DownloadJobRecord[]>([]);
+  const [job, setJob] = useState<DownloadJobRecord | null>(null);
+  const [retryMsg, setRetryMsg] = useState('');
 
   const describeDict = (c?: EhtagCache): string =>
     c ? `${c.count} 条 · ${new Date(c.updatedAt).toLocaleDateString('zh-CN')}` : '未安装';
@@ -141,14 +144,35 @@ export function App(props: AppProps) {
   useEffect(() => {
     void (async () => {
       try {
-        const cfg = await chrome.storage.local.get(DL_HISTORY_KEY);
+        const keys = [DL_HISTORY_KEY];
+        if (props.gallery) keys.push(`${DL_JOB_PREFIX}${props.gallery.galleryid}`);
+        const cfg = await chrome.storage.local.get(keys);
         const list = cfg[DL_HISTORY_KEY] as DownloadJobRecord[] | undefined;
         setHist(Array.isArray(list) ? list : []);
+        const cur = props.gallery
+          ? (cfg[`${DL_JOB_PREFIX}${props.gallery.galleryid}`] as DownloadJobRecord | undefined)
+          : undefined;
+        setJob(cur ?? null);
       } catch {
         setHist([]);
+        setJob(null);
       }
     })();
-  }, [props.progress]);
+  }, [props.progress, props.gallery]);
+
+  async function retryFailed(): Promise<void> {
+    if (!props.gallery) return;
+    setRetryMsg('');
+    try {
+      await chrome.runtime.sendMessage({
+        type: `${CHANNEL}:retry-failed`,
+        galleryid: props.gallery.galleryid,
+      });
+      setRetryMsg('已提交失败页重试，进度见上方。');
+    } catch (e) {
+      setRetryMsg(`重试失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   async function updateDict(): Promise<void> {
     setDictBusy(true);
@@ -542,6 +566,7 @@ export function App(props: AppProps) {
             开启后不在下载列表里出现散图：后台静默取完全部图片，打包成单个
             <code>作品名.zip</code> 落盘。超大图集内存占用约等于作品总体积。
           </div>
+          <div class="hint">关闭时逐张落盘到 <code>下载/hitomi/&lt;作品名&gt;/001.webp</code>，重名覆盖。</div>
 
           <div class="row between">
             <span class="lbl">并发线程</span>
@@ -613,6 +638,14 @@ export function App(props: AppProps) {
           </div>
 
           <div class="sec">任务历史</div>
+          {(job?.failedNames?.length ?? 0) > 0 && !progress?.active ? (
+            <div class="row" style={{ paddingBottom: '6px' }}>
+              <button class="btn" onClick={retryFailed}>
+                重试失败页（{job?.failedNames?.length}）
+              </button>
+            </div>
+          ) : null}
+          {retryMsg ? <div class="hint">{retryMsg}</div> : null}
           {hist.length === 0 ? (
             <div class="hint">暂无记录。</div>
           ) : (
@@ -644,8 +677,6 @@ export function App(props: AppProps) {
               清空历史
             </button>
           ) : null}
-
-          <div class="hint">落盘 下载/hitomi/&lt;作品名&gt;/001.webp，重名覆盖。</div>
         </div>
       ) : null}
 

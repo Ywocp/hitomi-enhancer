@@ -2,7 +2,10 @@
  * 翻译能力。只在扩展上下文（worker iframe）里调用：
  * content script 的 fetch 受页面 CORS 限制，扩展上下文可用 host_permissions 跨域。
  *
- * 优先级：Bing（cn.bing.com 的 ttranslatev3，实测可用）→ Google（gtx，IP 被标记时 302）。
+ * 优先级：Bing（cn.bing.com 的 ttranslatev3）→ Google（gtx，IP 被标记时 302）。
+ * 2026-10 实测：部分网络下 Bing 的 ttranslatev3 返回 200 但 body 为空、Google 直接
+ * 连接失败 —— 此时标签靠离线词库（src/shared/ehtag.ts），标题译文降级为不翻译，
+ * 并由 translateText 的熔断机制避免反复重试拖慢页面。
  */
 
 export type TranslateProvider = 'auto' | 'google' | 'bing';
@@ -16,6 +19,14 @@ interface BingAuth {
 }
 
 let bingAuth: BingAuth | null = null;
+
+// ---------- 熔断（在线机翻整体不可用时自保） ----------
+/** 连续多少条「整条链都失败」才判定为不可用 */
+const MT_FAIL_LIMIT = 3;
+/** 熔断后静默多久：Bing/Google 都是短时不可恢复的封锁，10 分钟足够 */
+const MT_COOLDOWN_MS = 10 * 60 * 1000;
+let mtFailStreak = 0;
+let mtCooldownUntil = 0;
 
 async function getBingAuth(): Promise<BingAuth> {
   if (bingAuth && bingAuth.exp > Date.now()) return bingAuth;
@@ -98,16 +109,34 @@ export async function translateText(
   to: string,
   provider: TranslateProvider = 'auto'
 ): Promise<string> {
+  // 熔断：Bing 返回空 body + Google 被网络阻断时（本机实测 2026-10），
+  // 每条文本都会白跑「拉 /translator 页面 → POST 空 → Google 失败」三次请求，
+  // 列表页一次 15 个标题就是 45 次。连续 3 条整体失败后停 10 分钟，
+  // 期间直接抛错，调用方按「无译文」处理，不再拖慢页面。
+  if (Date.now() < mtCooldownUntil) throw new Error('translate cooldown');
+
   const order: Array<'bing' | 'google'> = provider === 'bing' ? ['bing'] : provider === 'google' ? ['google'] : ['bing', 'google'];
   let lastErr: unknown = null;
   for (const p of order) {
     try {
-      return p === 'bing' ? await translateBing(text, to) : await translateGoogle(text, to);
+      const out = p === 'bing' ? await translateBing(text, to) : await translateGoogle(text, to);
+      mtFailStreak = 0;
+      return out;
     } catch (e) {
       lastErr = e;
     }
   }
+  if (++mtFailStreak >= MT_FAIL_LIMIT) {
+    mtCooldownUntil = Date.now() + MT_COOLDOWN_MS;
+    mtFailStreak = 0;
+    console.warn('[hitomi-enhancer] 在线机翻连续失败，暂停 10 分钟（标签请用离线词库）');
+  }
   throw lastErr instanceof Error ? lastErr : new Error('translate failed');
+}
+
+/** 在线机翻熔断状态（面板/调试用） */
+export function mtCoolingDown(): boolean {
+  return Date.now() < mtCooldownUntil;
 }
 
 /** 小并发批量翻译（Bing 单次一条，靠并发压时间） */

@@ -1,4 +1,5 @@
-import type { Settings } from '../shared/types';
+import { EHTAG_KEY, type EhtagCache, type Settings } from '../shared/types';
+import { ehtagLookup, namespaceFromHref } from '../shared/ehtag';
 
 /** 站点 UI 文案（内置，不走网络） */
 const UI_DICT: Record<string, string> = {
@@ -58,6 +59,40 @@ function persistCache(): void {
   }, 1500);
 }
 
+// ---------- 离线词库（EhTagTranslation） ----------
+
+/**
+ * 词库常驻内存：第一次从 chrome.storage.local 异步读一遍，之后只读内存。
+ * 模块加载时就发起读请求（不 await），首屏渲染不等它；用到词库的 translateTags
+ * 里再 await 同一个 Promise —— 没装词库就是一次空读，随即回落在线机翻。
+ */
+let dict: EhtagCache | null = null;
+let dictReady: Promise<void> | null = null;
+/** 最近一次翻译用的配置，词库热更新后据此重跑一轮 */
+let lastSettings: Settings['translate'] | null = null;
+
+function loadDict(): Promise<void> {
+  if (!dictReady) {
+    dictReady = (async () => {
+      try {
+        const cfg = await chrome.storage.local.get(EHTAG_KEY);
+        dict = (cfg[EHTAG_KEY] as EhtagCache | undefined) ?? null;
+      } catch {
+        // 存储不可用（极端隔离环境）→ 当作没装词库
+        dict = null;
+      }
+    })();
+  }
+  return dictReady;
+}
+
+void loadDict();
+
+/** 词库是简体中文词条，只有目标语言 zh-Hans 时才用，zh-Hant/en 仍走在线机翻 */
+function dictFor(s: Settings['translate']): EhtagCache | null {
+  return s.offlineDict && s.target === 'zh-Hans' ? dict : null;
+}
+
 async function fetchTranslations(texts: string[], s: Settings['translate']): Promise<void> {
   const missing = [...new Set(texts)].filter((t) => !cache[cacheKey(t, s.target)]);
   if (missing.length === 0) return;
@@ -77,10 +112,13 @@ async function fetchTranslations(texts: string[], s: Settings['translate']): Pro
     el.dataset.heTrLog += `|res:${res ? (res.ok ? 'ok' : 'fail:' + (res.error ?? '')) : 'undef'}`;
 
     if (res?.ok && res.map) {
-      for (const [k, v] of Object.entries(res.map)) {
-        if (v) cache[cacheKey(k, s.target)] = v;
-      }
+      const got = Object.entries(res.map).filter(([, v]) => v);
+      for (const [k, v] of got) cache[cacheKey(k, s.target)] = v;
       persistCache();
+      // 一条都没回来 = 在线机翻在本机不可用（Bing 空 body / Google 连不通）。
+      // 打标记给面板与回归脚本看，避免把「网络不可达」误判成「译文渲染坏了」。
+      if (got.length === 0 && missing.length > 0) el.dataset.heMt = 'off';
+      else delete el.dataset.heMt;
     }
   } catch (e) {
     el.dataset.heTrLog += `|err:${e instanceof Error ? e.message : String(e)}`;
@@ -126,6 +164,22 @@ export function translateUi(on: boolean): void {
 const TAG_SELECTOR =
   '.relatedtags a, .artist-list a, .series-list a, #tags a, .gallery-info a[href*="/tag/"]';
 
+/**
+ * 面板点「更新词库」后 background 会写 `ehtag:dict`，这里同步内存副本，
+ * 并把页面上已翻译标签的标记清掉重跑一轮 —— 不用刷新页面就能看到新词库。
+ * 在线结果缓存（translateCache）不动，未命中词库的标签行为不变。
+ */
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes[EHTAG_KEY]) return;
+  dict = (changes[EHTAG_KEY].newValue as EhtagCache | undefined) ?? null;
+  dictReady = Promise.resolve();
+  for (const a of document.querySelectorAll<HTMLAnchorElement>(TAG_SELECTOR)) {
+    delete a.dataset.heTr;
+    delete a.dataset.hePending;
+  }
+  if (lastSettings?.tags) void translateTags(document, lastSettings);
+});
+
 function genderMark(raw: string): string {
   if (raw.includes('♂')) return ' ♂';
   if (raw.includes('♀')) return ' ♀';
@@ -135,9 +189,13 @@ function genderMark(raw: string): string {
 export async function translateTags(root: ParentNode, s: Settings['translate']): Promise<void> {
   if (!s.tags) return;
   await loadCache();
+  await loadDict();
+  lastSettings = s;
 
+  const localDict = dictFor(s);
   const nodes = [...root.querySelectorAll<HTMLAnchorElement>(TAG_SELECTOR)];
   const todo: Array<{ el: HTMLAnchorElement; text: string; mark: string }> = [];
+  let dictHits = 0;
 
   for (const a of nodes) {
     if (a.dataset.heTr || a.dataset.hePending) continue;
@@ -148,6 +206,19 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
     if (!clean || !/[a-zA-Z]/.test(clean)) continue;
 
     a.dataset.hePending = '1';
+
+    // 1) 离线词库优先：href 能解析出 namespace 时按全 slug 精确查，否则查裸名
+    const zh = ehtagLookup(localDict, clean, namespaceFromHref(a.getAttribute('href') ?? ''));
+    if (zh) {
+      dictHits += 1;
+      a.textContent = zh + genderMark(raw);
+      a.title = raw;
+      a.dataset.heTr = '1';
+      delete a.dataset.hePending;
+      continue;
+    }
+
+    // 2) 未命中 → 沿用原有的在线结果缓存
     const hit = cache[cacheKey(clean, s.target)];
     if (hit) {
       a.textContent = hit + genderMark(raw);
@@ -158,6 +229,11 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
       todo.push({ el: a, text: clean, mark: genderMark(raw) });
     }
   }
+
+  // 观测点：本页标签的词库命中情况。`off` = 词库未安装/未启用/目标语言不是简中，
+  // `hit:N` = N 个标签由离线词库直出。面板与 tools/verify.mjs 都读这个标记，
+  // 用来区分「汉化来自词库」与「汉化来自在线机翻」，避免网络故障时误判。
+  document.documentElement.dataset.heDict = localDict ? `hit:${dictHits}` : 'off';
 
   if (todo.length === 0) return;
   await fetchTranslations(
