@@ -61,13 +61,26 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 ### 翻译
 - 网页 UI 文案：内置字典，不走网络
 - **标签 / 画师 / 系列：离线词库优先**（[EhTagTranslation](https://github.com/EhTagTranslation/Database)
-  约 3.9 万条已汉化词条，`设置 → 翻译 → 离线词库` 一键下载，存 `chrome.storage.local['ehtag:dict']`），
+  约 3.9 万条已汉化词条，存 `chrome.storage.local['ehtag:dict']`），
   未命中的标签回落 Bing / Google 在线机翻并本地缓存；鼠标悬停显示原文
+  - **首装零条 → 自动拉取**：全新安装时词库是空的，SW 启动（含 `onInstalled`）就会检查并自动下载，
+    用户不用先点按钮；实测新 profile 打开后直接 `dict-status` 即可见 `count: 39089`
+  - **定期自动更新**：优先用 `chrome.alarms` 建 `ehtag-refresh`（`periodInMinutes: 1440`）每天刷一次；
+    manifest 未申请 `alarms` 权限时静默退回「SW 启动时惰性检查是否超过 24h TTL」，功能不受影响
+  - 拉取失败**不覆盖旧缓存**（不会把已有词库清空），失败时间戳记在 `ehtag:dict:error`，
+    1 小时内不重试，避免离线时每次 SW 唤醒都去打 GitHub
+  - 面板「更新词库」按钮仍可手动强制刷新（`dict-update` 消息签名未变）
 - 标题译文：插入标题元素内部，跟随原标题字色与内边距，字号 0.72em（仅在线机翻，词库不参与）
 - 在线机翻连续 3 条整体失败会熔断 10 分钟，避免网络不通时每次翻页都空跑几十个请求
 
 ### 过滤
-- 类型过滤（6 类复选）+ 语言过滤（40 种，带搜索）+ 页数范围
+- 类型过滤（6 类复选）+ 语言过滤（40 种，带搜索）+ **页数区间过滤**（下限 / 上限，0 表示不限）
+  - **页数过滤现在真的生效**：页数徽章是 `enhance.ts` 在异步 `fetch-pages` 回来后才写进
+    `card.dataset.hePages` 的，而首轮 `applyFilter()` 跑在 `applyEnhance()` **之前** ——
+    那时所有卡片页数都是 0，`keepCard()` 里 `if (pages > 0)` 整段跳过，于是区间过滤永远不生效。
+    修法是 `filter.ts` 导出节流 250ms 的 `scheduleRefilter()`，`enhance.ts` 的 `setBadge()` 每写一张就调它，
+    页数一到位立即按区间重裁（写 `dataset.heRefilter` 便于观测）。两个模块无循环依赖（filter 不 import enhance）
+  - 页数未知的作品不会被过滤，等页数回来再判
 - **页数徽章统一为 `(N)` 且放在标题之前**：列表页与详情页都是 `(98) 原标题`，样式一致（
   `.he-pages` 与 `.he-detail-pages` 共用一条规则：inline、opacity .72、等宽数字、margin-right 6px）；
   列表页以前是标题后面的 `98P` 蓝色胶囊，与详情页的 `(98)` 前缀不一致
@@ -81,9 +94,25 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 - 本页全部被过滤时自动跳下一页（带防循环保护）
 - 翻页、排序、筛选后自动重新应用（MutationObserver）
 
-### 翻页
+### 翻页与无缝加载
 - 非搜索页分页条插入跳页输入框
-- 滚轮快滑自动翻页：底部翻页条可见时连续两次快速下滑进入下一页
+- **无缝加载**（默认开，取代旧的「滚轮快滑翻页」）：滚到距底部 900px 时自动抓下一页并**追加**到列表末尾，
+  不重排整页、不跳转、URL 不变。最多自动追加 20 页，避免无限滚动把内存吃满；
+  到达末页 / 无 nozomi / 网络出错都会停手并写 `dataset.heSeamless`（`end` / `cap` / `dup` / `error`）便于排查
+  - 取页机制照抄站点 `galleryblock.js`：对 `<tag>-<language>.nozomi` 发
+    `Range: bytes=(page-1)*25*4 - page*25*4-1`，响应是 25 个大端 int32（每 4 字节一个 galleryid），
+    再逐个取 `//<domain>/galleryblock/<id>.html` 片段。只 append，不像站点那样整块替换 `.gallery-content`
+  - 实测只有 `index-*` / `tag/*` / `series/*` 有 nozomi；`artist/*`、`type/*`、带 `popular`/`date` 排序的
+    area 页、`doujinshi/*` 都是 404 —— 这些页面不启用无缝加载，退回普通分页
+  - `parseListState()` 逐行对齐站点 `fetch_nozomi()` 的 URL 解析（含 area / orderby / orderbykey 的切分规则），
+    搜索页与详情页返回 `null` 直接跳过
+
+### 标签选择器
+- 面板「喜好 / 厌恶」页把「筛选标签」切成三段：**关闭 / 高亮收藏 / 高亮屏蔽**
+- 进入拾取模式后，网页上的标签（关联标签、作者、系列、`#related-content` 内所有标签链接）会带虚线描边
+  （收藏绿、屏蔽红），**点标签不跳转**，直接写入对应列表并立刻上色；再点一次从列表移除
+- 拾取状态写 `dataset.hePicking`，面板里能实时看到「收藏 N 个 / 屏蔽 N 个」并可一键清空
+- 存的是裸标签名（如 `yuri`），与面板手输格式一致，可混用
 
 ### 在线阅读
 - 接管画廊页「在线阅读」，用扩展自己的图片 URL 起全屏浮层，不跳 `/reader/`
@@ -99,7 +128,7 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 - 翻页：左右半屏点击 / `←` `→` / `PageUp` `PageDown` / 空格 / 滚轮（长页滚到底才翻，避免看不到下半截）
   / `Home` `End` 跳首尾；首尾有 toast 提示，不静默
 - **缩放** `+` `-`（0.5–4 倍，会话内记忆）、`F` 全屏、`Esc` 关闭
-- **预加载**当前页前后 N 页（可配 1–10），翻页基本无白屏
+- **预加载**当前页前后 N 页（可配 1–50，默认 10），翻页基本无白屏
 - **详情页就开始预热**：收到 gallery 数据后（`document_end` 第一轮）在 `requestIdleCallback` 里
   用 `new Image()` 预取前 `min(12, preload+3)` 页，塞进浏览器缓存 —— 用户点封面时首屏直接命中缓存，
   不用等网络。按「标题+页数+首末 URL」指纹去重，同一作品只预热一次，上限 12 张 FIFO 淘汰
@@ -116,8 +145,17 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 - 顺带修掉站点阅读页 `#comicImages` 的宽度裁切，图片按比例居中
 
 ### 批量下载
-- **接管画廊页原版「下载」按钮**，按钮文字写进原版 `<h1>`（不抹平子节点），运行中变「取消下载」，
-  结束后显示「下载完成 ✓ / 失败 N 页 / 已取消」并在 3 秒后复位
+- **接管画廊页原版「下载」按钮**，按钮文字写进原版 `<h1>`（不抹平子节点）
+- **点下载后按钮让位给进度条**（复刻原站「按钮消失、进度条出现」的动效）：
+  运行中与结束后的 3 秒结果闪现期内 `#dl-button` 挂 `he-dl-hidden` 隐藏，`#progressbar` 原位显示；
+  结束后按钮回来、进度条收起
+- 进度条文字显示**已下载/总数**（如 `3/35`），拿到百分比后追加 `9%`；打包阶段显示 `N/M 打包中…`；
+  结束后显示「下载完成 ✓ / 失败 N 页 / 已取消」
+- **取消下载两个入口**：
+  - 桌面：鼠标移到进度条上，右侧浮出红色「取消下载」按钮（`#f85149`，hover 加深为 `#da3633`），
+    文字自动让出右侧 76px 不被遮挡
+  - 手机 / 触屏（`pointerType==='touch'` 或 `hover: none`）：直接点进度条本体即取消，
+    进度条在运行中给 `cursor:pointer`
 - 进度条复原原站 `gallery.css` 视觉：**白底 21px**、填充 `#50d08a` + 边框 `#40c070`；
   起手与打包阶段为 jQuery-UI **indeterminate** 态（`.ui-progressbar-indeterminate` + `.ui-progressbar-overlay`
   斜条纹流动，`prefers-reduced-motion` 时停掉），拿到第一个百分比后转 determinate；
@@ -173,7 +211,7 @@ npm run watch       # 监听模式（仍需在扩展页手动刷新）
 | `src/content/enhance.ts` | ISOLATED | 标签内联展开、列表页数徽章 `(N)` 插在标题链接**之前**（IntersectionObserver 懒加载）、预览新标签、跳页输入框 |
 | `src/content/translate.ts` | ISOLATED | UI 字典（不走网络）+ 标签/画师/标题译文注入；标签优先查离线词库 |
 | `src/content/reader.ts` | ISOLATED | 在线阅读浮层（捕获阶段接管 `read-online` + `.cover a` + 缩略图）：paged/scroll 双模式、四档适配、预加载、缩放快捷键；千页优化（二分定位 + `content-visibility` + 已加载图片上限 120） |
-| `src/content/wheel.ts` | ISOLATED | 滚轮快滑到列表底部自动翻页 |
+| `src/content/wheel.ts` → `src/content/seamless.ts` | ISOLATED | **无缝加载**：照抄站点 `galleryblock.js` 的 nozomi 字节 Range 取页 + `galleryblock/<id>.html` 片段，滚到底自动追加下一页（只 append 不重排，上限 20 页）；`parseListState()` 与站点 `fetch_nozomi()` 的 URL 解析逐行对齐 |
 | `src/content/ads.ts` | ISOLATED | 广告 DOM 清理：`__clb` iframe / `ins.eas6a…` / 投放标记属性 / 1px 跟踪像素 / 随机 class 弹窗容器 |
 | `src/panel/App.tsx` | ISOLATED | Preact 面板（桌面侧栏与移动抽屉复用，6 个 tab）；草稿式数字输入 |
 | `src/panel/panel.css` | ISOLATED | 面板样式（注入 Shadow DOM，不受站点 CSS 影响） |
@@ -219,16 +257,17 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 停滞看门狗 / 取消下载（取消后 `active:false` `cancelled:true` 无 `lastError`、`dl:job` 记 `cancelled`、
 取消后可立刻重开）。
 
-`tools/verify.mjs` 目前 **36 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
+`tools/verify.mjs` 目前 **39 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
 **页数徽章在标题链接之前且格式 `(N)` 与详情页一致**）、详情页（标题译文、页数、**详情页已开始预热前几页**、
 下载按钮接管、**按钮 h1 结构未被抹平**、**进度条 jQuery-UI 同构**、
 **进度条配色/高度对齐原站 gallery.css**、**indeterminate 斜条纹**、**空闲态无 indeterminate 残留**、
 阅读浮层打开/翻页/关闭）、阅读器增强（模式与四档适配属性、**「整页」单页高度不超可视区**、缩放、
 **封面大图已接管**、**点封面直接进浮层且默认长条滚动**）、配置页入口、v0.4.1 新增分区、离线词库直出、
 **封面布局交回站点（不许再出现 `.dj-img1{display:flex}`）**、**广告规则已下发（含公用订阅）**、
-**公用订阅解析出 >1000 个域名**、**总开关关掉撤注入 / 打开恢复**、分卷算法。
+**公用订阅解析出 >1000 个域名**、**总开关关掉撤注入 / 打开恢复**、
+**下载按钮让位给进度条**、**进度条上有取消入口**、**空闲态按钮复原**、分卷算法。
 
-广告拦截开着与关着都必须 **36/36**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
+广告拦截开着与关着都必须 **39/39**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
 改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
 
 「公用订阅」两条断言在首次启动、订阅还没拉回来时会记 **SKIP** —— 在面板点「更新订阅」或等 SW 首次拉取
@@ -313,6 +352,23 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
     是强制重排地狱（这是千页卡顿的主因）；改成二分查找（`offsetTop` 随 `data-index` 单调递增），
     再叠 `content-visibility:auto` 与「已加载图片上限 120」才稳。`content-visibility` 只在 `fit=page` 开，
     `width` 档每页高度不等，估算值会让滚动条跳动。
+35. **页数过滤失效的锅在「异步页数 + 调用顺序」**。`applyFilter()` 跑在 `applyEnhance()` 之前，
+    而页数是 `fetch-pages` 回来后才写 `card.dataset.hePages` 的 —— 过滤那一刻全是 0，
+    `keepCard()` 里 `if (pages > 0)` 直接跳过区间判断。必须由写页数的一方（`setBadge()`）
+    反向通知过滤重跑（`scheduleRefilter()`，250ms 节流），而不是把 `applyEnhance` 挪到前面
+    （页数要等网络，挪顺序也拿不到）。
+36. **无缝加载不能在 `runAll()` 里重置页计数**。`runAll()` 被 MutationObserver 反复调用，
+    而追加卡片本身又触发 MutationObserver —— 无条件 `loadedPages = 0` 会导致刚追加一页就被清零、
+    永远重抓第 2 页。必须按 `location.href` 变化才重置。
+37. **`dataset` 观测点会被重复写覆盖**。`setSeamless()` 每轮都跑，无条件写 `heSeamless='on'` 会把
+    `loadNext()` 刚写的 `page:N` / `end` / `cap` 冲掉；只在当前值是空或 `off` 时才写。
+38. **`Edge` 只要弹过一次保存框就会把 `prompt_for_download:true` 写回 profile**。
+    即使一开始是干净 profile（`Preferences` 里没有 `download` 键），跑过一次下载后该键就变成
+    `{"prompt_for_download":true}`，之后**手改 Preferences 也无效**（Edge 重启后覆盖回去）。
+    要复现「静默保存」行为只能用全新 profile，或 `Browser.setDownloadBehavior` 走 CDP。
+39. **`Browser.setDownloadBehavior` 要连 browser 级 WebSocket**（`/json/version` 的
+    `webSocketDebuggerUrl`），连 page 级 target 不生效；且它**不会**改变 `chrome.downloads.download`
+    在扩展里的 `saveAs:false` 语义 —— 那条路径仍受 profile 的 `prompt_for_download` 支配。
 
 ## 调试工具
 

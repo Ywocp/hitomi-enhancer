@@ -98,14 +98,19 @@ export interface Settings {
   highlight: {
     favorite: string[];
     disliked: string[];
+    /**
+     * 网页标签拾取：'off' 关闭；'favorite' 点页面标签加入 favorite；'disliked' 加入 disliked。
+     * 拾取期间点标签不跳转，直接写入对应列表（面板可随时切走）。
+     */
+    picking: 'off' | 'favorite' | 'disliked';
   };
   enhance: {
     expandTags: boolean;
     showPages: boolean;
     previewNewTab: boolean;
     pageJump: boolean;
-    /** 滚轮快滑到列表底部自动翻页 */
-    wheelNav: boolean;
+    /** 无缝加载：滚到列表底部自动抓下一页并追加卡片，取代旧的滚轮快滑翻页 */
+    seamless: boolean;
     /** 接管「在线阅读」，用扩展的浮层阅读器 */
     readerOverlay: boolean;
   };
@@ -157,7 +162,7 @@ export interface Settings {
      * original=原始像素（容器可滚动、可拖拽平移）。
      */
     fit: 'page' | 'width' | 'height' | 'original';
-    /** 预加载页数 1-10 */
+    /** 预加载页数 1-50，默认 10（详情页预热与滚动窗口都用它） */
     preload: number;
     /** 键盘 / 双指快捷键 */
     shortcuts: boolean;
@@ -186,13 +191,13 @@ export const DEFAULT_SETTINGS: Settings = {
     blacklist: [],
     autoNext: false,
   },
-  highlight: { favorite: [], disliked: [] },
+  highlight: { favorite: [], disliked: [], picking: 'off' },
   enhance: {
     expandTags: true,
     showPages: true,
     previewNewTab: false,
     pageJump: true,
-    wheelNav: false,
+    seamless: true,
     readerOverlay: true,
   },
   download: { format: 'webp', concurrency: 8, archive: 'zip', volumeMB: 0, resume: true, historyLimit: 20 },
@@ -203,7 +208,7 @@ export const DEFAULT_SETTINGS: Settings = {
     subscriptions: [...DEFAULT_AD_SUBSCRIPTIONS],
     subsUpdatedAt: 0,
   },
-  reader: { mode: 'scroll', fit: 'page', preload: 3, shortcuts: true },
+  reader: { mode: 'scroll', fit: 'page', preload: 10, shortcuts: true },
   ui: { sidebarOpen: true },
 };
 

@@ -363,7 +363,7 @@ function bindStream(el: HTMLElement): void {
 function observeStream(): void {
   if (!streamEl) return;
   io?.disconnect();
-  const ahead = Math.round(600 * clamp(cfg.preload, 1, 10));
+  const ahead = Math.round(600 * clamp(cfg.preload, 1, 50));
   io = new IntersectionObserver(
     (entries) => {
       for (const en of entries) {
@@ -474,7 +474,7 @@ function unloadScrollPage(i: number): void {
 /** 首屏附近主动取图，不依赖 IntersectionObserver 首次回调的时序 */
 function loadNearbyScrollPages(center: number): void {
   if (!streamEl) return;
-  const span = Math.max(1, Math.round(clamp(cfg.preload, 1, 10)));
+  const span = Math.max(1, Math.round(clamp(cfg.preload, 1, 50)));
   for (let d = -span; d <= span; d++) {
     const fig = streamEl.querySelector<HTMLElement>(`.he-reader-page[data-index="${center + d}"]`);
     if (fig) loadScrollPage(fig);
@@ -632,7 +632,7 @@ function retryCurrent(): void {
 
 function preloadAround(center: number): void {
   if (!root) return;
-  const n = clamp(cfg.preload, 1, 10);
+  const n = clamp(cfg.preload, 1, 50);
   for (let d = 1; d <= n; d++) {
     for (const p of [center + d, center - d]) {
       if (p < 0 || p >= images.length) continue;
@@ -762,7 +762,7 @@ async function refreshCfg(): Promise<void> {
     cfg = {
       mode: s.reader.mode === 'scroll' ? 'scroll' : 'paged',
       fit: s.reader.fit,
-      preload: clamp(Number(s.reader.preload) || 3, 1, 10),
+      preload: clamp(Number(s.reader.preload) || 10, 1, 50),
       shortcuts: !!s.reader.shortcuts,
     };
   } catch {

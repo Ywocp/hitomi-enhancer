@@ -272,6 +272,86 @@ async function updateDict(): Promise<EhtagCache> {
   return dictInflight;
 }
 
+// ---------- 词库自动拉取 / 定期更新 ----------
+
+/**
+ * 首装为空：扩展包里不带任何词条，`ehtag:dict` 由这里在安装后第一次拉取写入。
+ * 之后每 24h 检查一次，过期才真正下载（4.3MB，别白拉）。
+ */
+const DICT_TTL_MS = 24 * 60 * 60 * 1000;
+/** 失败退避：1 小时内不再重试，避免每次 SW 唤醒都去撞一遍网络 */
+const DICT_RETRY_MS = 60 * 60 * 1000;
+const DICT_ERROR_KEY = 'ehtag:dict:error';
+
+interface DictError {
+  message: string;
+  at: number;
+}
+
+/** 同一次 SW 生命周期里只跑一次自动检查 */
+let dictChecked = false;
+
+async function readDictCache(): Promise<EhtagCache | undefined> {
+  const cfg = await chrome.storage.local.get(EHTAG_KEY);
+  return cfg[EHTAG_KEY] as EhtagCache | undefined;
+}
+
+async function maybeAutoRefreshDict(): Promise<void> {
+  if (dictChecked) return;
+  dictChecked = true;
+  try {
+    const [cache, errCfg] = await Promise.all([
+      readDictCache(),
+      chrome.storage.local.get(DICT_ERROR_KEY),
+    ]);
+    const now = Date.now();
+    const updatedAt = cache?.updatedAt ?? 0;
+    const hasDict = !!cache && (cache.count ?? 0) > 0;
+    // 已是最新（含刚装好就拉到的情况）
+    if (hasDict && now - updatedAt < DICT_TTL_MS) return;
+    const lastErr = errCfg[DICT_ERROR_KEY] as DictError | undefined;
+    if (lastErr && now - lastErr.at < DICT_RETRY_MS) return;
+
+    try {
+      await updateDict();
+      await chrome.storage.local.remove(DICT_ERROR_KEY);
+    } catch (e) {
+      // 失败不覆盖已有缓存，只记下错误与时间
+      await chrome.storage.local.set({
+        [DICT_ERROR_KEY]: { message: e instanceof Error ? e.message : String(e), at: Date.now() } as DictError,
+      });
+      console.warn('[hitomi-enhancer] 词库自动更新失败', e);
+    }
+  } catch (e) {
+    console.warn('[hitomi-enhancer] 词库自动检查异常', e);
+  }
+}
+
+/**
+ * manifest 没有申请 `alarms` 权限（申请会让安装时多一条权限提示），
+ * 所以这里用「SW 启动时惰性检查」代替定时器：MV3 的 SW 在浏览过程中会被
+ * 频繁唤醒，实际检查频率足够；拉取本身有 24h TTL + 1h 退避兜底。
+ */
+const alarmsApi = (chrome as unknown as { alarms?: typeof chrome.alarms }).alarms;
+
+async function scheduleDictAlarm(): Promise<void> {
+  if (!alarmsApi?.create) return;
+  try {
+    const existing = await alarmsApi.get('ehtag-refresh');
+    if (!existing) alarmsApi.create('ehtag-refresh', { periodInMinutes: 1440 });
+  } catch {
+    // 没权限就会抛，静默退回惰性检查
+  }
+}
+
+if (alarmsApi?.onAlarm) {
+  alarmsApi.onAlarm.addListener((alarm) => {
+    if (alarm.name !== 'ehtag-refresh') return;
+    dictChecked = false;
+    void maybeAutoRefreshDict();
+  });
+}
+
 // ---------- 消息 ----------
 
 chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, sendResponse) => {
@@ -304,14 +384,17 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
 
     // 词库状态查询（面板也可以直接读 storage，这里给不需要 storage 权限的调用方用）
     case `${CHANNEL}:dict-status`:
-      void chrome.storage.local.get(EHTAG_KEY).then(
-        (cfg) => {
+      void Promise.all([chrome.storage.local.get(EHTAG_KEY), chrome.storage.local.get(DICT_ERROR_KEY)]).then(
+        ([cfg, errCfg]) => {
           const cache = cfg[EHTAG_KEY] as EhtagCache | undefined;
+          const lastErr = errCfg[DICT_ERROR_KEY] as DictError | undefined;
           sendResponse({
             ok: true,
             installed: !!cache,
             count: cache?.count ?? 0,
             updatedAt: cache?.updatedAt ?? 0,
+            error: lastErr?.message,
+            errorAt: lastErr?.at,
           });
         },
         (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
@@ -353,6 +436,9 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
 
 void syncAdRules();
 void refreshMasterState();
+// 首装为空 → 这里补一次；之后靠 24h TTL 判过期（SW 每次唤醒都会走到）
+void maybeAutoRefreshDict();
+void scheduleDictAlarm();
 
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.storage.local.get('settings').then((cfg) => {
@@ -361,4 +447,8 @@ chrome.runtime.onInstalled.addListener(() => {
   void ensureRefererRule();
   void syncAdRules();
   void refreshMasterState();
+  void scheduleDictAlarm();
+  // 安装/升级后强制检查一次（dictChecked 重置，让刚装好就能拉到词库）
+  dictChecked = false;
+  void maybeAutoRefreshDict();
 });

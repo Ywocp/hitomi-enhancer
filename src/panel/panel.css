@@ -386,6 +386,40 @@ input:focus {
   border-color: #a03030;
 }
 
+/* 行内小按钮：不占满整行，用于「清空」这类次要动作 */
+.mini {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid #bbb;
+  border-radius: 2px;
+  background: #fff;
+  color: #444;
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mini:hover:not(:disabled) {
+  border-color: #30425f;
+  background: #f2f2f2;
+}
+
+.mini:disabled {
+  color: #b6c0cf;
+  border-color: #e2e6ec;
+  cursor: default;
+}
+
+.mini.danger {
+  border-color: #d8b0b0;
+  color: #a03030;
+}
+
+.mini.danger:hover:not(:disabled) {
+  border-color: #a03030;
+  background: #fdf1f1;
+}
+
 .seg {
   display: flex;
   gap: 0;

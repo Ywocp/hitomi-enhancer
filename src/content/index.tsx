@@ -1,10 +1,10 @@
 import { render } from 'preact';
 import { App } from '../panel/App';
 import css from '../panel/panel.css';
-import { applyFilter, applyHighlight, injectPageCss } from './filter';
+import { applyFilter, applyHighlight, injectPageCss, installTagPicker } from './filter';
 import { applyEnhance, applyDetailPages, resetPages } from './enhance';
 import { applyTranslations } from './translate';
-import { initWheelNav, setWheelNav } from './wheel';
+import { setSeamless } from './seamless';
 import { hookReadOnline } from './reader';
 import { warmGallery } from './preload';
 import { cleanAds, markAdblockState } from './ads';
@@ -99,6 +99,17 @@ body.he-sticky .navbar{position:sticky;top:0;z-index:900}
 #progressbar .he-dlt{position:absolute;top:0;right:0;left:0;height:21px;line-height:21px;color:#333;pointer-events:none}
 @keyframes he-dlt-stripes{from{background-position:0 0}to{background-position:32px 0}}
 @media (prefers-reduced-motion:reduce){#progressbar .ui-progressbar-overlay{animation:none}}
+/* 运行中让下载按钮让位给进度条（用户要的「点击后按钮变成进度条」）。
+   用 class 而不是内联 display，结束后删掉 class 即可还原站点原本的 display。 */
+#dl-button.he-dl-hidden{display:none !important}
+/* 进度条上的取消入口：桌面 hover 出红色按钮，触屏直接点条本体（见 hookProgressBar）。
+   .he-dl-active 只在 progress.active 时由 JS 挂上，非 active 时按钮节点根本不存在。 */
+#progressbar .he-dl-cancel{position:absolute;top:0;right:0;z-index:3;display:none;height:21px;margin:0;padding:0 10px;border:0;background:#f85149;color:#fff;font:12px/21px Arial,Helvetica,"Microsoft YaHei",sans-serif;cursor:pointer;-webkit-appearance:none;appearance:none}
+#progressbar.he-dl-active:hover .he-dl-cancel{display:block}
+#progressbar .he-dl-cancel:hover{background:#da3633}
+/* 桌面把文字让开红按钮；触屏没有按钮，文字保持居中，条本身给个可点的光标 */
+@media (hover:hover){#progressbar.he-dl-active .he-dlt{padding-right:76px}}
+@media (hover:none){#progressbar.he-dl-active{cursor:pointer}}
 `;
   document.head.appendChild(style);
 }
@@ -370,6 +381,7 @@ interface ProgressDom {
  *     </div>
  *   </div>
  *   <span class="he-dlt">3/20</span>
+ *   <button class="he-dl-cancel">取消下载</button>   <!-- 仅 active 时存在 -->
  * </div>
  */
 function ensureProgressDom(bar: HTMLElement): ProgressDom | null {
@@ -432,14 +444,103 @@ function isIndeterminate(p: DownloadProgress): boolean {
   return p.done === 0;
 }
 
+/** 取消下载：统一走 worker 已有的 `${CHANNEL}:cancel-download`，不新增消息类型 */
+function requestCancelDownload(): void {
+  if (!progress?.active) return;
+  void chrome.runtime.sendMessage({ type: `${CHANNEL}:cancel-download` }).catch(() => undefined);
+}
+
+/**
+ * 按钮什么时候该让位：运行中，以及结束后的 3 秒结果闪现期。
+ * 闪现期也让位是为了不出现「进度条一行 + 按钮一行」两段一样的文案；
+ * 闪现收尾后按钮回来，正好接上原站「隐藏进度条、显示 Download」的收尾顺序。
+ */
+function dlButtonShouldHide(): boolean {
+  return !!progress?.active || dlFlashing;
+}
+
+/**
+ * 把 #dl-button 藏起来，让位给同位置的 #progressbar（用户要的「按钮变成进度条」）。
+ * 用 class 控制而不是写内联 display，结束删掉 class 就能还原站点原本的 display。
+ */
+function syncDlButtonVisibility(hide: boolean): void {
+  const btn = document.querySelector<HTMLElement>('#dl-button');
+  if (!btn) return;
+  if (btn.classList.contains('he-dl-hidden') !== hide) {
+    btn.classList.toggle('he-dl-hidden', hide);
+  }
+}
+
+/**
+ * 进度条上的「取消下载」入口，只在运行中存在（非 active 连节点都不留，保证空闲态干净）。
+ * 桌面靠 `#progressbar.he-dl-active:hover .he-dl-cancel{display:block}` 出按钮，鼠标移出即消失；
+ * 触屏没有 hover，由 hookProgressBar 的「点条即取消」兜底。
+ */
+function syncCancelButton(bar: HTMLElement, active: boolean): void {
+  let btn = bar.querySelector<HTMLButtonElement>(':scope > .he-dl-cancel');
+  if (active) {
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'he-dl-cancel';
+      btn.textContent = '取消下载';
+      // 阻止冒泡到 #progressbar 的触屏取消，避免同一次点击取消两遍
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        requestCancelDownload();
+      });
+      bar.appendChild(btn);
+    }
+  } else if (btn) {
+    btn.remove();
+  }
+  if (bar.classList.contains('he-dl-active') !== active) {
+    bar.classList.toggle('he-dl-active', active);
+  }
+}
+
+/**
+ * 触屏判定：真机优先看 pointerType，拿不到时回落到 `(hover: none)` 媒体查询。
+ * 桌面点击进度条**不**取消（避免误触），只有触屏点条本体才取消。
+ */
+function isTouchLike(e: PointerEvent): boolean {
+  if (e.pointerType) return e.pointerType === 'touch';
+  return !window.matchMedia('(hover: hover)').matches;
+}
+
+/** 手机端：点进度条本身即取消（桌面交给 hover 出来的红按钮） */
+function hookProgressBar(): void {
+  const bar = document.querySelector<HTMLElement>('#progressbar');
+  if (!bar || bar.dataset.heHooked === '1') return;
+  bar.dataset.heHooked = '1';
+  bar.addEventListener(
+    'click',
+    (e) => {
+      if (!progress?.active) return;
+      // 红按钮自己处理点击（它已 stopPropagation，这里再兜一层）
+      if ((e.target as Element | null)?.closest?.('.he-dl-cancel')) return;
+      if (!isTouchLike(e as PointerEvent)) return;
+      e.preventDefault();
+      requestCancelDownload();
+    },
+    true
+  );
+}
+
 function syncPageProgress(): void {
   const bar = document.querySelector<HTMLElement>('#progressbar');
   if (!bar) return;
+  hookProgressBar();
 
   // 运行中常显；刚结束的 3 秒里继续显示结果（原站是完成后直接 hide）
-  const show = !!progress && (progress.active || dlFlashing);
+  const active = !!progress?.active;
+  // 用户要的「点击下载后按钮变成进度条」：按钮与进度条互斥占位，同一时刻只出现一个
+  syncDlButtonVisibility(dlButtonShouldHide());
+  const show = !!progress && (active || dlFlashing);
   if (!show) {
     if (bar.style.display !== 'none') bar.style.display = 'none';
+    syncCancelButton(bar, false);
     return;
   }
 
@@ -452,10 +553,14 @@ function syncPageProgress(): void {
   // 正常完成后拉满 100%；取消则停在真实进度；indeterminate 时 jQuery UI 的 _percentage() 返回 100
   const width =
     indeterminate || (!progress.active && !progress.cancelled) ? '100%' : `${pct}%`;
+  // 文案必须含「已下载/总数」（形如 3/35，与站点原版 0/35 一致）；确定态再补百分比
+  const count = `${progress.done}/${progress.total}`;
   const label = progress.active
     ? progress.phase === 'zipping'
-      ? '打包中…'
-      : `${progress.done}/${progress.total}`
+      ? `${count} 打包中…`
+      : indeterminate
+        ? count
+        : `${count} ${pct}%`
     : progress.cancelled
       ? '已取消'
       : progress.failed > 0
@@ -464,6 +569,7 @@ function syncPageProgress(): void {
 
   if (dom.fill.style.width !== width) dom.fill.style.width = width;
   syncIndeterminate(dom.wrap, dom.fill, indeterminate);
+  syncCancelButton(bar, active);
   setTextIfChanged(dom.text, label);
   // 浏览器拒绝保存这类错误只在面板里出现太隐蔽，这里把它挂到进度条上，鼠标悬停即可读全文
   if (progress.lastError) {
@@ -489,7 +595,7 @@ function hookDlButton(): void {
         e.stopImmediatePropagation();
         // 原站行为：运行中点击 = 取消（不再重复入队）；空闲点击 = 开始
         if (progress?.active) {
-          void chrome.runtime.sendMessage({ type: `${CHANNEL}:cancel-download` }).catch(() => undefined);
+          requestCancelDownload();
           return;
         }
         void startDownload();
@@ -500,6 +606,8 @@ function hookDlButton(): void {
 
   // 幂等：站点重建按钮/抹掉 h1 后重新接上文案，写 DOM 前已做等值检查
   syncDlButtonLabel();
+  // 站点重建 #dl-button 时可能丢掉 he-dl-hidden，这里按当前状态补回来
+  syncDlButtonVisibility(dlButtonShouldHide());
 }
 
 // ---------- 广告拦截 ----------
@@ -524,6 +632,23 @@ function applyAdblock(): void {
 
 // ---------- 过滤 / 增强 / 翻译 ----------
 
+/**
+ * 把下载相关注入物还原成站点原样：按钮回来、进度条隐藏、取消按钮/斜条纹/标题提示都清掉。
+ * 总开关关闭时调用，保证「关掉扩展 = 页面回到原站」。
+ */
+function resetDownloadUi(): void {
+  const btn = document.querySelector<HTMLElement>('#dl-button');
+  btn?.classList.remove('he-dl-hidden');
+  const bar = document.querySelector<HTMLElement>('#progressbar');
+  if (!bar) return;
+  bar.classList.remove('he-dl-active');
+  bar.querySelectorAll(':scope > .he-dl-cancel').forEach((n) => n.remove());
+  const wrap = bar.querySelector<HTMLElement>('.ui-progressbar');
+  if (wrap) syncIndeterminate(wrap, wrap.querySelector<HTMLElement>('.ui-progressbar-value') ?? wrap, false);
+  if (bar.style.display !== 'none') bar.style.display = 'none';
+  if (bar.title) bar.removeAttribute('title');
+}
+
 /** 扩展总开关（settings.enabled）关闭时，把页面上所有注入物撤掉 */
 function teardownExtension(): void {
   document.getElementById(BTN_ID)?.remove();
@@ -532,7 +657,8 @@ function teardownExtension(): void {
   mountEl = null;
   try {
     hookReadOnline(false);
-    setWheelNav(false);
+    setSeamless(false);
+    resetDownloadUi();
   } catch {
     // 关闭流程不该因为单个模块出错而中断
   }
@@ -568,7 +694,8 @@ function runAll(): void {
 
     applyHighlight(document, settings.highlight);
     applyEnhance(document, settings.enhance);
-    setWheelNav(settings.enhance.wheelNav);
+    // 无缝加载：滚到列表底部自动抓下一页并追加（取代旧的滚轮快滑翻页）
+    setSeamless(settings.enhance.seamless);
     hookReadOnline(settings.enhance.readerOverlay);
 
     void applyTranslations(document, settings.translate);
@@ -669,7 +796,7 @@ async function main(): Promise<void> {
 
   injectPageCss();
   injectPageStyle();
-  initWheelNav();
+  installTagPicker();
   ensureWorker();
   ensureSidebar();
   injectButton();

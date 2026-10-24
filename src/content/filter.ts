@@ -1,4 +1,5 @@
 import type { PageStats, Settings } from '../shared/types';
+import { loadSettings, saveSettings } from '../shared/settings';
 
 const CARD_SELECTOR =
   '.gallery-content > .dj, .gallery-content > .manga, .gallery-content > .acg, .gallery-content > .cg, .gallery-content > .imageset, .gallery-content > .anime';
@@ -86,6 +87,7 @@ export interface ApplyResult {
 export function applyFilter(root: ParentNode, settings: Settings): ApplyResult {
   const cards = [...root.querySelectorAll<HTMLElement>(CARD_SELECTOR)];
   const s = settings.filter;
+  lastFilterSettings = settings;
   const stats: PageStats = { total: cards.length, visible: 0, types: {}, languages: {} };
   let hidden = 0;
 
@@ -104,12 +106,122 @@ export function applyFilter(root: ParentNode, settings: Settings): ApplyResult {
   return { stats, hidden, allHidden: cards.length > 0 && stats.visible === 0 };
 }
 
+/**
+ * 页数过滤为什么需要这个：`card.dataset.hePages` 是 enhance.ts 的 `setBadge()`
+ * 在**异步** `fetch-pages` 回来后才写的，而 `runAll()` 里 `applyFilter()` 先于
+ * `applyEnhance()` 跑 —— 首轮过滤时页数全是 0，`keepCard()` 里 `info.pages > 0`
+ * 整段跳过，于是「页数区间」形同虚设。这里让 enhance 在写完页数后回调一次，
+ * 用节流合并成一批重过滤，避免每来一页就全量扫一遍 DOM。
+ */
+const REFILTER_MS = 250;
+let lastFilterSettings: Settings | null = null;
+let refilterTimer = 0;
+
+export function scheduleRefilter(): void {
+  const s = lastFilterSettings?.filter;
+  // 没设区间就完全不用重扫
+  if (!s || (s.minPages <= 0 && s.maxPages <= 0)) return;
+  if (refilterTimer) return;
+  refilterTimer = window.setTimeout(() => {
+    refilterTimer = 0;
+    const cur = lastFilterSettings;
+    if (!cur) return;
+    applyFilter(document, cur);
+    // 过滤后可见卡片变了，侧栏统计要跟上
+    try {
+      document.documentElement.dataset.heRefilter = String(Date.now());
+    } catch {
+      /* 观测点失败无所谓 */
+    }
+  }, REFILTER_MS);
+}
+
+// ---------- 标签选择器（网页上点标签即收藏/屏蔽） ----------
+
+const TAG_LINK_SELECTOR =
+  '.relatedtags a, .artist-list a, .series-list a, #related-content a, .gallery-content .relatedtags a';
+
+/** applyHighlight 每次都会带最新的 highlight 设置，这里留一份给点击处理用 */
+let pickSettings: Settings['highlight'] | null = null;
+let pickerInstalled = false;
+let pickBusy = false;
+
+function tagSlugOf(a: HTMLAnchorElement): { slug: string; kind: string; name: string } | null {
+  const m = SLUG_RE.exec(a.getAttribute('href') ?? '');
+  if (!m) return null;
+  const kind = m[1].toLowerCase();
+  const name = decode(m[2]);
+  // 收藏/屏蔽列表里存「裸名」，与面板手输的格式一致
+  return { slug: name, kind, name };
+}
+
+function flashTag(a: HTMLElement): void {
+  a.classList.add('he-pick-flash');
+  window.setTimeout(() => a.classList.remove('he-pick-flash'), 320);
+}
+
+async function onPickClick(e: MouseEvent): Promise<void> {
+  const mode = pickSettings?.picking ?? 'off';
+  if (mode === 'off' || pickBusy) return;
+  const target = e.target as Element | null;
+  const a = target?.closest?.<HTMLAnchorElement>(TAG_LINK_SELECTOR);
+  if (!a) return;
+  const info = tagSlugOf(a);
+  if (!info) return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.stopImmediatePropagation();
+
+  pickBusy = true;
+  try {
+    const cur = await loadSettings();
+    const key = mode === 'favorite' ? 'favorite' : 'disliked';
+    const list = [...cur.highlight[key]];
+    const at = list.indexOf(info.slug);
+    if (at >= 0) list.splice(at, 1);
+    else list.push(info.slug);
+    const next: Settings = {
+      ...cur,
+      highlight: { ...cur.highlight, [key]: list } as Settings['highlight'],
+    };
+    await saveSettings(next);
+    pickSettings = next.highlight;
+    applyHighlight(document, next.highlight);
+    flashTag(a);
+  } catch (err) {
+    console.warn('[hitomi-enhancer] 标签拾取失败', err);
+  } finally {
+    pickBusy = false;
+  }
+}
+
+export function installTagPicker(): void {
+  if (pickerInstalled) return;
+  pickerInstalled = true;
+  // 捕获阶段：必须抢在站点自己的跳转处理之前
+  document.addEventListener('click', (e) => void onPickClick(e), true);
+}
+
+export function markPicking(mode: Settings['highlight']['picking']): void {
+  document.documentElement.dataset.hePicking = mode;
+  const cls = 'he-pick';
+  document.querySelectorAll<HTMLElement>(TAG_LINK_SELECTOR).forEach((a) => {
+    a.classList.toggle(cls, mode !== 'off');
+    a.classList.toggle('he-pick-fav', mode === 'favorite');
+    a.classList.toggle('he-pick-dis', mode === 'disliked');
+  });
+}
+
 const HL_CLASS = ['he-fav', 'he-dis'];
 
 export function applyHighlight(root: ParentNode, s: Settings['highlight']): void {
+  pickSettings = s;
   const nodes = root.querySelectorAll<HTMLAnchorElement>(
     '.gallery-content .relatedtags a, .gallery-content .artist-list a, .gallery-content .series-list a'
   );
+
+  // 拾取模式的视觉提示每轮都要重挂（MutationObserver 会重建卡片）
+  markPicking(s.picking ?? 'off');
 
   if (s.favorite.length === 0 && s.disliked.length === 0) {
     nodes.forEach((a) => a.classList.remove(...HL_CLASS));
@@ -136,6 +248,13 @@ export const PAGE_CSS = `
 .he-fav:hover{background-color:#2ea043 !important}
 .he-dis{background-color:#f85149 !important;color:#fff !important}
 .he-dis:hover{background-color:#da3633 !important}
+/* 标签拾取模式：标签变成可点状态，绿=收藏、红=屏蔽 */
+.he-pick{cursor:crosshair;outline:1px dashed #9aa4b2;outline-offset:2px;border-radius:3px}
+.he-pick-fav{outline-color:#3fb950}
+.he-pick-dis{outline-color:#f85149}
+.he-pick:hover{outline-width:2px}
+.he-pick-flash{animation:he-pick-flash .32s ease-out}
+@keyframes he-pick-flash{from{transform:scale(1.12)}to{transform:scale(1)}}
 /* 页数徽章：列表页与详情页统一成「(N)」前缀、统一放在标题文字之前，
    视觉上并入标题，不再用蓝色胶囊（蓝色块会让标题行显得突兀） */
 .he-pages,.he-detail-pages{display:inline;margin-right:6px;font-style:normal;font-weight:400;opacity:.72;font-variant-numeric:tabular-nums;vertical-align:baseline}

@@ -1,4 +1,5 @@
 import type { GalleryData, Settings } from '../shared/types';
+import { scheduleRefilter } from './filter';
 
 const GID_RE = /-(\d+)\.html$/;
 
@@ -103,6 +104,9 @@ function galleryIdOf(card: HTMLElement): number {
 
 function setBadge(card: HTMLElement, pages: number): void {
   card.dataset.hePages = String(pages);
+  // 页数到位后让 filter 重跑一次：首轮过滤时页数还没回来，区间过滤会漏。
+  // scheduleRefilter 内部有节流，且只在设置了区间时才真的重扫。
+  scheduleRefilter();
   if (card.querySelector('.he-pages')) return;
   const h1 = card.querySelector('h1.lillie');
   if (!h1) return;

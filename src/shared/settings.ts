@@ -51,9 +51,11 @@ export function normalizeSettings(raw: unknown): Settings {
   merged.download.concurrency = clamp(Number(merged.download.concurrency) || 8, 1, 512);
   merged.download.volumeMB = clamp(Number(merged.download.volumeMB) || 0, 0, 4096);
   merged.download.historyLimit = clamp(Number(merged.download.historyLimit) || 0, 0, 100);
-  merged.reader.preload = clamp(Number(merged.reader.preload) || 3, 1, 10);
+  merged.reader.preload = clamp(Number(merged.reader.preload) || 10, 1, 50);
   if (merged.reader.mode !== 'scroll') merged.reader.mode = 'paged';
   if (!['page', 'width', 'height', 'original'].includes(merged.reader.fit)) merged.reader.fit = 'page';
+  merged.enhance.seamless = merged.enhance.seamless !== false;
+  if (!['off', 'favorite', 'disliked'].includes(merged.highlight.picking)) merged.highlight.picking = 'off';
   merged.filter.minPages = Math.max(0, Number(merged.filter.minPages) || 0);
   merged.filter.maxPages = Math.max(0, Number(merged.filter.maxPages) || 0);
   merged.adblock.enabled = merged.adblock.enabled !== false;

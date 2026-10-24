@@ -380,8 +380,21 @@ export function App(props: AppProps) {
     props.onPatch((prev) => ({ ...prev, reader: { ...prev.reader, [k]: v } }));
   const patchAdblock = <K extends keyof Settings['adblock']>(k: K, v: Settings['adblock'][K]) =>
     props.onPatch((prev) => ({ ...prev, adblock: { ...prev.adblock, [k]: v } }));
+  const patchHighlight = <K extends keyof Settings['highlight']>(k: K, v: Settings['highlight'][K]) =>
+    props.onPatch((prev) => ({ ...prev, highlight: { ...prev.highlight, [k]: v } }));
   const toggleIn = (list: string[], key: string) =>
     list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
+
+  /** 标签选择器：清空当前正在拾取的那个列表（off 时清收藏，作为默认） */
+  const picking = s.highlight.picking;
+  const clearPickTarget: 'favorite' | 'disliked' = picking === 'disliked' ? 'disliked' : 'favorite';
+  const clearPicked = () => {
+    const n = s.highlight[clearPickTarget].length;
+    const name = clearPickTarget === 'favorite' ? '收藏' : '屏蔽';
+    if (n === 0) return;
+    if (!confirm(`确定清空${name}标签吗？共 ${n} 个，清空后不可恢复。`)) return;
+    patchHighlight(clearPickTarget, []);
+  };
 
   const langQ = langQuery.trim().toLowerCase();
   const langs = LANGUAGES.filter(
@@ -462,6 +475,38 @@ export function App(props: AppProps) {
             <span class="dash">—</span>
             <NumField value={s.filter.maxPages} min={0} max={9999} onChange={(v) => patchFilter('maxPages', v)} />
           </div>
+          <div class="hint">0 表示不限。页数未知的作品不会被过滤，页数一到位就立即按区间裁剪。</div>
+
+          <div class="sec">标签选择器<em>点网页标签即可加入</em></div>
+          <div class="seg">
+            <button class={picking === 'off' ? 'on' : ''} onClick={() => patchHighlight('picking', 'off')}>
+              关闭
+            </button>
+            <button class={picking === 'favorite' ? 'on' : ''} onClick={() => patchHighlight('picking', 'favorite')}>
+              高亮收藏
+            </button>
+            <button class={picking === 'disliked' ? 'on' : ''} onClick={() => patchHighlight('picking', 'disliked')}>
+              高亮屏蔽
+            </button>
+          </div>
+          <div class="hint">开启后，网页上的标签会变成可点状态：点一下即加入对应列表，再点一下移除。</div>
+          <div class="row between">
+            <span class="meta">
+              收藏 {s.highlight.favorite.length} 个 / 屏蔽 {s.highlight.disliked.length} 个
+            </span>
+            <button
+              class="mini danger"
+              disabled={s.highlight[clearPickTarget].length === 0}
+              onClick={clearPicked}
+              title={
+                clearPickTarget === 'favorite'
+                  ? '清空收藏标签列表（需确认）'
+                  : '清空屏蔽标签列表（需确认）'
+              }
+            >
+              清空{clearPickTarget === 'favorite' ? '收藏' : '屏蔽'}
+            </button>
+          </div>
 
           <div class="sec">标签黑名单</div>
           <textarea
@@ -528,10 +573,10 @@ export function App(props: AppProps) {
           <div class="hint">在分页条插入页码输入框，回车直达。</div>
 
           <div class="row between">
-            <span class="lbl">滚轮快滑自动翻页</span>
-            <Toggle checked={s.enhance.wheelNav} onChange={(v) => patchEnhance('wheelNav', v)} />
+            <span class="lbl">无缝加载（滚到底部自动加载下一页）</span>
+            <Toggle checked={s.enhance.seamless} onChange={(v) => patchEnhance('seamless', v)} />
           </div>
-          <div class="hint">滚到底部翻页条可见时，连续两次快速下滑直接进入下一页。</div>
+          <div class="hint">替代原来的滚轮快滑翻页；列表页滚到接近底部时自动抓取下一页并追加。</div>
 
           <div class="row between">
             <span class="lbl">接管在线阅读</span>
@@ -600,11 +645,12 @@ export function App(props: AppProps) {
             <NumField
               value={s.reader.preload}
               min={1}
-              max={10}
+              max={50}
               onChange={(v) => patchReader('preload', v)}
               suffix="页"
             />
           </div>
+          <div class="hint">预加载前后各 N 页（1–50，默认 10）。数值越大越流畅、越费流量。</div>
           <div class="row between">
             <span class="lbl">键盘快捷键</span>
             <Toggle checked={s.reader.shortcuts} onChange={(v) => patchReader('shortcuts', v)} />
