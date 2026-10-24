@@ -9,12 +9,12 @@ import {
   EHTAG_KEY,
   GALLERY_TYPES,
   LANGUAGES,
-  splitList,
   type DownloadJobRecord,
   type DownloadProgress,
   type EhtagCache,
   type GalleryData,
   type PageStats,
+  type PageTag,
   type Settings,
 } from '../shared/types';
 
@@ -24,6 +24,8 @@ export interface AppProps {
   settings: Settings;
   stats: PageStats;
   gallery: GalleryData | null;
+  /** 当前页面上出现的所有标签（已带译名），高亮页的「页面标签」栏数据源 */
+  pageTags: PageTag[];
   progress: DownloadProgress | null;
   mode: 'embedded' | 'drawer';
   position?: { top: number; left: number };
@@ -50,6 +52,21 @@ const STATUS_LABEL: Record<DownloadJobRecord['status'], string> = {
   failed: '失败',
   cancelled: '已取消',
 };
+
+/** 三个标签列表的元信息：显示名、说明、chip 配色 class */
+const HL_LISTS = [
+  { key: 'favorite', title: '喜好标签', note: '绿色高亮', cls: 'fav' },
+  { key: 'disliked', title: '厌恶标签', note: '红色高亮', cls: 'dis' },
+  { key: 'blocked', title: '屏蔽标签', note: '隐藏作品 · 优先级最高', cls: 'blk' },
+] as const;
+
+type HlList = (typeof HL_LISTS)[number]['key'];
+
+/**
+ * 正在拖拽的标签。用模块变量而不是 dataTransfer 携带数据：拖拽的 MIME 在
+ * resize/重渲染时可能被清空，且 Firefox 要求 setData，模块变量对所有浏览器一致。
+ */
+let dragTag: { from: 'page' | HlList; slug: string } | null = null;
 
 function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -209,8 +226,7 @@ function Chips(props: {
   );
 }
 
-export function App(props: AppProps) {
-  const [tab, setTab] = useState<TabId>('filter');
+export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('filter');
   const [langQuery, setLangQuery] = useState('');
   const [showAllLang, setShowAllLang] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -385,15 +401,61 @@ export function App(props: AppProps) {
   const toggleIn = (list: string[], key: string) =>
     list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
 
-  /** 标签选择器：清空当前正在拾取的那个列表（off 时清收藏，作为默认） */
+  const [addTarget, setAddTarget] = useState<HlList | null>(null);
+  const [addQuery, setAddQuery] = useState('');
+  const [showAllPage, setShowAllPage] = useState(false);
+  const [dropZone, setDropZone] = useState<HlList | 'page' | null>(null);
+
+  /** slug → 页面标签栏里的译名（面板不自己查词库，content 侧算好传进来） */
+  const pageTags = props.pageTags;
+  const labelOf = (slug: string): string => pageTags.find((t) => t.slug === slug)?.label ?? slug;
+
+  /** 把标签写进某个列表（先保证三个列表里只有它一份 —— 一个标签只属于一栏） */
+  const setTagIn = (list: HlList, slug: string, add: boolean) => {
+    props.onPatch((prev) => {
+      const next = { ...prev.highlight };
+      for (const k of ['favorite', 'disliked', 'blocked'] as const) {
+        const arr = next[k].filter((x) => x !== slug);
+        next[k] = k === list && add ? [...arr, slug] : arr;
+      }
+      return { ...prev, highlight: next };
+    });
+  };
+  const removeTag = (list: HlList, slug: string) => setTagIn(list, slug, false);
+
+  /** 拖拽落点：把 slug 归到 to 栏；to==='page' 表示拖回页面栏 = 从所有列表移除 */
+  const dropTag = (to: HlList | 'page') => {
+    const d = dragTag;
+    dragTag = null;
+    setDropZone(null);
+    if (!d) return;
+    if (to === 'page') {
+      props.onPatch((prev) => {
+        const next = { ...prev.highlight };
+        for (const k of ['favorite', 'disliked', 'blocked'] as const) next[k] = next[k].filter((x) => x !== d.slug);
+        return { ...prev, highlight: next };
+      });
+      return;
+    }
+    setTagIn(to, d.slug, true);
+  };
+
   const picking = s.highlight.picking;
-  const clearPickTarget: 'favorite' | 'disliked' = picking === 'disliked' ? 'disliked' : 'favorite';
-  const clearPicked = () => {
-    const n = s.highlight[clearPickTarget].length;
-    const name = clearPickTarget === 'favorite' ? '收藏' : '屏蔽';
+  const addOptions = pageTags.filter((t) => {
+    const q = addQuery.trim().toLowerCase();
+    if (!q) return true;
+    return t.slug.toLowerCase().includes(q) || t.label.toLowerCase().includes(q);
+  });
+  const addListLabel = addTarget ? HL_LISTS.find((l) => l.key === addTarget)!.title : '';
+
+  /** 拾取模式：网页上点标签直接写进对应列表（不会跳转） */
+  const togglePicking = (list: HlList) => patchHighlight('picking', picking === list ? 'off' : list);
+
+  const clearList = (list: HlList) => {
+    const n = s.highlight[list].length;
     if (n === 0) return;
-    if (!confirm(`确定清空${name}标签吗？共 ${n} 个，清空后不可恢复。`)) return;
-    patchHighlight(clearPickTarget, []);
+    if (!confirm(`确定清空${HL_LISTS.find((l) => l.key === list)!.title}吗？共 ${n} 个，清空后不可恢复。`)) return;
+    patchHighlight(list, []);
   };
 
   const langQ = langQuery.trim().toLowerCase();
@@ -477,45 +539,6 @@ export function App(props: AppProps) {
           </div>
           <div class="hint">0 表示不限。页数未知的作品不会被过滤，页数一到位就立即按区间裁剪。</div>
 
-          <div class="sec">标签选择器<em>点网页标签即可加入</em></div>
-          <div class="seg">
-            <button class={picking === 'off' ? 'on' : ''} onClick={() => patchHighlight('picking', 'off')}>
-              关闭
-            </button>
-            <button class={picking === 'favorite' ? 'on' : ''} onClick={() => patchHighlight('picking', 'favorite')}>
-              高亮收藏
-            </button>
-            <button class={picking === 'disliked' ? 'on' : ''} onClick={() => patchHighlight('picking', 'disliked')}>
-              高亮屏蔽
-            </button>
-          </div>
-          <div class="hint">开启后，网页上的标签会变成可点状态：点一下即加入对应列表，再点一下移除。</div>
-          <div class="row between">
-            <span class="meta">
-              收藏 {s.highlight.favorite.length} 个 / 屏蔽 {s.highlight.disliked.length} 个
-            </span>
-            <button
-              class="mini danger"
-              disabled={s.highlight[clearPickTarget].length === 0}
-              onClick={clearPicked}
-              title={
-                clearPickTarget === 'favorite'
-                  ? '清空收藏标签列表（需确认）'
-                  : '清空屏蔽标签列表（需确认）'
-              }
-            >
-              清空{clearPickTarget === 'favorite' ? '收藏' : '屏蔽'}
-            </button>
-          </div>
-
-          <div class="sec">标签黑名单</div>
-          <textarea
-            placeholder="例：sole male, guro, 男性向"
-            defaultValue={s.filter.blacklist.join(', ')}
-            onInput={(e) => patchFilter('blacklist', splitList((e.target as HTMLTextAreaElement).value))}
-          />
-          <div class="hint">匹配标签 / 作者 / 系列 / 角色 / 类型 / 语言，支持裸名（apron）和全 slug（female:apron）。</div>
-
           <div class="row between">
             <span class="lbl">全部被过滤时自动下一页</span>
             <Toggle checked={s.filter.autoNext} onChange={(v) => patchFilter('autoNext', v)} />
@@ -525,24 +548,130 @@ export function App(props: AppProps) {
 
       {tab === 'highlight' ? (
         <div class="bd">
-          <div class="sec">喜好标签<em>绿色高亮</em></div>
-          <textarea
-            placeholder="例：females only, stockings"
-            defaultValue={s.highlight.favorite.join(', ')}
-            onInput={(e) =>
-              props.onPatch((prev) => ({ ...prev, highlight: { ...prev.highlight, favorite: splitList((e.target as HTMLTextAreaElement).value) } }))
-            }
-          />
-          <div class="sec">厌恶标签<em>红色高亮</em></div>
-          <textarea
-            placeholder="例：guro, scat"
-            defaultValue={s.highlight.disliked.join(', ')}
-            onInput={(e) =>
-              props.onPatch((prev) => ({ ...prev, highlight: { ...prev.highlight, disliked: splitList((e.target as HTMLTextAreaElement).value) } }))
-            }
-          />
-          <div class="hint">
-            支持 <code>a &amp; b</code>（同时满足）与 <code>a | b</code>（任一满足），例如 <code>stockings &amp; maid | kimono</code>。
+          {/* 页面标签栏：当前页面上出现的所有标签，是三个列表的唯一来源 */}
+          <div
+            class={dropZone === 'page' ? 'tagzone drop' : 'tagzone'}
+            onDragOver={(e) => {
+              if (!dragTag) return;
+              e.preventDefault();
+              setDropZone('page');
+            }}
+            onDragLeave={() => setDropZone((z) => (z === 'page' ? null : z))}
+            onDrop={(e) => {
+              e.preventDefault();
+              dropTag('page');
+            }}
+          >
+            <div class="row between">
+              <span class="lbl">
+                页面标签<em>{pageTags.length}</em>
+              </span>
+              <span class="meta">拖到下面某一栏即可归类</span>
+            </div>
+            {pageTags.length === 0 ? (
+              <div class="hint">当前页面没有可用的标签（列表页请等卡片渲染完，或滚到底加载更多）。</div>
+            ) : (
+              <>
+                <div class="chips">
+                  {(showAllPage ? pageTags : pageTags.slice(0, 40)).map((t) => (
+                    <button
+                      key={`${t.kind}:${t.slug}`}
+                      class="chip page"
+                      title={`${t.slug}${t.kind ? ` · ${t.kind}` : ''}${t.count > 1 ? ` · 出现 ${t.count} 次` : ''}`}
+                      draggable
+                      onDragStart={() => {
+                        dragTag = { from: 'page', slug: t.slug };
+                      }}
+                      onDragEnd={() => {
+                        dragTag = null;
+                        setDropZone(null);
+                      }}
+                      onClick={() => setTagIn('favorite', t.slug, true)}
+                    >
+                      {t.label}
+                      {t.count > 1 ? <em>{t.count}</em> : null}
+                    </button>
+                  ))}
+                </div>
+                {pageTags.length > 40 ? (
+                  <button class="more" onClick={() => setShowAllPage((v) => !v)}>
+                    {showAllPage ? '收起' : `展开全部 ${pageTags.length} 个`}
+                  </button>
+                ) : null}
+              </>
+            )}
+          </div>
+
+          {HL_LISTS.map((L) => {
+            const list = s.highlight[L.key];
+            return (
+              <div
+                key={L.key}
+                class={dropZone === L.key ? `tagzone drop ${L.cls}` : 'tagzone'}
+                onDragOver={(e) => {
+                  if (!dragTag) return;
+                  e.preventDefault();
+                  setDropZone(L.key);
+                }}
+                onDragLeave={() => setDropZone((z) => (z === L.key ? null : z))}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  dropTag(L.key);
+                }}
+              >
+                <div class="row between">
+                  <span class="lbl">
+                    {L.title}
+                    <em>{list.length}</em>
+                  </span>
+                  <span class="row-actions">
+                    <button
+                      class={picking === L.key ? 'mini on' : 'mini'}
+                      onClick={() => togglePicking(L.key)}
+                      title="点网页上的标签直接加入本栏（不会跳转）"
+                    >
+                      {picking === L.key ? '点网页标签…' : '拾取'}
+                    </button>
+                    <button class="mini" onClick={() => setAddTarget(L.key)} title="从页面标签栏里选">
+                      ＋
+                    </button>
+                    <button class="mini danger" disabled={list.length === 0} onClick={() => clearList(L.key)}>
+                      清空
+                    </button>
+                  </span>
+                </div>
+                {list.length === 0 ? (
+                  <div class="hint">还没有标签。点「拾取」再点网页标签，或用「＋」从页面标签栏里选。</div>
+                ) : (
+                  <div class="chips">
+                    {list.map((slug) => (
+                      <button
+                        key={slug}
+                        class={`chip on ${L.cls}`}
+                        title={`${slug} · 点击移除`}
+                        draggable
+                        onDragStart={() => {
+                          dragTag = { from: L.key, slug };
+                        }}
+                        onDragEnd={() => {
+                          dragTag = null;
+                          setDropZone(null);
+                        }}
+                        onClick={() => removeTag(L.key, slug)}
+                      >
+                        {labelOf(slug)}
+                        <em>×</em>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div class="hint">{L.note}；支持 <code>a &amp; b</code> 与 <code>a | b</code>。</div>
+              </div>
+            );
+          })}
+
+          <div class="hint err">
+            优先级：屏蔽 &gt; 厌恶 &gt; 喜好。同一标签同时在「厌恶」与「屏蔽」时按屏蔽处理（作品被隐藏）。
           </div>
         </div>
       ) : null}
@@ -930,6 +1059,77 @@ export function App(props: AppProps) {
           <div class="hint">只重置设置，不清空标签与标题的翻译缓存。</div>
 
           {cfgMsg ? <div class="hint">{cfgMsg}</div> : null}
+        </div>
+      ) : null}
+
+      {addTarget ? (
+        <div
+          class="addmask"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setAddTarget(null);
+              setAddQuery('');
+            }
+          }}
+        >
+          <div class="addbox">
+            <div class="row between">
+              <span class="lbl">添加到「{addListLabel}」</span>
+              <button
+                class="x"
+                title="关闭"
+                onClick={() => {
+                  setAddTarget(null);
+                  setAddQuery('');
+                }}
+              >
+                ×
+              </button>
+            </div>
+            <input
+              class="search"
+              type="text"
+              placeholder="搜索页面标签（中文或英文）…"
+              value={addQuery}
+              onInput={(e) => setAddQuery((e.target as HTMLInputElement).value)}
+            />
+            {pageTags.length === 0 ? (
+              <div class="hint">当前页面没有标签，可先点「拾取」再点网页上的标签。</div>
+            ) : addOptions.length === 0 ? (
+              <div class="hint">没有匹配的标签。</div>
+            ) : (
+              <div class="chips addchips">
+                {addOptions.map((t) => {
+                  const already = s.highlight[addTarget].includes(t.slug);
+                  return (
+                    <button
+                      key={`${t.kind}:${t.slug}`}
+                      class={already ? 'chip on' : 'chip'}
+                      title={t.slug}
+                      onClick={() => {
+                        if (already) removeTag(addTarget, t.slug);
+                        else setTagIn(addTarget, t.slug, true);
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <div class="row" style={{ paddingTop: '8px' }}>
+              <button
+                class={picking === addTarget ? 'btn' : 'mini'}
+                onClick={() => {
+                  togglePicking(addTarget);
+                  setAddTarget(null);
+                }}
+              >
+                {picking === addTarget ? '拾取已开启：去点网页标签' : '改为从网页上拾取'}
+              </button>
+            </div>
+            <div class="hint">点一下即加入，再点一下移除。同一标签只会保存在一栏里。</div>
+          </div>
         </div>
       ) : null}
     </div>

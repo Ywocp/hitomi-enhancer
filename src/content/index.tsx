@@ -1,9 +1,9 @@
 import { render } from 'preact';
 import { App } from '../panel/App';
 import css from '../panel/panel.css';
-import { applyFilter, applyHighlight, injectPageCss, installTagPicker } from './filter';
+import { applyFilter, applyHighlight, collectPageTags, injectPageCss, installTagPicker } from './filter';
 import { applyEnhance, applyDetailPages, resetPages } from './enhance';
-import { applyTranslations } from './translate';
+import { applyTranslations, tagLabelOf } from './translate';
 import { setSeamless } from './seamless';
 import { hookReadOnline } from './reader';
 import { warmGallery } from './preload';
@@ -15,6 +15,7 @@ import {
   type DownloadProgress,
   type GalleryData,
   type PageStats,
+  type PageTag,
   type Settings,
 } from '../shared/types';
 
@@ -39,6 +40,8 @@ let mountEl: HTMLElement | null = null;
 let drawerOpen = false;
 let anchorPos = { top: 0, left: 0 };
 let cachedWindowId: number | null = null;
+/** 面板「页面标签栏」的数据源：每轮 runAll 从 DOM 重算，面板只读 */
+let pageTags: PageTag[] = [];
 const galleryWaiters: ((g: GalleryData) => void)[] = [];
 
 const isDesktop = (): boolean => window.innerWidth >= DESKTOP_MIN;
@@ -215,6 +218,7 @@ function paint(): void {
       settings={settings}
       stats={stats}
       gallery={gallery}
+      pageTags={pageTags}
       progress={progress}
       mode={desktop ? 'embedded' : 'drawer'}
       position={anchorPos}
@@ -748,6 +752,12 @@ function runAll(): void {
 
     applyHighlight(document, settings.highlight);
     applyEnhance(document, settings.enhance);
+    // 页面标签栏的数据源：必须在 applyEnhance 之后扫（标签折叠/展开都会改 DOM），
+    // 且要排在 paint 之前，否则面板拿到的还是上一轮的标签。
+    pageTags = collectPageTags(document).map((t) => ({
+      ...t,
+      label: tagLabelOf(t.slug, t.kind, settings.translate),
+    }));
     // 无缝加载：滚到列表底部自动抓下一页并追加（取代旧的滚轮快滑翻页）
     setSeamless(settings.enhance.seamless);
     hookReadOnline(settings.enhance.readerOverlay);

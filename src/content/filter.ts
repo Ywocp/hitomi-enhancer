@@ -66,6 +66,18 @@ export function exprMatch(expr: string, candidates: string[]): boolean {
     );
 }
 
+/** 命中屏蔽标签？与筛选开关无关，独立判定 */
+function isBlocked(info: CardInfo, blocked: string[]): boolean {
+  if (blocked.length === 0) return false;
+  // exprMatch 让屏蔽项也支持 `a & b` / `a | b`（与喜好/厌恶同一套语法）；
+  // hitList 兜住 `kind:name` 与裸名互相匹配的情况。
+  return hitList2(info.slugs, blocked) || blocked.some((e) => exprMatch(e, info.slugs));
+}
+
+function hitList2(slugs: string[], list: string[]): boolean {
+  return slugs.some((sl) => hitList(sl, list));
+}
+
 function keepCard(info: CardInfo, s: Settings['filter']): boolean {
   if (s.types.length > 0 && !s.types.includes(info.type)) return false;
   // 语言识别失败时不过滤，避免误杀
@@ -74,6 +86,7 @@ function keepCard(info: CardInfo, s: Settings['filter']): boolean {
     if (s.minPages > 0 && info.pages < s.minPages) return false;
     if (s.maxPages > 0 && info.pages > s.maxPages) return false;
   }
+  // 旧配置路径（blacklist 已废弃，迁移后恒为空；留着以防外部直接构造 settings）
   if (s.blacklist.length > 0 && info.slugs.some((sl) => hitList(sl, s.blacklist))) return false;
   return true;
 }
@@ -87,6 +100,7 @@ export interface ApplyResult {
 export function applyFilter(root: ParentNode, settings: Settings): ApplyResult {
   const cards = [...root.querySelectorAll<HTMLElement>(CARD_SELECTOR)];
   const s = settings.filter;
+  const blocked = settings.highlight?.blocked ?? [];
   lastFilterSettings = settings;
   const stats: PageStats = { total: cards.length, visible: 0, types: {}, languages: {} };
   let hidden = 0;
@@ -96,7 +110,8 @@ export function applyFilter(root: ParentNode, settings: Settings): ApplyResult {
     if (info.type) stats.types[info.type] = (stats.types[info.type] ?? 0) + 1;
     if (info.language) stats.languages[info.language] = (stats.languages[info.language] ?? 0) + 1;
 
-    const keep = !s.enabled || keepCard(info, s);
+    // 屏蔽标签不受「启用筛选」开关影响 —— 它属于高亮体系，用户加进屏蔽就该生效
+    const keep = !isBlocked(info, blocked) && (!s.enabled || keepCard(info, s));
     const nextDisplay = keep ? '' : 'none';
     if (card.style.display !== nextDisplay) card.style.display = nextDisplay;
     if (keep) stats.visible++;
@@ -175,7 +190,7 @@ async function onPickClick(e: MouseEvent): Promise<void> {
   pickBusy = true;
   try {
     const cur = await loadSettings();
-    const key = mode === 'favorite' ? 'favorite' : 'disliked';
+    const key = mode === 'favorite' ? 'favorite' : mode === 'disliked' ? 'disliked' : 'blocked';
     const list = [...cur.highlight[key]];
     const at = list.indexOf(info.slug);
     if (at >= 0) list.splice(at, 1);
@@ -209,21 +224,23 @@ export function markPicking(mode: Settings['highlight']['picking']): void {
     a.classList.toggle(cls, mode !== 'off');
     a.classList.toggle('he-pick-fav', mode === 'favorite');
     a.classList.toggle('he-pick-dis', mode === 'disliked');
+    a.classList.toggle('he-pick-blk', mode === 'blocked');
   });
 }
 
-const HL_CLASS = ['he-fav', 'he-dis'];
+const HL_CLASS = ['he-fav', 'he-dis', 'he-blk'];
 
 export function applyHighlight(root: ParentNode, s: Settings['highlight']): void {
   pickSettings = s;
   const nodes = root.querySelectorAll<HTMLAnchorElement>(
-    '.gallery-content .relatedtags a, .gallery-content .artist-list a, .gallery-content .series-list a'
+    '.gallery-content .relatedtags a, .gallery-content .artist-list a, .gallery-content .series-list a, #related-content a[href*="-all.html"], .artist-list a[href*="-all.html"], .series-list a[href*="-all.html"]'
   );
 
   // 拾取模式的视觉提示每轮都要重挂（MutationObserver 会重建卡片）
   markPicking(s.picking ?? 'off');
 
-  if (s.favorite.length === 0 && s.disliked.length === 0) {
+  const blocked = s.blocked ?? [];
+  if (s.favorite.length === 0 && s.disliked.length === 0 && blocked.length === 0) {
     nodes.forEach((a) => a.classList.remove(...HL_CLASS));
     return;
   }
@@ -235,12 +252,43 @@ export function applyHighlight(root: ParentNode, s: Settings['highlight']): void
     const name = decode(m[2]);
     const cands = [name, kind === 'tag' && name.includes(':') ? name.slice(name.indexOf(':') + 1) : name];
 
-    const fav = s.favorite.some((e) => exprMatch(e, cands));
+    const blk = blocked.some((e) => exprMatch(e, cands));
     const dis = s.disliked.some((e) => exprMatch(e, cands));
+    const fav = s.favorite.some((e) => exprMatch(e, cands));
 
-    a.classList.toggle('he-fav', fav && !dis);
-    a.classList.toggle('he-dis', dis);
+    // 优先级：屏蔽 > 厌恶 > 喜好（同一标签命中多个时只呈现最高优先级那个）
+    a.classList.toggle('he-blk', blk);
+    a.classList.toggle('he-dis', !blk && dis);
+    a.classList.toggle('he-fav', !blk && !dis && fav);
+    if (blk || dis || fav) a.title = a.title || a.textContent?.trim() || '';
   });
+}
+
+/**
+ * 扫出当前页面出现的所有标签，供面板「页面标签栏」渲染。
+ *
+ * 列表页取全部已渲染卡片（含无缝加载追加的）的标签链接并集并计次；
+ * 详情页取该作品自己的标签（`#related-content` / `.artist-list` / `.series-list`）。
+ * 面板不碰 DOM，只吃这份数据，所以这里统一把 `kind` 与出现次数算好。
+ *
+ * 译名不在这里查表 —— content 侧拿不到词库时不该拖慢面板渲染，
+ * 由调用方（index.tsx）用已经在内存里的 `ehtagLookup` 补齐 `label`。
+ */
+export function collectPageTags(root: ParentNode = document): Array<{ slug: string; kind: string; count: number }> {
+  const out = new Map<string, { slug: string; kind: string; count: number }>();
+  root.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((a) => {
+    const m = SLUG_RE.exec(a.getAttribute('href') ?? '');
+    if (!m) return;
+    const kind = m[1].toLowerCase();
+    const name = decode(m[2]);
+    if (!name) return;
+    // 只收真正展示标签的容器，避免把顶栏导航 / 分页链接也算进来
+    if (!a.closest('.relatedtags, .artist-list, .series-list, #related-content')) return;
+    const cur = out.get(name);
+    if (cur) cur.count += 1;
+    else out.set(name, { slug: name, kind, count: 1 });
+  });
+  return [...out.values()].sort((x, y) => y.count - x.count || x.slug.localeCompare(y.slug));
 }
 
 export const PAGE_CSS = `
@@ -250,10 +298,14 @@ export const PAGE_CSS = `
 .he-fav:hover{background-color:#3d6849 !important}
 .he-dis{background-color:#8f3a3a !important;color:#fff !important}
 .he-dis:hover{background-color:#7a2f2f !important}
-/* 标签拾取模式：标签变成可点状态，墨绿=收藏、暗红=屏蔽 */
+/* 屏蔽：比厌恶更沉，深灰底 + 删除线，一眼能区分「只是不喜欢」和「直接不看」 */
+.he-blk{background-color:#5b6472 !important;color:#dfe4ea !important;text-decoration:line-through !important}
+.he-blk:hover{background-color:#4a5260 !important}
+/* 标签拾取模式：标签变成可点状态，墨绿=收藏、暗红=厌恶、深灰=屏蔽 */
 .he-pick{cursor:crosshair;outline:1px dashed #9aa4b2;outline-offset:2px;border-radius:3px}
 .he-pick-fav{outline-color:#4a7c59}
 .he-pick-dis{outline-color:#8f3a3a}
+.he-pick-blk{outline-color:#5b6472}
 .he-pick:hover{outline-width:2px}
 .he-pick-flash{animation:he-pick-flash .32s ease-out}
 @keyframes he-pick-flash{from{transform:scale(1.12)}to{transform:scale(1)}}

@@ -93,6 +93,21 @@ function dictFor(s: Settings['translate']): EhtagCache | null {
   return s.offlineDict && s.target === 'zh-Hans' ? dict : null;
 }
 
+/**
+ * 面板「页面标签栏」用的纯查表：给一个标签 slug（裸名）返回展示文本。
+ *
+ * 只查离线词库，不发起任何网络请求 —— 面板每轮渲染都要给几十上百个 chip 配文字，
+ * 走在线机翻会把面板拖死。词库没装 / 未命中 / 目标语言不是 zh-Hans → 原样返回 slug。
+ * 需要 await 一次 `loadDict()` 已由模块加载时发起，这里直接读内存里的 `dict`。
+ */
+export function tagLabelOf(slug: string, kind: string, s: Settings['translate']): string {
+  const local = dictFor(s);
+  if (!local) return slug;
+  // kind 与词库 namespace 不总是一致（series → parody），交给 ehtag 内部按 href 语义处理
+  const ns = kind === 'series' ? 'parody' : kind;
+  return ehtagLookup(local, slug, ns) ?? slug;
+}
+
 async function fetchTranslations(texts: string[], s: Settings['translate']): Promise<void> {
   const missing = [...new Set(texts)].filter((t) => !cache[cacheKey(t, s.target)]);
   if (missing.length === 0) return;

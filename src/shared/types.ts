@@ -23,6 +23,21 @@ export interface PageStats {
   languages: Record<string, number>;
 }
 
+/**
+ * 当前页面出现的一个标签，供面板「页面标签栏」渲染。
+ * 由 content 侧扫描 DOM 得出（面板不直接碰 DOM），slug 是 `SLUG_RE` 抓到的裸名
+ * （`female:apron` 会剥成 `apron`），与手输 / 拾取写入的格式一致。
+ */
+export interface PageTag {
+  slug: string;
+  /** 已翻译的展示文本；词库没命中时等于 slug */
+  label: string;
+  /** tag / artist / series / character / group / circle / language / type */
+  kind: string;
+  /** 在本页出现的次数（列表页用于排序，详情页恒为 1） */
+  count: number;
+}
+
 /** hitomi 的 6 种作品类型，对应列表项 class */
 export const GALLERY_TYPES = [
   { key: 'dj', label: '同人志', en: 'Doujinshi' },
@@ -91,6 +106,10 @@ export interface Settings {
     /** 0 = 不限 */
     minPages: number;
     maxPages: number;
+    /**
+     * @deprecated v0.5.0 起改用 `highlight.blocked`（标签语义统一收进高亮页）。
+     * 旧值会在加载时一次性迁移过去，之后这里恒为空数组，仅为兼容老配置的读写路径保留。
+     */
     blacklist: string[];
     /** 本页全被过滤时自动跳下一页 */
     autoNext: boolean;
@@ -98,11 +117,13 @@ export interface Settings {
   highlight: {
     favorite: string[];
     disliked: string[];
+    /** 屏蔽：命中即隐藏整张卡片（列表页）。优先级高于 disliked / favorite */
+    blocked: string[];
     /**
-     * 网页标签拾取：'off' 关闭；'favorite' 点页面标签加入 favorite；'disliked' 加入 disliked。
-     * 拾取期间点标签不跳转，直接写入对应列表（面板可随时切走）。
+     * 网页标签拾取：'off' 关闭；其余把页面上点到的标签写入对应列表。
+     * 拾取期间点标签不跳转（面板可随时切走）。
      */
-    picking: 'off' | 'favorite' | 'disliked';
+    picking: 'off' | 'favorite' | 'disliked' | 'blocked';
   };
   enhance: {
     expandTags: boolean;
@@ -191,7 +212,7 @@ export const DEFAULT_SETTINGS: Settings = {
     blacklist: [],
     autoNext: false,
   },
-  highlight: { favorite: [], disliked: [], picking: 'off' },
+  highlight: { favorite: [], disliked: [], blocked: [], picking: 'off' },
   enhance: {
     expandTags: true,
     showPages: true,

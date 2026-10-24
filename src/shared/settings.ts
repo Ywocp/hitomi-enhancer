@@ -24,9 +24,14 @@ function fromLegacy(raw: Record<string, unknown>): Settings {
     filter: {
       ...DEFAULT_SETTINGS.filter,
       enabled: !!f.enabled,
-      blacklist: Array.isArray(f.blacklist) ? (f.blacklist as string[]) : [],
+      blacklist: [],
       // 旧版的 hideTypes 语义是"屏蔽"，新版是"仅显示"，语义相反，不迁移避免误伤
       types: [],
+    },
+    highlight: {
+      ...DEFAULT_SETTINGS.highlight,
+      // 旧黑名单直接进新的屏蔽列表（语义一致：命中即隐藏）
+      blocked: Array.isArray(f.blacklist) ? (f.blacklist as string[]).filter((v) => typeof v === 'string') : [],
     },
     download: {
       ...DEFAULT_SETTINGS.download,
@@ -55,7 +60,14 @@ export function normalizeSettings(raw: unknown): Settings {
   if (merged.reader.mode !== 'scroll') merged.reader.mode = 'paged';
   if (!['page', 'width', 'height', 'original'].includes(merged.reader.fit)) merged.reader.fit = 'page';
   merged.enhance.seamless = merged.enhance.seamless !== false;
-  if (!['off', 'favorite', 'disliked'].includes(merged.highlight.picking)) merged.highlight.picking = 'off';
+  if (!['off', 'favorite', 'disliked', 'blocked'].includes(merged.highlight.picking)) merged.highlight.picking = 'off';
+  // 三个标签列表都必须是去重后的字符串数组（导入的 JSON 可能带脏数据）
+  for (const k of ['favorite', 'disliked', 'blocked'] as const) {
+    const list = merged.highlight[k];
+    merged.highlight[k] = (Array.isArray(list) ? list : [])
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => v.trim());
+  }
   merged.filter.minPages = Math.max(0, Number(merged.filter.minPages) || 0);
   merged.filter.maxPages = Math.max(0, Number(merged.filter.maxPages) || 0);
   merged.adblock.enabled = merged.adblock.enabled !== false;
@@ -78,10 +90,16 @@ export function normalizeSettings(raw: unknown): Settings {
  */
 const SCROLL_MIGRATED_KEY = 'readerScrollMigrated';
 const FIT_MIGRATED_KEY = 'readerFitMigrated';
+/**
+ * v0.5.0：标签语义统一收进高亮页（喜好 / 厌恶 / 屏蔽）。
+ * 老的 `filter.blacklist` 一次性并入 `highlight.blocked`，之后 filter.blacklist 恒清空。
+ * 只做一次 —— 用户之后自己清空屏蔽列表不会被旧值再灌回来。
+ */
+const BLOCKED_MIGRATED_KEY = 'highlightBlockedMigrated';
 
 export async function loadSettings(): Promise<Settings> {
   try {
-    const cfg = await chrome.storage.local.get(['settings', SCROLL_MIGRATED_KEY, FIT_MIGRATED_KEY]);
+    const cfg = await chrome.storage.local.get(['settings', SCROLL_MIGRATED_KEY, FIT_MIGRATED_KEY, BLOCKED_MIGRATED_KEY]);
     let s = normalizeSettings(cfg.settings);
     let dirty = false;
     if (!cfg[SCROLL_MIGRATED_KEY]) {
@@ -92,7 +110,24 @@ export async function loadSettings(): Promise<Settings> {
       if (s.reader.fit === 'width') s = { ...s, reader: { ...s.reader, fit: 'page' } };
       dirty = true;
     }
-    if (dirty) await chrome.storage.local.set({ settings: s, [SCROLL_MIGRATED_KEY]: true, [FIT_MIGRATED_KEY]: true });
+    if (!cfg[BLOCKED_MIGRATED_KEY]) {
+      const legacy = s.filter.blacklist ?? [];
+      const merged = [...new Set([...s.highlight.blocked, ...legacy])];
+      s = {
+        ...s,
+        filter: { ...s.filter, blacklist: [] },
+        highlight: { ...s.highlight, blocked: merged },
+      };
+      dirty = true;
+    }
+    if (dirty) {
+      await chrome.storage.local.set({
+        settings: s,
+        [SCROLL_MIGRATED_KEY]: true,
+        [FIT_MIGRATED_KEY]: true,
+        [BLOCKED_MIGRATED_KEY]: true,
+      });
+    }
     return s;
   } catch {
     return structuredClone(DEFAULT_SETTINGS);

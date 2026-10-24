@@ -96,9 +96,10 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
   搜索同时匹配中文名与 lang 键，输入 `fren`、`法`、`chinese` 都能命中
 - 数字输入框（并发数 / 分卷体积 / 历史条数 / 页数范围）为**草稿式**：输入过程不写设置，
   失焦或回车才提交并 clamp；支持全角数字、粘贴、`Esc` 取消，不再出现「想输 300 变成 512」
-- 标签黑名单：匹配标签、作者、系列、角色、类型、语言
 - 同时接受全 slug（`female:apron`）和裸名（`apron`），支持 `a & b | c` 表达式
-- 喜好（绿）/ 厌恶（红）标签高亮
+- 标签三态：喜好（墨绿高亮）/ 厌恶（暗红高亮）/ 屏蔽（灰底划线 + **隐藏作品**），
+  优先级 **屏蔽 > 厌恶 > 喜好**，同一标签被多栏命中时只呈现最高优先级那个
+- 屏蔽**不受「启用筛选」开关影响**（关掉类型/语言/页数筛选时屏蔽依然生效）
 - 本页全部被过滤时自动跳下一页（带防循环保护）
 - 翻页、排序、筛选后自动重新应用（MutationObserver）
 
@@ -114,13 +115,23 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
     area 页、`doujinshi/*` 都是 404 —— 这些页面不启用无缝加载，退回普通分页
   - `parseListState()` 逐行对齐站点 `fetch_nozomi()` 的 URL 解析（含 area / orderby / orderbykey 的切分规则），
     搜索页与详情页返回 `null` 直接跳过
+  - **追加的卡片要自己翻 `lazyload`**：`galleryblock/<id>.html` 片段里的图只有 `data-src` / `data-srcset`，
+    站点渲染后会调 `flip_lazy_images()` 搬成 `src` / `srcset`；扩展照做一遍（`flipLazyImages()`），
+    否则新追加的卡片预览图全是空白。翻了几处写 `dataset.heSeamlessImg` 便于验证
+  - 该片段 URL 直接 `curl` 是 404，必须带 `Referer: https://hitomi.la/` 才返回 200 —— CDN 防盗链；
+    浏览器内 `fetch` 天然带 Referer，所以线上看不出来
 
-### 标签选择器
-- 面板「喜好 / 厌恶」页把「筛选标签」切成三段：**关闭 / 高亮收藏 / 高亮屏蔽**
-- 进入拾取模式后，网页上的标签（关联标签、作者、系列、`#related-content` 内所有标签链接）会带虚线描边
-  （收藏绿、屏蔽红），**点标签不跳转**，直接写入对应列表并立刻上色；再点一次从列表移除
-- 拾取状态写 `dataset.hePicking`，面板里能实时看到「收藏 N 个 / 屏蔽 N 个」并可一键清空
-- 存的是裸标签名（如 `yuri`），与面板手输格式一致，可混用
+### 标签管理（v0.5.0 重做）
+- 面板「高亮」页从上到下四栏：**页面标签**（当前页所有标签，带出现次数）→ **喜好标签** → **厌恶标签** → **屏蔽标签**
+- 三栏默认空白；每栏三个动作：**拾取**（点网页上的标签直接收进来，不跳转）/ **＋**（从页面标签栏挑）/ **清空**
+- 页面标签 chip 点一下即加入喜好；`＋` 浮层里带搜索框，已在本栏的呈选中态，点一下加/删
+- **拖动**：页面标签拖进任一栏即归类；栏间拖动即跨栏移动；拖回「页面标签」栏等于移除（仅桌面）
+- 点已保存的 chip 即移除；chip 显示**译名**（离线词库），`title` 悬停显示原始 slug 与命中方式
+- 一个标签只会属于一栏：加入新栏时会先从其他两栏摘掉（`setTagIn`）
+- 存的是裸标签名（如 `yuri`），与筛选表达式通用，可混用 `a & b | c`
+- 老配置的 `filter.blacklist` 在升级后首次加载时**一次性**并入 `highlight.blocked` 并清空（`highlightBlockedMigrated`）
+- 页面标签栏数据来自 `collectPageTags()`：只收 `.relatedtags / .artist-list / .series-list / #related-content` 内的标签链接，
+  `series/*` 的 namespace 归一到 `parody` 再查词库，词库未命中就显示原始 slug
 
 ### 在线阅读
 - 接管画廊页「在线阅读」，用扩展自己的图片 URL 起全屏浮层，不跳 `/reader/`
@@ -216,7 +227,7 @@ npm run watch       # 监听模式（仍需在扩展页手动刷新）
 | `src/page/probe.ts` | MAIN | 读 `galleryinfo`，调用站点 `url_from_url_from_hash()` 生成图片 URL，postMessage 回传 |
 | `src/content/index.tsx` | ISOLATED | 顶栏按钮、注入 Shadow DOM 侧栏、调度过滤/增强/翻译、**接管 #dl-button**（写原版 `<h1>`、复原 jQuery-UI 进度条）、注入隐藏 worker iframe、**总开关**（关闭时 `teardownExtension()` 撤掉全部注入）、**详情页预热** |
 | `src/content/preload.ts` | ISOLATED | 详情页预热：`requestIdleCallback` 里 `new Image()` 预取前 N 页，按作品指纹去重、12 张 FIFO 上限 |
-| `src/content/filter.ts` | ISOLATED | 类型 / 语言 / 页数 / 黑名单过滤与喜好厌恶高亮，`a & b \| c` 表达式；页数徽章与详情页共用一套样式 |
+| `src/content/filter.ts` | ISOLATED | 类型 / 语言 / 页数过滤、**三态标签（喜好/厌恶/屏蔽）上色与屏蔽隐藏**、`a & b \| c` 表达式、页内标签拾取器（`installTagPicker` / `markPicking`）、`collectPageTags()` 页面标签栏数据源、页数到位后节流重过滤（`scheduleRefilter`）；页数徽章与详情页共用一套样式 |
 | `src/content/enhance.ts` | ISOLATED | 标签内联展开、列表页数徽章 `(N)` 插在标题链接**之前**（IntersectionObserver 懒加载）、预览新标签、跳页输入框 |
 | `src/content/translate.ts` | ISOLATED | UI 字典（不走网络）+ 标签/画师/标题译文注入；标签优先查离线词库 |
 | `src/content/reader.ts` | ISOLATED | 在线阅读浮层（捕获阶段接管 `read-online` + `.cover a` + 缩略图）：paged/scroll 双模式、四档适配、预加载、缩放快捷键；千页优化（二分定位 + `content-visibility` + 已加载图片上限 120） |
@@ -266,7 +277,7 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 停滞看门狗 / 取消下载（取消后 `active:false` `cancelled:true` 无 `lastError`、`dl:job` 记 `cancelled`、
 取消后可立刻重开）。
 
-`tools/verify.mjs` 目前 **44 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
+`tools/verify.mjs` 目前 **51 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
 **响应式收拢态（921px）导航隐藏 / 汉堡出现 / 搜索区换行**、
 **宽屏（1600px）导航展开 / 搜索区留在第一行 / 容器放开 1060px 上限**、
 **960–1100px 死区无横向滚动条（8 个宽度全扫）**、
@@ -278,9 +289,13 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 **封面大图已接管**、**点封面直接进浮层且默认长条滚动**）、配置页入口、v0.4.1 新增分区、离线词库直出、
 **封面布局交回站点（不许再出现 `.dj-img1{display:flex}`）**、**广告规则已下发（含公用订阅）**、
 **公用订阅解析出 >1000 个域名**、**总开关关掉撤注入 / 打开恢复**、
-**下载按钮让位给进度条**、**进度条上有取消入口**、**空闲态按钮复原**、分卷算法。
+**下载按钮让位给进度条**、**进度条上有取消入口**、**空闲态按钮复原**、
+**页面标签栏在最上且三栏默认空白**、**点页面标签加入喜好（chip 显示译名、`title` 保留原始 slug）**、
+**`＋` 浮层跨栏移动而非复制**、**点已保存标签即移除**、
+**优先级：同标签同时在厌恶与屏蔽时按屏蔽处理（划线灰底 + 作品隐藏）**、
+**无缝加载追加的卡片带预览图**、**老配置 `filter.blacklist` 一次性迁到 `highlight.blocked`**、分卷算法。
 
-广告拦截开着与关着都必须 **44/44**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
+广告拦截开着与关着都必须 **51/51**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
 改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
 
 想看响应式布局的逐宽度几何，跑 `node tools/layout-probe.mjs`（默认量 1920→500 共 13 个宽度，
@@ -415,6 +430,20 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 46. **顶栏按钮的挂载位置必须跟收拢断点一致**。按钮原本用 `innerWidth <= 768` 判断，
     而收拢断点是 960 —— 900px 时按钮会被塞进 `display:none` 的 `nav` 里，用户根本点不到。
     改布局断点时，`injectButton()` 的判断要同步改。
+47. **站点卡片片段里的图只有 `data-src`**。`galleryblock/<id>.html` 返回的 `<img class="lazyload">`
+    与 `<source class="picturelazyload">` 都没有 `src` / `srcset`，靠站点 `common.js` 的
+    `flip_lazy_images()` 事后搬过去。无缝加载自己 append 片段时必须照做（`flipLazyImages()`），
+    否则追加进来的卡片预览图全空白 —— 而且**首屏那 25 张是站点自己翻的，看不出问题**，只有滚到底才暴露。
+48. **该片段直接 `curl` 是 404**：不带 `Referer: https://hitomi.la/` 时 CDN 返回 153 字节的 nginx 404 页。
+    浏览器内 `fetch` 天然带 Referer，所以线上排查时容易误判成「接口变了」。
+49. **`worker.html` 是页内 iframe，页面一导航它就没了**。`tools/verify.mjs` 里若在 `nav()` 之后
+    还拿旧的扩展会话 `evaluate`，`Runtime.evaluate` 会**永久挂住**（不是报错），表现为「脚本跑到某一条就不动了、
+    `timeout` 直接 124」。跨导航访问扩展上下文必须重新 `targets()` 找 target 再 `attach()`。
+50. **一个标签只能属于一栏**。面板里把标签从「喜好」拖到「屏蔽」时若只是往目标栏 push，
+    会出现同一标签既高亮又屏蔽、`he-fav` 与 `he-blk` 同时挂在锚点上。`setTagIn()` 必须先清三栏同名项再写目标栏。
+51. **屏蔽要独立于「启用筛选」开关**。原来的 `filter.blacklist` 挂在 `s.enabled` 分支里，
+    用户关掉筛选后屏蔽就失效了。现在 `keep = !isBlocked(...) && (!s.enabled || keepCard(...))`，
+    屏蔽始终生效 —— 这是「屏蔽」与「筛选」语义上的区别，别再合并回去。
 
 ## 调试工具
 

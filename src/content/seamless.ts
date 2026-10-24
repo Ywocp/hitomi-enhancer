@@ -203,6 +203,38 @@ function totalPages(): number {
   return max;
 }
 
+/**
+ * 把懒加载占位图「翻转」成真图 —— 站点渲染完卡片后自己做的一步
+ * （`common.js:151-162 flip_lazy_images()`）。
+ *
+ * 必要性：`galleryblock/<id>.html` 片段里的图片**只有 `data-src` / `data-srcset`，
+ * 没有 `src` / `srcset`**（实测片段原文）：
+ *
+ *   <img class="lazyload" loading="lazy" data-src="//tn…/xxx.webp">
+ *   <source class="picturelazyload" data-srcset="//tn…/xxx.avif 2x, …">
+ *
+ * 站点在首屏渲染后会统一 flip 一遍；我们追加的新卡片没人替它做，不做就是一片空白。
+ * 与原站一致：搬过去后**保留** data-* 属性（站点也保留），只扫新节点，避免全页重扫。
+ */
+function flipLazyImages(root: ParentNode): number {
+  let flipped = 0;
+  root.querySelectorAll<HTMLSourceElement>('source.picturelazyload[data-srcset]').forEach((el) => {
+    const set = el.getAttribute('data-srcset');
+    if (set && el.getAttribute('srcset') !== set) {
+      el.setAttribute('srcset', set);
+      flipped++;
+    }
+  });
+  root.querySelectorAll<HTMLImageElement>('img.lazyload[data-src]').forEach((el) => {
+    const src = el.getAttribute('data-src');
+    if (src && el.getAttribute('src') !== src) {
+      el.setAttribute('src', src);
+      flipped++;
+    }
+  });
+  return flipped;
+}
+
 async function loadNext(): Promise<void> {
   if (!enabled || busy) return;
   const box = container();
@@ -248,11 +280,16 @@ async function loadNext(): Promise<void> {
       const m = a && /-(\d+)\.html$/.exec(a.getAttribute('href') ?? '');
       if (m) seenIds.add(m[1]);
     }
+    // 新卡片的图片还是 data-src 占位（见 flipLazyImages 注释），必须自己翻一遍
+    const flipped = cards.reduce<number>((n, el) => n + flipLazyImages(el), 0);
     loadedPages++;
     lastPage = nextPage;
     document.documentElement.dataset.heSeamless = `page:${nextPage}`;
     document.documentElement.dataset.heSeamlessAdded = String(
       Number(document.documentElement.dataset.heSeamlessAdded ?? '0') + cards.length
+    );
+    document.documentElement.dataset.heSeamlessImg = String(
+      Number(document.documentElement.dataset.heSeamlessImg ?? '0') + flipped
     );
   } catch (err) {
     document.documentElement.dataset.heSeamless = 'error';

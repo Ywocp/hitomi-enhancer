@@ -8,3 +8,4 @@ release/
 *.crx
 *.pem
 dist/_metadata/
+.tmp/
