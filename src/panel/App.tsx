@@ -68,23 +68,113 @@ function Row({ label, children }: { label: string; children?: unknown }) {
   );
 }
 
+/** 提交时收敛到 [min,max] 的整数；调用方保证 n 是有限数 */
+function clampInt(n: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+/** 全角数字/负号 → 半角（中文输入法下直接敲数字可能出全角） */
+function toHalfWidth(v: string): string {
+  return v
+    .replace(/[\uFF10-\uFF19]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xff10 + 48))
+    .replace(/[\uFF0D\u2212\u2013\u2014]/g, '-');
+}
+
+/**
+ * 数字输入框：输入过程只写本地字符串 state，失焦 / 回车才提交。
+ * 这样中间态（空串、`-`）不会立刻被 normalizeSettings 的 clamp 改写成 1，
+ * 用户才能把 8 删空后逐位敲出 300。外部值变化（导入配置 / 恢复默认）在未聚焦时同步回来。
+ */
 function NumField(props: {
   value: number;
   min: number;
   max: number;
-  step?: number;
   suffix?: string;
   onChange: (v: number) => void;
 }) {
+  const [draft, setDraft] = useState(String(props.value));
+  const focused = useRef(false);
+  /** 用户是否真的改过内容：没改过就失焦时不回写，避免覆盖外部同步进来的新值 */
+  const dirty = useRef(false);
+  /** Escape 取消输入：失焦时不要提交 */
+  const cancelNext = useRef(false);
+
+  useEffect(() => {
+    if (!focused.current) setDraft(String(props.value));
+  }, [props.value]);
+
+  /** raw 取自 DOM 当前值，避免 state 更新被批处理时提交到旧值 */
+  const commit = (raw: string) => {
+    const text = raw.trim();
+    const parsed = text === '' ? NaN : Number(text);
+    if (!Number.isFinite(parsed)) {
+      // 空串 / 非法 → 回退到当前生效值，不写 settings
+      setDraft(String(props.value));
+      return;
+    }
+    const next = clampInt(parsed, props.min, props.max);
+    setDraft(String(next));
+    if (next !== props.value) props.onChange(next);
+  };
+
   return (
     <span class="num">
       <input
-        type="number"
-        value={props.value}
-        min={props.min}
-        max={props.max}
-        step={props.step ?? 1}
-        onInput={(e) => props.onChange(Number((e.target as HTMLInputElement).value) || 0)}
+        type="text"
+        inputMode="numeric"
+        value={draft}
+        onFocus={() => {
+          focused.current = true;
+        }}
+        onInput={(e) => {
+          const el = e.target as HTMLInputElement;
+          // 输入法组字过程中不干预（否则拼音字母会被逐个吞掉/拼接错位）
+          if ((e as InputEvent).isComposing) return;
+          const raw = toHalfWidth(el.value);
+          // 允许的中间态：空串、单独负号、纯数字；其余一律丢弃这次输入
+          if (/^-?\d*$/.test(raw)) {
+            if (raw !== el.value) el.value = raw;
+            dirty.current = true;
+            setDraft(raw);
+          } else {
+            el.value = draft;
+          }
+        }}
+        onCompositionEnd={(e) => {
+          // 组字结束：全角转半角后只保留数字，避免拼音残留进值里
+          const el = e.target as HTMLInputElement;
+          const digits = toHalfWidth(el.value).replace(/\D/g, '');
+          el.value = digits;
+          dirty.current = true;
+          setDraft(digits);
+        }}
+        onBlur={(e) => {
+          focused.current = false;
+          const el = e.target as HTMLInputElement;
+          const wasDirty = dirty.current;
+          dirty.current = false;
+          if (cancelNext.current) {
+            cancelNext.current = false;
+            setDraft(String(props.value));
+            return;
+          }
+          if (!wasDirty) {
+            // 只是聚焦又离开：把可能过期的 draft 同步回最新外部值
+            setDraft(String(props.value));
+            return;
+          }
+          commit(el.value);
+        }}
+        onKeyDown={(e) => {
+          const el = e.target as HTMLInputElement;
+          if (e.key === 'Enter') {
+            // 交给 onBlur 统一提交，避免重复写 settings
+            el.blur();
+          } else if (e.key === 'Escape') {
+            cancelNext.current = true;
+            el.blur();
+          }
+        }}
       />
       {props.suffix ? <em>{props.suffix}</em> : null}
     </span>
@@ -92,7 +182,7 @@ function NumField(props: {
 }
 
 function Chips(props: {
-  options: readonly { key: string; label: string }[];
+  options: readonly { key: string; label: string; title?: string }[];
   selected: string[];
   counts?: Record<string, number>;
   onToggle: (key: string) => void;
@@ -103,7 +193,12 @@ function Chips(props: {
         const on = props.selected.includes(o.key);
         const n = props.counts?.[o.key];
         return (
-          <button key={o.key} class={on ? 'chip on' : 'chip'} onClick={() => props.onToggle(o.key)}>
+          <button
+            key={o.key}
+            class={on ? 'chip on' : 'chip'}
+            title={o.title ?? o.key}
+            onClick={() => props.onToggle(o.key)}
+          >
             {o.label}
             {n ? <em>{n}</em> : null}
           </button>
@@ -248,8 +343,9 @@ export function App(props: AppProps) {
   const toggleIn = (list: string[], key: string) =>
     list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
 
+  const langQ = langQuery.trim().toLowerCase();
   const langs = LANGUAGES.filter(
-    (l) => !langQuery || l.label.toLowerCase().includes(langQuery.toLowerCase()) || l.key.includes(langQuery.toLowerCase())
+    (l) => !langQ || l.label.toLowerCase().includes(langQ) || l.key.includes(langQ)
   );
   const visibleLangs = showAllLang || langQuery ? langs : langs.slice(0, 8);
 
@@ -285,7 +381,7 @@ export function App(props: AppProps) {
 
           <div class="sec">作品类型<em>不选 = 全部</em></div>
           <Chips
-            options={GALLERY_TYPES.map((g) => ({ key: g.key, label: g.label }))}
+            options={GALLERY_TYPES.map((g) => ({ key: g.key, label: g.label, title: `${g.key} · ${g.en}` }))}
             selected={s.filter.types}
             counts={stats.types}
             onToggle={(k) => patchFilter('types', toggleIn(s.filter.types, k))}
@@ -295,12 +391,12 @@ export function App(props: AppProps) {
           <input
             class="search"
             type="text"
-            placeholder="搜索语言…"
+            placeholder="搜索语言（中文/English）…"
             value={langQuery}
             onInput={(e) => setLangQuery((e.target as HTMLInputElement).value)}
           />
           <Chips
-            options={visibleLangs.map((l) => ({ key: l.key, label: l.label }))}
+            options={visibleLangs.map((l) => ({ key: l.key, label: l.label, title: l.key }))}
             selected={s.filter.languages}
             counts={stats.languages}
             onToggle={(k) => patchFilter('languages', toggleIn(s.filter.languages, k))}

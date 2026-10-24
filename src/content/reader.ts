@@ -114,6 +114,9 @@ const CSS = `
 .${ROOT_CLASS} .he-reader-hint{position:absolute;left:50%;bottom:28px;transform:translate(-50%,10px);background:rgba(20,26,36,.95);color:#e6ebf2;padding:8px 16px;border-radius:999px;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;z-index:3}
 .${ROOT_CLASS} .he-reader-hint.on{opacity:1;transform:translate(-50%,0)}
 
+/* 被接管的站点入口（封面 <a> 原本没有 href，默认不可点，这里补上指针样式） */
+a[data-he-reader-hooked="1"]{cursor:pointer}
+
 @media (max-width:768px){
   .${ROOT_CLASS} .he-reader-nav{width:38px;height:64px;font-size:26px;opacity:.45}
   .${ROOT_CLASS} .he-reader-badge{display:none}
@@ -819,6 +822,35 @@ export function isReaderOpen(): boolean {
 
 // ---------- 接管站点「在线阅读」入口 ----------
 
+/** 站点上所有「进阅读」的入口。
+ *  - `a[href*="/reader/"]` / `#read-online-button`：站点自己的在线阅读按钮
+ *  - `.cover a`：封面大图。原站这个 <a> **没有 href**，所以按 href 选根本抓不到，
+ *    点封面才会「没反应」——这是本项目新增的接管点
+ *  - `#gallery-brand > a`：标题链接（上游 userscript 也接管这个）
+ *  - 缩略图列表：点第 N 张缩略图直接从第 N 页开始
+ */
+const ENTRY_SELECTOR = [
+  'a[href*="/reader/"]',
+  '#read-online-button',
+  '.cover a',
+  '#gallery-brand > a',
+  '.gallery-preview a',
+  '.thumbnail-list a',
+  '.thumbnail-container a',
+].join(', ');
+
+/** 缩略图在第几张 → 作为阅读起始页。
+ *  只有「列表里的缩略图」才带页码；封面、Read Online 按钮、标题链接一律从第 1 页开始
+ *  （它们所在的容器里还混着别的元素，按兄弟序号算会错位）。 */
+function entryStartIndex(a: Element): number {
+  const list = a.closest('ul, ol');
+  if (!list) return 0;
+  const holder = a.closest('li') ?? a;
+  if (holder.parentElement !== list) return 0;
+  const idx = Array.from(list.children).indexOf(holder);
+  return idx > 0 ? idx : 0;
+}
+
 /** 接管站点「在线阅读」入口。必须用 document 捕获阶段，
  *  否则站点的冒泡阶段处理函数会先执行并直接改 location。 */
 let docHooked = false;
@@ -826,14 +858,14 @@ let docHooked = false;
 function onDocClick(e: MouseEvent): void {
   if (!enabledReader) return;
   const target = e.target as Element | null;
-  const a = target?.closest?.('a[href*="/reader/"], #read-online-button');
+  const a = target?.closest?.(ENTRY_SELECTOR);
   if (!a) return;
   const g = (window as unknown as { __heGallery?: GalleryData }).__heGallery;
   if (!g || g.files.length === 0) return;
   e.preventDefault();
   e.stopPropagation();
   e.stopImmediatePropagation();
-  openReader(g);
+  openReader(g, entryStartIndex(a));
 }
 
 let enabledReader = false;
@@ -847,8 +879,8 @@ export function hookReadOnline(on: boolean): void {
     void refreshCfg();
   }
   if (!on && root) closeReader();
-  // 标记只用于自动化断言，便于确认接管开关已生效
-  for (const a of document.querySelectorAll<HTMLAnchorElement>('a[href*="/reader/"], #read-online-button')) {
+  // 标记只用于自动化断言与鼠标指针样式，便于确认接管开关已生效
+  for (const a of document.querySelectorAll<HTMLAnchorElement>(ENTRY_SELECTOR)) {
     if (on) a.dataset.heReaderHooked = '1';
     else delete a.dataset.heReaderHooked;
   }

@@ -58,10 +58,22 @@ export function normalizeSettings(raw: unknown): Settings {
   return merged;
 }
 
+/**
+ * v0.5.0 把默认阅读模式从「分页」改成「长条滚动」（点画廊即上下滑动读）。
+ * 老用户 storage 里存着 paged，只改 DEFAULT_SETTINGS 对他们无效，所以用这个
+ * 一次性标记把已有配置跟过来；用户之后自己在面板里改回分页就不会再被覆盖。
+ */
+const SCROLL_MIGRATED_KEY = 'readerScrollMigrated';
+
 export async function loadSettings(): Promise<Settings> {
   try {
-    const cfg = await chrome.storage.local.get('settings');
-    return normalizeSettings(cfg.settings);
+    const cfg = await chrome.storage.local.get(['settings', SCROLL_MIGRATED_KEY]);
+    let s = normalizeSettings(cfg.settings);
+    if (!cfg[SCROLL_MIGRATED_KEY]) {
+      if (s.reader.mode === 'paged') s = { ...s, reader: { ...s.reader, mode: 'scroll' } };
+      await chrome.storage.local.set({ settings: s, [SCROLL_MIGRATED_KEY]: true });
+    }
+    return s;
   } catch {
     return structuredClone(DEFAULT_SETTINGS);
   }

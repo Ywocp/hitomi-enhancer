@@ -33,48 +33,48 @@ export const GALLERY_TYPES = [
   { key: 'anime', label: '动画', en: 'Anime' },
 ] as const;
 
-/** 与 /index-{lang}.html 的 lang 段一致 */
+/** 与 /index-{lang}.html 的 lang 段一致；label 为中文译名，key 为站点 slug（不可改） */
 export const LANGUAGES = [
   { key: 'chinese', label: '中文' },
   { key: 'japanese', label: '日本語' },
   { key: 'english', label: 'English' },
   { key: 'korean', label: '한국어' },
   { key: 'not-applicable', label: '无语言' },
-  { key: 'albanian', label: 'Albanian' },
-  { key: 'arabic', label: 'Arabic' },
-  { key: 'bulgarian', label: 'Bulgarian' },
-  { key: 'catalan', label: 'Catalan' },
-  { key: 'cebuano', label: 'Cebuano' },
-  { key: 'czech', label: 'Czech' },
-  { key: 'danish', label: 'Danish' },
-  { key: 'dutch', label: 'Dutch' },
-  { key: 'esperanto', label: 'Esperanto' },
-  { key: 'estonian', label: 'Estonian' },
-  { key: 'finnish', label: 'Finnish' },
-  { key: 'french', label: 'French' },
-  { key: 'german', label: 'German' },
-  { key: 'greek', label: 'Greek' },
-  { key: 'hebrew', label: 'Hebrew' },
-  { key: 'hungarian', label: 'Hungarian' },
-  { key: 'indonesian', label: 'Indonesian' },
-  { key: 'italian', label: 'Italian' },
-  { key: 'latin', label: 'Latin' },
-  { key: 'mongolian', label: 'Mongolian' },
-  { key: 'norwegian', label: 'Norwegian' },
-  { key: 'persian', label: 'Persian' },
-  { key: 'polish', label: 'Polish' },
-  { key: 'portuguese', label: 'Portuguese' },
-  { key: 'romanian', label: 'Romanian' },
-  { key: 'russian', label: 'Russian' },
-  { key: 'slovak', label: 'Slovak' },
-  { key: 'spanish', label: 'Spanish' },
-  { key: 'swedish', label: 'Swedish' },
-  { key: 'tagalog', label: 'Tagalog' },
-  { key: 'thai', label: 'Thai' },
-  { key: 'turkish', label: 'Turkish' },
-  { key: 'ukrainian', label: 'Ukrainian' },
+  { key: 'albanian', label: '阿尔巴尼亚语' },
+  { key: 'arabic', label: '阿拉伯语' },
+  { key: 'bulgarian', label: '保加利亚语' },
+  { key: 'catalan', label: '加泰罗尼亚语' },
+  { key: 'cebuano', label: '宿务语' },
+  { key: 'czech', label: '捷克语' },
+  { key: 'danish', label: '丹麦语' },
+  { key: 'dutch', label: '荷兰语' },
+  { key: 'esperanto', label: '世界语' },
+  { key: 'estonian', label: '爱沙尼亚语' },
+  { key: 'finnish', label: '芬兰语' },
+  { key: 'french', label: '法语' },
+  { key: 'german', label: '德语' },
+  { key: 'greek', label: '希腊语' },
+  { key: 'hebrew', label: '希伯来语' },
+  { key: 'hungarian', label: '匈牙利语' },
+  { key: 'indonesian', label: '印尼语' },
+  { key: 'italian', label: '意大利语' },
+  { key: 'latin', label: '拉丁语' },
+  { key: 'mongolian', label: '蒙古语' },
+  { key: 'norwegian', label: '挪威语' },
+  { key: 'persian', label: '波斯语' },
+  { key: 'polish', label: '波兰语' },
+  { key: 'portuguese', label: '葡萄牙语' },
+  { key: 'romanian', label: '罗马尼亚语' },
+  { key: 'russian', label: '俄语' },
+  { key: 'slovak', label: '斯洛伐克语' },
+  { key: 'spanish', label: '西班牙语' },
+  { key: 'swedish', label: '瑞典语' },
+  { key: 'tagalog', label: '他加禄语' },
+  { key: 'thai', label: '泰语' },
+  { key: 'turkish', label: '土耳其语' },
+  { key: 'ukrainian', label: '乌克兰语' },
   { key: 'unspecified', label: '未指定' },
-  { key: 'vietnamese', label: 'Vietnamese' },
+  { key: 'vietnamese', label: '越南语' },
 ] as const;
 
 export interface Settings {
@@ -131,6 +131,7 @@ export interface Settings {
   };
   /** 阅读浮层（enhance.readerOverlay 控制是否接管，这里管接管后的行为） */
   reader: {
+    /** 默认长条滚动：点封面/缩略图直接上下滑动读，符合用户「点画廊即滑动阅读」的习惯 */
     mode: 'paged' | 'scroll';
     fit: 'width' | 'height' | 'original';
     /** 预加载页数 1-10 */
@@ -165,7 +166,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   download: { format: 'webp', concurrency: 8, archive: 'zip', volumeMB: 0, resume: true, historyLimit: 20 },
   translate: { ui: true, tags: true, titles: true, target: 'zh-Hans', provider: 'auto', offlineDict: true },
-  reader: { mode: 'paged', fit: 'width', preload: 3, shortcuts: true },
+  reader: { mode: 'scroll', fit: 'width', preload: 3, shortcuts: true },
   ui: { sidebarOpen: true },
 };
 

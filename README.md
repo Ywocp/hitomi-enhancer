@@ -29,6 +29,10 @@ Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过�
 
 ### 过滤
 - 类型过滤（6 类复选）+ 语言过滤（40 种，带搜索）+ 页数范围
+- 语言名全部中文化（`English` 保留原名），chip 悬停显示站点 lang 键（`chinese` / `french`…），
+  搜索同时匹配中文名与 lang 键，输入 `fren`、`法`、`chinese` 都能命中
+- 数字输入框（并发数 / 分卷体积 / 历史条数 / 页数范围）为**草稿式**：输入过程不写设置，
+  失焦或回车才提交并 clamp；支持全角数字、粘贴、`Esc` 取消，不再出现「想输 300 变成 512」
 - 标签黑名单：匹配标签、作者、系列、角色、类型、语言
 - 同时接受全 slug（`female:apron`）和裸名（`apron`），支持 `a & b | c` 表达式
 - 喜好（绿）/ 厌恶（红）标签高亮
@@ -41,7 +45,11 @@ Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过�
 
 ### 在线阅读
 - 接管画廊页「在线阅读」，用扩展自己的图片 URL 起全屏浮层，不跳 `/reader/`
+- **点封面大图也直接进浮层**（原站 `.cover > a` 是**没有 href** 的裸 `<a>`，按 href 匹配抓不到，需按选择器白名单接管）；
+  点缩略图则从对应页开始，点封面 / 标题 / 按钮一律从第 1 页开始
 - **双模式**：`paged` 单页 / `scroll` 纵向懒加载长图流（IntersectionObserver 按预加载距离取图）
+  —— **默认 `scroll`**（点画廊即滑动阅读），老配置里存的 `paged` 会在升级后首次加载时一次性迁移为 `scroll`，
+  之后用户自己改回分页不再被覆盖
 - **三档适配**：`width` 占满视口宽 / `height` 占满视口高 / `original` 原始尺寸可拖拽平移
 - 翻页：左右半屏点击 / `←` `→` / `PageUp` `PageDown` / 空格 / 滚轮（长页滚到底才翻，避免看不到下半截）
   / `Home` `End` 跳首尾；首尾有 toast 提示，不静默
@@ -51,19 +59,31 @@ Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过�
 - 顺带修掉站点阅读页 `#comicImages` 的宽度裁切，图片按比例居中
 
 ### 批量下载
-- **接管画廊页原版「下载」按钮**，进度同步到原版 `#progressbar` 和按钮文本
+- **接管画廊页原版「下载」按钮**，按钮文字写进原版 `<h1>`（不抹平子节点），运行中变「取消下载」，
+  结束后显示「下载完成 ✓ / 失败 N 页 / 已取消」并在 3 秒后复位
+- 进度条复原原站 jQuery-UI 结构（`#progressbar > .ui-progressbar > .ui-progressbar-value` + 百分比文字），
+  错误信息挂在 `#progressbar.title` 上，悬停可读全文
+- **点一次只跑一轮**：`startDownload` 用同步闸门 `acquireLaunch()` 在 await 之前占位，
+  任务队列出队时按文件名去重，运行中再点按钮是「取消」而不是「再开一轮」
 - 静默 ZIP 模式（默认）：后台取完全部图片打包成单个 `作品名.zip`，不落散图
 - 也可切换为逐张落盘 `下载/hitomi/<作品名>/001.webp`
 - 格式 webp / avif（同一作品 avif 通常小 15–38%）
-- 并发 1–512 可配，**慢启动爬坡**：从 4 起步，成功就 +1 贴住服务端限流线；
+- 并发 1–512 可配，**慢启动爬坡**：从 `min(4, 并发)` 起步，成功就 +1 贴住服务端限流线；
   遇 503 自动减半 + 指数退避（最长 8 次尝试不丢单）
 - **分卷**：`download.volumeMB` 设 100–2048 时按体积切成 `作品名.part1.zip`、`.part2.zip`…
   （0 = 不分卷；单卷不拆分单个文件）
 - 进度写入 `chrome.storage`，刷新页面不丢
-- **断点续传**（默认开）：重跑同一作品时跳过上次已成功的页，只补失败的（zip 模式因不落散图会全量重跑）
+- **断点续传**（默认开）：重跑同一作品时跳过上次已成功的页，只补失败的（zip 模式因不落散图会全量重跑）。
+  落盘探测用 `folderPattern()` 同时兼容 `hitomi/作品/` 与 Windows 的 `hitomi\作品\`，
+  且只认 `state==='complete' && exists!==false`，不会把 `.crdownload` 或已删文件当成已完成
 - **任务历史**：`dl:history` 记最近 N 条（0–100，默认 20），面板可清空
 - **失败页重试**：任务记录里有失败页时，面板出现「重试失败页（N）」，只重跑那几页
   （重试需要本次会话的图片 URL 缓存在内存里，SW 被回收后会提示重新发起下载）
+- **浏览器拒绝静默保存时快速失败**：若 Edge 开了「下载前询问每个文件的保存位置」，
+  `saveAs:false` 压不过它，会得到 `FILE_FAILED`。此时立刻停止整个任务并提示去关掉该设置，
+  而不是每页重试 8 次（那样看起来就是「一直弹另存为」）
+- **落盘停滞看门狗**：文件字节已下满但 `state` 仍是 `in_progress`（保存对话框没关、或安全扫描卡住）超过
+  12 秒即判失败并给出可操作提示，不会让进度条永远停在 0
 
 ### 配置备份
 - 「配置」页可导出/导入 JSON（含全部设置），也支持一键恢复默认
@@ -85,15 +105,15 @@ npm run watch       # 监听模式（仍需在扩展页手动刷新）
 | 文件 | 执行世界 | 职责 |
 |---|---|---|
 | `src/page/probe.ts` | MAIN | 读 `galleryinfo`，调用站点 `url_from_url_from_hash()` 生成图片 URL，postMessage 回传 |
-| `src/content/index.tsx` | ISOLATED | 顶栏按钮、注入 Shadow DOM 侧栏、调度过滤/增强/翻译、**接管 #dl-button**、原版进度条同步、注入隐藏 worker iframe |
+| `src/content/index.tsx` | ISOLATED | 顶栏按钮、注入 Shadow DOM 侧栏、调度过滤/增强/翻译、**接管 #dl-button**（写原版 `<h1>`、复原 jQuery-UI 进度条）、注入隐藏 worker iframe |
 | `src/content/filter.ts` | ISOLATED | 类型 / 语言 / 页数 / 黑名单过滤与喜好厌恶高亮，`a & b \| c` 表达式 |
 | `src/content/enhance.ts` | ISOLATED | 标签内联展开、列表页数徽章（IntersectionObserver 懒加载）、预览新标签、跳页输入框 |
 | `src/content/translate.ts` | ISOLATED | UI 字典（不走网络）+ 标签/画师/标题译文注入；标签优先查离线词库 |
-| `src/content/reader.ts` | ISOLATED | 在线阅读浮层（捕获阶段接管 `read-online`）：paged/scroll 双模式、三档适配、预加载、缩放快捷键 |
+| `src/content/reader.ts` | ISOLATED | 在线阅读浮层（捕获阶段接管 `read-online` + `.cover a` + 缩略图）：paged/scroll 双模式、三档适配、预加载、缩放快捷键 |
 | `src/content/wheel.ts` | ISOLATED | 滚轮快滑到列表底部自动翻页 |
-| `src/panel/App.tsx` | ISOLATED | Preact 面板（桌面侧栏与移动抽屉复用，6 个 tab） |
+| `src/panel/App.tsx` | ISOLATED | Preact 面板（桌面侧栏与移动抽屉复用，6 个 tab）；草稿式数字输入 |
 | `src/panel/panel.css` | ISOLATED | 面板样式（注入 Shadow DOM，不受站点 CSS 影响） |
-| `src/worker/index.ts` | 扩展页(iframe) | **下载执行器**：取图、零依赖 ZIP 打包、落盘、AIMD 并发控制、进度广播、任务记录 / 断点续传 / 失败页重试 |
+| `src/worker/index.ts` | 扩展页(iframe) | **下载执行器**：取图、零依赖 ZIP 打包、落盘（按扩展名补 MIME）、AIMD 并发控制、进度广播、任务记录 / 断点续传 / 失败页重试 / 停滞看门狗 |
 | `src/shared/zip.ts` | — | 手写 store 模式 ZIP（图片已压缩，deflate 纯浪费 CPU） |
 | `src/shared/translate.ts` | 扩展页(iframe) | Bing 主 / Google 备的机器翻译，result 缓存 + 连续失败熔断 |
 | `src/shared/ehtag.ts` | — | EhTagTranslation 发布库解析（全 slug + 裸名双 key）与查表，纯逻辑 |
@@ -117,12 +137,18 @@ manifest 不申请该权限，工具栏图标也没有 popup，点击无行为�
 ```bash
 # 前置：启动带调试端口的 Edge 并加载 dist（见上）
 npm run verify
-node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分卷 / 历史 / 重试）
+node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
 ```
 
-`tools/verify.mjs` 会跑 21 项断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文对齐、徽章行内）、
-详情页（标题译文、页数、下载按钮接管、阅读浮层打开/翻页/关闭）、阅读器增强（模式与适配属性、缩放）、
-配置页入口、v0.4.0 新增分区、离线词库直出、分卷算法。
+`tools/tmp-dl-selftest.mjs` 目前 **76 项**：`planResume` / `splitEntries` / `buildJobs` / `fallbackGalleryId` /
+整轮消息驱动流程 / 启动重入竞态 / `dedupeJobs` + `takeNextJob` / `mimeFor` + `isFatalDownload` +
+真实 Blob MIME / `FILE_FAILED` 快速失败（6 页只提交 1 次）/ 提交超时 / `folderPattern` + `makeLandedProbe` /
+停滞看门狗。
+
+`tools/verify.mjs` 目前 **27 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文对齐、徽章行内）、
+详情页（标题译文、页数、下载按钮接管、**按钮 h1 结构未被抹平**、**进度条 jQuery-UI 同构**、
+阅读浮层打开/翻页/关闭）、阅读器增强（模式与适配属性、缩放、**封面大图已接管**、**点封面直接进浮层且默认长条滚动**）、
+配置页入口、v0.4.1 新增分区、离线词库直出、分卷算法。
 
 在线机翻不可达时（Bing 返回空 body、Google 连不通），两条「标题译文」断言会自动记为 **SKIP**
 而不是 FAIL —— 页面此时会打 `document.documentElement.dataset.heMt = 'off'`，标签汉化仍由离线词库
@@ -150,6 +176,20 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
     用 IIFE 包裹或换名。
 17. **在线机翻在本机不可达**（实测 2026-10-24：Bing `ttranslatev3` 返回 200 空 body，Google `Failed to fetch`）。
     这是环境问题不是代码回归，页面会打 `dataset.heMt='off'`，`verify.mjs` 的标题译文断言自动 SKIP。
+18. **`new Blob([bytes])` 不带 MIME，Chromium 会把扩展名改成 `.txt`**。实测无 type 的 blob 下载落成
+    `002.txt`（`mime: text/plain`），带 `{type:'image/webp'}` 才是 `002.webp`。散图下载必须按扩展名映射 MIME
+    （`mimeFor()`），否则用户看到一屏「另存为 · 文本文件」。
+19. **`chrome.downloads` 在 Windows 返回的 `filename` 是反斜杠路径**。用正斜杠拼 `filenameRegex`
+    一条都匹配不到 → 续传永远判定「没下过」→ 每次全量重下。用 `folderPattern()` 生成 `[\\/]` 分隔的正则。
+20. **Edge 只要弹过一次保存框，就把 `prompt_for_download:true` 写回 profile**。
+    「干净 profile 一开始是 false」不可靠；手改 `Preferences.download` 更危险（实测会让所有下载立刻
+    `FILE_FAILED` 或永久 `in_progress`）。测下载请换全新 profile，不要改偏好文件。
+21. **`--remote-debugging-address=127.0.0.1` 必加**。否则 Edge 可能只监听 `[::1]:9333`，
+    而 `tools/cdp.mjs` / `tools/verify.mjs` 写死 `127.0.0.1`，报「没有可用的页面 target」。
+22. **`chrome.storage` 在页面 content script 里不可访问**。改设置必须 `cdp.mjs nav chrome-extension://<id>/worker.html`
+    再 `CDP_MATCH=worker.html` 执行，那里有完整扩展 API。
+23. **`--disable-extensions-except` + `--load-extension` 一起用**才能一次启动即加载且屏蔽其它扩展；
+    否则测试 profile 会混入别的扩展和 `edge://downloads-hub`，`chrome.downloads` 行为不可信。
 
 ## 调试工具
 
@@ -167,7 +207,10 @@ node tools/e2e.mjs 390 844 <url>         # 单会话视口 + 导航 + 断言（E
 
 ```bash
 msedge --remote-debugging-port=9333 \
+  --remote-debugging-address=127.0.0.1 \
   --user-data-dir='C:\path\profile' \
+  --disable-extensions-except='D:\path\to\dist' \
+  --load-extension='D:\path\to\dist' \
   --no-first-run --disable-gpu about:blank
-# 然后用 tools/cdp.mjs load-ext 载入 dist/
+# 或者启动后用 tools/cdp.mjs load-ext 载入 dist/
 ```

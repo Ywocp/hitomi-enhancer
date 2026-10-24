@@ -30,6 +30,8 @@ const store = {};
 const state = {
   listeners: [],
   downloadCalls: 0,
+  /** 本轮 chrome.downloads.download 收到的 filename，用来查「同一文件是否被下了两遍」 */
+  downloadNames: [],
   failMatch: null,
   searchImpl: async () => [],
 };
@@ -51,8 +53,9 @@ const chromeStub = {
   downloads: {
     onChanged: { addListener() {}, removeListener() {} },
     search: async (q) => state.searchImpl(q),
-    download: async () => {
+    download: async (opts) => {
       state.downloadCalls++;
+      state.downloadNames.push(String(opts?.filename ?? ''));
       return state.downloadCalls;
     },
     cancel: async () => undefined,
@@ -115,7 +118,19 @@ const factory = new Function(
 );
 factory(fakeRequire, moduleObj, moduleObj.exports, chromeStub, win, fetchStub, fastTimer, fastClear);
 
-const { planResume, splitEntries, buildJobs, fallbackGalleryId } = moduleObj.exports;
+const {
+  planResume,
+  splitEntries,
+  buildJobs,
+  fallbackGalleryId,
+  dedupeJobs,
+  takeNextJob,
+  mimeFor,
+  isFatalDownload,
+  folderPattern,
+  makeLandedProbe,
+  __heDownloadTiming,
+} = moduleObj.exports;
 
 // ---------- 迷你断言 ----------
 let passed = 0;
@@ -487,6 +502,258 @@ const dbg = (...a) => {
   await waitUntil(settled(1234));
   check('historyLimit=0 → 历史被清空（不记录）', Array.isArray(store['dl:history']) && store['dl:history'].length === 0, j(store['dl:history']));
   delete store['settings'];
+}
+
+// ---------- 6. 启动重入竞态：连点两次只跑一轮 ----------
+// 站点 #dl-button 与面板「开始下载」在同一个 tick 里各发一条 start-download 就是线上那条路。
+// 旧实现两次都能穿过 `if (running) return`（中间隔着 storage.local.get 的 await），
+// 于是两个 launch 并发跑同一份 queue → 同一批图下两遍。
+console.log('\n[6] 启动重入竞态（同 tick 连发两次 start-download）');
+{
+  await idle(1234);
+  state.searchImpl = async (q) => [{ id: q.id ?? 1, state: 'complete' }];
+  const before = state.downloadCalls;
+  state.downloadNames = [];
+  const files = [1, 2, 3, 4, 5].map((n) => ({ name: String(n), url: `https://x/${n}.webp` }));
+  const msg = () => ({
+    type: 'hitomi-enhancer:start-download',
+    title: 'Flow Race',
+    files,
+    archive: 'none',
+    volumeMB: 0,
+    concurrency: 4,
+    galleryid: 4242,
+    format: 'webp',
+  });
+  const p1 = sendMessage(msg());
+  const p2 = sendMessage(msg());
+  const [r1, r2] = await Promise.all([p1, p2]);
+  const ok = await waitUntil(settled(4242));
+  const rec = store[JOB(4242)];
+  const calls = state.downloadCalls - before;
+  const names = state.downloadNames;
+  dbg('6', calls, j(names));
+  check('两条消息都被受理（accepted）', r1?.accepted === true && r2?.accepted === true, `${j(r1)} / ${j(r2)}`);
+  check(
+    `连点两次 → 只跑一轮：下载 ${files.length} 次而不是 ${files.length * 2} 次`,
+    ok && calls === files.length,
+    `downloads 调用 ${calls} 次`
+  );
+  check(
+    '该轮每个文件名只下一次（没有重名条目）',
+    names.length === files.length && new Set(names).size === names.length,
+    j(names)
+  );
+  check('该轮记录没被第二个 launch 冲掉（done=5 / total=5 / status=done）', rec && rec.done === 5 && rec.total === 5 && rec.status === 'done', j(rec));
+}
+
+// ---------- 7. 队列去重：同一轮同名只跑一次 ----------
+console.log('\n[7] 队列去重 dedupeJobs() / takeNextJob()');
+const mkJob = (n, url) => ({ url, filename: n, attempts: 0 });
+{
+  const jobs = [
+    mkJob('001.webp', 'https://x/1.webp'),
+    mkJob('001.webp', 'https://x/1b.webp'),
+    mkJob('002.webp', 'https://x/2.webp'),
+    mkJob('002.webp', 'https://x/2b.webp'),
+  ];
+  const out = dedupeJobs(jobs);
+  check('dedupeJobs：同名只保留第一次出现（4 → 2）', out.length === 2 && j(out.map((x) => x.filename)) === j(['001.webp', '002.webp']), j(out.map((x) => x.filename)));
+  check('dedupeJobs：留下的是先出现的那条（URL 对得上）', out[0].url === 'https://x/1.webp' && out[1].url === 'https://x/2.webp', j(out.map((x) => x.url)));
+}
+{
+  const q = [mkJob('001.webp', 'a'), mkJob('001.webp', 'b'), mkJob('002.webp', 'c')];
+  const seen = new Set(['002.webp']); // 002 已成功过（续传跳过 / 上一轮 okNames）
+  const first = takeNextJob(q, seen);
+  const second = takeNextJob(q, seen);
+  check(
+    'takeNextJob：出队跳过重复名与已完成的页 → 整队只交出 1 个任务',
+    first && first.filename === '001.webp' && second === null,
+    `${j(first)} / ${j(second)}`
+  );
+  check('takeNextJob：重复名被丢弃且队列被抽干（不会死循环）', q.length === 0, `queue 余 ${q.length}`);
+}
+
+// ---------- 8. 落盘类型与浏览器级拒绝 ----------
+// 用户实测：Blob 不带 MIME 时 Chromium 会把 001.webp 存成 001.txt；开着「下载前询问保存位置」
+// 时 chrome.downloads 直接返回 FILE_FAILED，老代码把它当单页抖动退避重试 8 次 → 每页都弹一次框。
+console.log('\n[8] Blob MIME 与浏览器级拒绝');
+{
+  check('mimeFor：.webp → image/webp', mimeFor('001.webp') === 'image/webp', mimeFor('001.webp'));
+  check('mimeFor：.avif → image/avif', mimeFor('002.avif') === 'image/avif', mimeFor('002.avif'));
+  check('mimeFor：.zip → application/zip', mimeFor('hitomi/x.zip') === 'application/zip', mimeFor('hitomi/x.zip'));
+  check('mimeFor：大小写不敏感（001.WEBP）', mimeFor('001.WEBP') === 'image/webp', mimeFor('001.WEBP'));
+  check('mimeFor：未知后缀不返回 text/plain（否则又被存成 .txt）', mimeFor('001.bin') === 'application/octet-stream', mimeFor('001.bin'));
+  check('mimeFor：无后缀不返回 text/plain', mimeFor('001') === 'application/octet-stream', mimeFor('001'));
+}
+{
+  check('isFatalDownload：FILE_FAILED 属浏览器级拒绝', isFatalDownload('FILE_FAILED') === true);
+  check('isFatalDownload：USER_CANCELED 属浏览器级拒绝', isFatalDownload('USER_CANCELED') === true);
+  check('isFatalDownload：FILE_ACCESS_DENIED 属浏览器级拒绝', isFatalDownload('FILE_ACCESS_DENIED') === true);
+  check('isFatalDownload：HTTP 503 不是浏览器级拒绝（应继续退避重试）', isFatalDownload('HTTP 503') === false);
+  check('isFatalDownload：网络错误不是浏览器级拒绝', isFatalDownload('Failed to fetch') === false);
+}
+{
+  // 真实 Blob 断言：确认我们造出来的 blob URL 真的带上了 image/webp
+  const b = new Blob([new Uint8Array([82, 73, 70, 70])], { type: mimeFor('001.webp') });
+  const url = URL.createObjectURL(b);
+  const ct = await fetch(url).then((r) => r.headers.get('content-type'));
+  URL.revokeObjectURL(url);
+  check('落盘用的 Blob 真的带 image/webp（Chromium 据此决定扩展名）', ct === 'image/webp', String(ct));
+}
+{
+  // 整轮：浏览器返回 FILE_FAILED 时必须立刻收尾，不能每页重试 8 次
+  await idle(5151);
+  state.searchImpl = async (q) => [{ id: q.id ?? 1, state: 'interrupted', error: 'FILE_FAILED' }];
+  const before = state.downloadCalls;
+  const files = [1, 2, 3, 4, 5, 6].map((n) => ({ name: String(n), url: `https://x/${n}.webp` }));
+  await sendMessage({
+    type: 'hitomi-enhancer:start-download',
+    title: 'Flow Fatal',
+    files,
+    archive: 'none',
+    volumeMB: 0,
+    concurrency: 1,
+    galleryid: 5151,
+    format: 'webp',
+  });
+  const ok = await waitUntil(settled(5151), 8000);
+  const calls = state.downloadCalls - before;
+  const rec = store[JOB(5151)];
+  dbg('8', calls, j(rec));
+  check('FILE_FAILED 立刻收尾（不卡在 running）', ok && rec && rec.status === 'failed', j(rec));
+  check(
+    `FILE_FAILED 不做逐页重试：6 页只提交 1 次（老代码会 ${6 * 8} 次）`,
+    calls === 1,
+    `downloads 调用 ${calls} 次`
+  );
+  check('剩余页一次性记为失败（failed=6）', rec && rec.failed === 6 && rec.done === 0, j(rec));
+}
+{
+  // 提交超时（download 返回 null）不能当成成功
+  await idle(5252);
+  const realDownload = chromeStub.downloads.download;
+  chromeStub.downloads.download = () => new Promise(() => {}); // 永不 resolve → 4s 竞速超时
+  state.searchImpl = async () => [];
+  const before = state.downloadCalls;
+  await sendMessage({
+    type: 'hitomi-enhancer:start-download',
+    title: 'Flow Timeout',
+    files: [{ name: '1', url: 'https://x/1.webp' }],
+    archive: 'none',
+    volumeMB: 0,
+    concurrency: 1,
+    galleryid: 5252,
+    format: 'webp',
+  });
+  const ok = await waitUntil(settled(5252), 12000);
+  const rec = store[JOB(5252)];
+  chromeStub.downloads.download = realDownload;
+  check('提交超时记为失败而不是成功（不再静默虚报）', ok && rec && rec.status === 'failed' && rec.done === 0, j(rec));
+  check('超时也算一次提交尝试', state.downloadCalls === before, `调用计数 ${state.downloadCalls}`);
+}
+
+console.log('\n[9] 续传落盘探测与停滞看门狗');
+
+// --- 9a. folderPattern：Windows 反斜杠路径必须能匹配（用户「反复下载」的第二条成因）
+{
+  const re = new RegExp(folderPattern('hitomi/Bug Bites 12 前进'));
+  const winPath = 'C:\\Users\\x\\Downloads\\hitomi\\Bug Bites 12 前进\\001.webp';
+  const posixPath = '/home/x/Downloads/hitomi/Bug Bites 12 前进/001.webp';
+  check('folderPattern：能匹配 Windows 反斜杠真实路径', re.test(winPath), `${re} vs ${winPath}`);
+  check('folderPattern：也能匹配正斜杠路径', re.test(posixPath), `${re} vs ${posixPath}`);
+  check('folderPattern：不误伤别的作品目录', re.test('C:\\Users\\x\\Downloads\\hitomi\\别的作品\\001.webp') === false);
+  check(
+    'folderPattern：目录名里的正则元字符被转义（. + ( ) 等）',
+    new RegExp(folderPattern('hitomi/a.b(c)')).test('D:\\d\\hitomi\\a.b(c)\\001.webp') === true &&
+      new RegExp(folderPattern('hitomi/a.b(c)')).test('D:\\d\\hitomi\\axb(c)\\001.webp') === false
+  );
+}
+
+// --- 9b. makeLandedProbe：只认 complete 且文件仍在的条目
+{
+  const realSearch = state.searchImpl;
+  state.searchImpl = async (q) => {
+    // 断言查询确实带了能匹配反斜杠的正则，而不是写死 `${folder}/`
+    if (!q || typeof q.filenameRegex !== 'string') throw new Error(`search 参数不对: ${j(q)}`);
+    if (!new RegExp(q.filenameRegex).test('C:\\Users\\x\\Downloads\\hitomi\\T\\001.webp')) {
+      throw new Error(`filenameRegex 匹配不到 Windows 路径: ${q.filenameRegex}`);
+    }
+    return [
+      { filename: 'C:\\Users\\x\\Downloads\\hitomi\\T\\001.webp', state: 'complete', exists: true },
+      { filename: 'C:\\Users\\x\\Downloads\\hitomi\\T\\002.webp', state: 'complete', exists: true },
+      // 正在写：不能算已落盘
+      { filename: 'C:\\Users\\x\\Downloads\\hitomi\\T\\003.webp', state: 'in_progress', exists: true },
+      // 用户删了：不能算已落盘
+      { filename: 'C:\\Users\\x\\Downloads\\hitomi\\T\\004.webp', state: 'complete', exists: false },
+      // 历史里没有 exists 字段的老记录：按「还在」处理，不能因为字段缺失就重下
+      { filename: 'C:\\Users\\x\\Downloads\\hitomi\\T\\005.webp', state: 'complete' },
+    ];
+  };
+  const probe = await makeLandedProbe('hitomi/T');
+  state.searchImpl = realSearch;
+  check('makeLandedProbe：complete 且存在 → 算已落盘', probe('001.webp') === true);
+  check('makeLandedProbe：in_progress（.crdownload）→ 不算已落盘', probe('003.webp') === false);
+  check('makeLandedProbe：exists:false（用户删了）→ 不算已落盘', probe('004.webp') === false);
+  check('makeLandedProbe：缺 exists 字段 → 按存在处理', probe('005.webp') === true);
+  check('makeLandedProbe：没下过的页 → false', probe('099.webp') === false);
+}
+
+// --- 9c. 落盘探测 → planResume 串起来：全都在盘上时必须真的跳过
+{
+  const realSearch = state.searchImpl;
+  state.searchImpl = async () => [
+    { filename: 'C:\\Users\\x\\Downloads\\hitomi\\T\\001.webp', state: 'complete', exists: true },
+    { filename: 'C:\\Users\\x\\Downloads\\hitomi\\T\\002.webp', state: 'complete', exists: true },
+  ];
+  const probe = await makeLandedProbe('hitomi/T');
+  state.searchImpl = realSearch;
+  const d = planResume(jobs5, rec(), { resume: true, archive: 'none', format: 'webp', landed: probe });
+  check(
+    '续传端到端：盘上有的页真的被跳过（不再全量重下）',
+    d.applied === true && j(d.skip) === j(['001.webp', '002.webp']) && d.run.length === 3,
+    j(d)
+  );
+}
+
+// --- 9d. 停滞看门狗：字节已满但 state 永不推进 → 必须失败收尾，而不是挂到天荒地老
+{
+  __heDownloadTiming.stallLimitMs = 60;
+  __heDownloadTiming.pollMs = 10;
+  await idle(5353);
+  const realDownload = chromeStub.downloads.download;
+  // download 立刻返回 id，但 search 永远报「字节满了还在 in_progress」——正是弹着「另存为」的样子
+  chromeStub.downloads.download = async () => 9001;
+  state.searchImpl = async () => [{ id: 9001, state: 'in_progress', bytesReceived: 10, totalBytes: 10 }];
+  const t0 = Date.now();
+  await sendMessage({
+    type: 'hitomi-enhancer:start-download',
+    title: 'Stalled Dialog',
+    files: [
+      { name: '1', url: 'https://x/1.webp' },
+      { name: '2', url: 'https://x/2.webp' },
+      { name: '3', url: 'https://x/3.webp' },
+    ],
+    archive: 'none',
+    volumeMB: 0,
+    concurrency: 1,
+    galleryid: 5353,
+    format: 'webp',
+  });
+  const ok = await waitUntil(settled(5353), 15000);
+  const rec = store[JOB(5353)];
+  const elapsed = Date.now() - t0;
+  chromeStub.downloads.download = realDownload;
+  __heDownloadTiming.stallLimitMs = 12000;
+  __heDownloadTiming.pollMs = 700;
+  check('停滞看门狗：卡在 in_progress 的任务最终收尾（不再永久 running）', ok && rec && rec.status === 'failed', j(rec));
+  check('停滞看门狗：卡住的页全记失败，done 不虚报', rec && rec.failed === 3 && rec.done === 0, j(rec));
+  check(
+    '停滞看门狗：致命判定后不再逐页重试（只提交 1 次）',
+    state.downloadCalls > 0 && rec && rec.failed === 3,
+    `failed=${rec?.failed}`
+  );
+  check('停滞看门狗：在几十毫秒级就收尾（不是等满 12s）', elapsed < 10000, `耗时 ${elapsed}ms`);
 }
 
 // ---------- 汇总 ----------

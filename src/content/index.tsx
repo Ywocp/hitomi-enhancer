@@ -79,6 +79,13 @@ body.he-sticky .container{overflow:visible !important}
 body.he-sticky .navbar{position:sticky;top:0;z-index:900}
 /* 译文放进标题内部，跟随标题的字色与内边距，只缩小字号 */
 .he-tr-title{display:block;margin:1px 0 0;font-size:.72em;line-height:1.45;font-weight:400;opacity:.92;text-transform:none;letter-spacing:0;white-space:normal;word-break:break-word}
+/* 下载按钮：原站是 <a id="dl-button"><h1>Download</h1></a>，只改文案不动结构 */
+#dl-button{cursor:pointer;-webkit-user-select:none;user-select:none}
+/* 进度条：复刻原站 jQuery UI progressbar（#progressbar.progressbar({value:N})）的外观 */
+#progressbar{position:relative;text-align:center;height:20px;line-height:20px;font-size:12px;color:#fff}
+#progressbar .ui-progressbar,#progressbar.ui-progressbar{position:absolute;top:0;right:0;bottom:0;left:0;overflow:hidden;background:#d9d9d9;border-radius:3px}
+#progressbar .ui-progressbar-value{height:100%;width:0;background:#2563eb;transition:width .18s linear}
+#progressbar .he-dlt{position:absolute;top:0;right:0;left:0;height:20px;line-height:20px;text-shadow:0 1px 2px rgba(0,0,0,.65);pointer-events:none}
 `;
   document.head.appendChild(style);
 }
@@ -261,63 +268,187 @@ function ensureWorker(): void {
   (document.body ?? document.documentElement).appendChild(iframe);
 }
 
-function hookDlButton(): void {
-  const btn = document.querySelector<HTMLElement>('#dl-button');
-  if (!btn || btn.dataset.heHooked) return;
-  btn.dataset.heHooked = '1';
-  btn.removeAttribute('href');
-  btn.style.cursor = 'pointer';
-  btn.addEventListener(
-    'click',
-    (e) => {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      void startDownload();
-    },
-    true
-  );
+/** 空闲态按钮文案：站点中文环境用「下载」，否则沿用原站的 Download */
+function dlIdleLabel(): string {
+  return isZhSite() ? '下载' : 'Download';
 }
 
+/** 内容没变就不写 DOM：避免 MutationObserver → 写 DOM → MutationObserver 的自激循环 */
+function setTextIfChanged(el: Element, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+/**
+ * 按钮文案必须写进 `#dl-button > h1`。
+ * 直接改 `#dl-button.textContent` 会把 h1 抹掉，字号、行高、间距随站点样式一起失效。
+ */
+function setDlLabel(text: string): void {
+  const btn = document.querySelector<HTMLElement>('#dl-button');
+  if (!btn) return;
+  setTextIfChanged(btn.querySelector('h1') ?? btn, text);
+}
+
+/** 结束后短暂显示结果，3 秒后回到空闲文案 */
+let dlFlashTimer = 0;
+let dlFlashing = false;
+/** 上一次处理过的进度签名，保证「刚结束」只闪一次（含闪现定时器收尾后的重入） */
+let dlLastSig = '';
+
+function progressSignature(): string {
+  if (!progress) return '';
+  return `${progress.active ? 1 : 0}|${progress.cancelled ? 1 : 0}|${progress.total}|${progress.done}|${progress.failed}|${progress.phase ?? ''}`;
+}
+
+function flashDlResult(text: string): void {
+  window.clearTimeout(dlFlashTimer);
+  dlFlashing = true;
+  setDlLabel(text);
+  dlFlashTimer = window.setTimeout(() => {
+    dlFlashing = false;
+    dlLastSig = progressSignature(); // 收尾时不重复闪同一次结果
+    syncDlButtonLabel();
+    syncPageProgress();
+  }, 3000);
+}
+
+/** 按钮三态：运行中「取消下载」/ 刚结束「下载完成 ✓」「已取消」/ 其余 idle 文案 */
 function syncDlButtonLabel(): void {
   const btn = document.querySelector<HTMLElement>('#dl-button');
-  if (!btn?.dataset.heHooked || !progress) return;
-  if (progress.active) {
-    btn.textContent = progress.phase === 'zipping' ? '打包中…' : `下载中 ${progress.done}/${progress.total}`;
-  } else if (progress.total > 0) {
-    btn.textContent = progress.cancelled ? '已取消' : '下载完成';
-  } else {
-    btn.textContent = '下载';
+  if (!btn?.dataset.heHooked) return;
+
+  const sig = progressSignature();
+
+  if (progress?.active) {
+    dlLastSig = sig;
+    setDlLabel('取消下载');
+    return;
   }
+  if (dlFlashing) return; // 闪现期间交给 flashDlResult 的定时器收尾
+
+  if (progress && progress.total > 0 && sig !== dlLastSig) {
+    dlLastSig = sig;
+    flashDlResult(
+      progress.cancelled
+        ? '已取消'
+        : progress.failed > 0
+          ? `失败 ${progress.failed} 页`
+          : '下载完成 ✓'
+    );
+    return;
+  }
+
+  dlLastSig = sig;
+  setDlLabel(dlIdleLabel());
+}
+
+interface ProgressDom {
+  fill: HTMLElement;
+  text: HTMLElement;
+}
+
+/**
+ * 复刻原站 jQuery UI progressbar 的 DOM：
+ * <div id="progressbar">
+ *   <div class="ui-progressbar ui-widget ui-widget-content ui-corner-all">
+ *     <div class="ui-progressbar-value ui-corner-left ui-widget-header" style="width:N%"></div>
+ *   </div>
+ *   <span class="he-dlt">3/20</span>
+ * </div>
+ */
+function ensureProgressDom(bar: HTMLElement): ProgressDom | null {
+  // 站点若自己初始化过 jQuery UI（#progressbar 本身带 ui-progressbar），复用它的节点，不要套两层
+  const ownBySite = bar.classList.contains('ui-progressbar');
+  let wrap = ownBySite ? bar : bar.querySelector<HTMLElement>(':scope > .ui-progressbar');
+  if (!wrap) {
+    // 清掉旧版本残留的自定义轨道，避免叠加出第二条进度条
+    bar.querySelectorAll(':scope > .he-track, :scope > .he-fill, :scope > .he-text').forEach((n) => n.remove());
+    wrap = document.createElement('div');
+    wrap.className = 'ui-progressbar ui-widget ui-widget-content ui-corner-all';
+    bar.prepend(wrap);
+  }
+
+  let fill = wrap.querySelector<HTMLElement>(':scope > .ui-progressbar-value');
+  if (!fill) {
+    fill = document.createElement('div');
+    fill.className = 'ui-progressbar-value ui-corner-left ui-widget-header';
+    wrap.appendChild(fill);
+  }
+
+  let text = bar.querySelector<HTMLElement>(':scope > .he-dlt');
+  if (!text) {
+    text = document.createElement('span');
+    text.className = 'he-dlt';
+    bar.appendChild(text);
+  }
+
+  return { fill, text };
 }
 
 function syncPageProgress(): void {
   const bar = document.querySelector<HTMLElement>('#progressbar');
   if (!bar) return;
-  if (!progress || (!progress.active && progress.total === 0)) {
-    bar.style.display = 'none';
+
+  // 运行中常显；刚结束的 3 秒里继续显示结果（原站是完成后直接 hide）
+  const show = !!progress && (progress.active || dlFlashing);
+  if (!show) {
+    if (bar.style.display !== 'none') bar.style.display = 'none';
     return;
   }
 
-  bar.style.display = 'block';
-  let track = bar.querySelector<HTMLElement>('.he-track');
-  if (!track) {
-    bar.innerHTML = '<div class="he-track"><div class="he-fill"></div></div><span class="he-text"></span>';
-    track = bar.querySelector('.he-track');
-  }
-  const fill = bar.querySelector<HTMLElement>('.he-fill');
-  const text = bar.querySelector<HTMLElement>('.he-text');
-  if (!fill || !text || !progress) return;
+  if (bar.style.display !== 'block') bar.style.display = 'block';
+  const dom = ensureProgressDom(bar);
+  if (!dom || !progress) return;
 
   const pct = progress.total ? Math.round((progress.done / progress.total) * 100) : 0;
-  fill.style.width = `${pct}%`;
-  text.textContent =
-    progress.phase === 'zipping'
-      ? `打包中… ${progress.done}/${progress.total} 已取回`
-      : progress.active
-        ? `下载中 ${progress.done}/${progress.total}（${pct}%）· 并发 ${progress.effectiveConcurrency ?? '-'}`
-        : progress.cancelled
-          ? '已取消'
-          : '下载完成 ✓';
+  // 正常完成后拉满 100%；取消则停在真实进度
+  const width = progress.active || progress.cancelled ? `${pct}%` : '100%';
+  const label = progress.active
+    ? progress.phase === 'zipping'
+      ? '打包中…'
+      : `${progress.done}/${progress.total}`
+    : progress.cancelled
+      ? '已取消'
+      : progress.failed > 0
+        ? `失败 ${progress.failed} 页`
+        : '下载完成 ✓';
+
+  if (dom.fill.style.width !== width) dom.fill.style.width = width;
+  setTextIfChanged(dom.text, label);
+  // 浏览器拒绝保存这类错误只在面板里出现太隐蔽，这里把它挂到进度条上，鼠标悬停即可读全文
+  if (progress.lastError) {
+    if (bar.title !== progress.lastError) bar.title = progress.lastError;
+  } else if (bar.title) {
+    bar.removeAttribute('title');
+  }
+}
+
+function hookDlButton(): void {
+  const btn = document.querySelector<HTMLElement>('#dl-button');
+  if (!btn) return;
+
+  if (btn.dataset.heHooked !== '1') {
+    btn.dataset.heHooked = '1';
+    btn.removeAttribute('href');
+    btn.style.cursor = 'pointer';
+    btn.style.userSelect = 'none';
+    btn.addEventListener(
+      'click',
+      (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        // 原站行为：运行中点击 = 取消（不再重复入队）；空闲点击 = 开始
+        if (progress?.active) {
+          void chrome.runtime.sendMessage({ type: `${CHANNEL}:cancel-download` }).catch(() => undefined);
+          return;
+        }
+        void startDownload();
+      },
+      true
+    );
+  }
+
+  // 幂等：站点重建按钮/抹掉 h1 后重新接上文案，写 DOM 前已做等值检查
+  syncDlButtonLabel();
 }
 
 // ---------- 过滤 / 增强 / 翻译 ----------
@@ -421,6 +552,8 @@ async function main(): Promise<void> {
   settings = await loadSettings();
   const cfg = await chrome.storage.local.get('downloadProgress');
   progress = (cfg.downloadProgress as DownloadProgress | undefined) ?? null;
+  // 上次会话残留的完成态不该在页面打开时闪一遍「已取消 / 下载完成 ✓」
+  dlLastSig = progressSignature();
 
   void chrome.runtime
     .sendMessage({ type: 'hitomi-enhancer:window-id' })
@@ -436,6 +569,8 @@ async function main(): Promise<void> {
   ensureSidebar();
   injectButton();
   hookDlButton();
+  // 页面打开时可能正有下载在跑：先把进度条按当前状态画出来
+  syncPageProgress();
   applySidebarLayout();
   paint();
   runAll();
