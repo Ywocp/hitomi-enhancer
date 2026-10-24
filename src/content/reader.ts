@@ -47,6 +47,7 @@ let cfg: ReaderCfg = { ...DEFAULT_SETTINGS.reader };
 
 let onKey: ((e: KeyboardEvent) => void) | null = null;
 let onStore: ((changes: Record<string, chrome.storage.StorageChange>, area: string) => void) | null = null;
+let onResize: (() => void) | null = null;
 let io: IntersectionObserver | null = null;
 
 let hintTimer = 0;
@@ -80,6 +81,8 @@ const CSS = `
 .${ROOT_CLASS}[data-fit="width"] .he-reader-img{max-width:none;max-height:none;width:calc(100% * var(--he-zoom));height:auto}
 .${ROOT_CLASS}[data-fit="height"] .he-reader-img{max-width:none;max-height:none;width:auto;height:calc(100% * var(--he-zoom))}
 .${ROOT_CLASS}[data-fit="original"] .he-reader-img{max-width:none;max-height:none;width:calc(var(--he-nat-w,100%) * var(--he-zoom));height:auto}
+/* 整页适配：宽高同时受限，缩放通过 max-width/max-height 的倍数表达，图片永远完整可见 */
+.${ROOT_CLASS}[data-fit="page"] .he-reader-img{max-width:calc(100% * var(--he-zoom));max-height:calc(100% * var(--he-zoom));width:auto;height:auto}
 
 /* 加载中 / 失败占位：任何情况下都不会白屏 */
 .${ROOT_CLASS} .he-reader-state{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;color:#cfd8e3;background:rgba(11,14,19,.9);pointer-events:none;font-size:14px}
@@ -101,6 +104,10 @@ const CSS = `
 .${ROOT_CLASS}[data-mode="scroll"][data-fit="width"] .he-reader-simg{width:calc(100% * var(--he-zoom));max-width:none}
 .${ROOT_CLASS}[data-mode="scroll"][data-fit="height"] .he-reader-simg{height:calc(100vh * var(--he-zoom));width:auto;max-width:none}
 .${ROOT_CLASS}[data-mode="scroll"][data-fit="original"] .he-reader-simg{width:auto;max-width:none}
+/* 整页适配（滚动模式）：每页占满一屏（--he-page-h 由 JS 按流容器实测高度写入），
+   图片宽高同时受限，一屏正好看完整一页；放大后单页高度跟着长，不会裁切。 */
+.${ROOT_CLASS}[data-mode="scroll"][data-fit="page"] .he-reader-page{height:auto;min-height:var(--he-page-h,100vh)}
+.${ROOT_CLASS}[data-mode="scroll"][data-fit="page"] .he-reader-simg{width:auto;height:auto;max-width:calc(100% * var(--he-zoom));max-height:calc(var(--he-page-h,100vh) * var(--he-zoom));object-fit:contain}
 
 /* 翻页按钮 */
 .${ROOT_CLASS} .he-reader-nav{position:absolute;top:50%;transform:translateY(-50%);width:52px;height:88px;border:0;background:rgba(0,0,0,.35);color:#fff;font-size:34px;line-height:1;cursor:pointer;opacity:0;transition:opacity .18s;z-index:2}
@@ -510,6 +517,17 @@ function applyNaturalSize(): void {
   if (w > 0) root.style.setProperty('--he-nat-w', `${w}px`);
 }
 
+/**
+ * 把「一屏可用高度」写进 --he-page-h，供整页适配（fit=page）使用。
+ * 用长图流容器的实测高度而不是 100vh：浮层顶部有工具条，100vh 会让单页超出一屏，
+ * 正是「单页显示不全」的成因。窗口尺寸变化时重算，已渲染的图会自动跟随（纯 CSS 变量）。
+ */
+function syncPageHeight(): void {
+  if (!root) return;
+  const h = streamEl?.clientHeight || stage?.clientHeight || window.innerHeight;
+  if (h > 0) root.style.setProperty('--he-page-h', `${Math.round(h)}px`);
+}
+
 function renderPaged(): void {
   if (!root || !img) return;
   if (index < 0 || index >= images.length) return;
@@ -581,7 +599,8 @@ function updateBar(): void {
 
   const badge = root.querySelector('.he-reader-badge');
   if (badge) {
-    const fitLabel = cfg.fit === 'width' ? '宽度' : cfg.fit === 'height' ? '高度' : '原始';
+    const fitLabel =
+      cfg.fit === 'page' ? '整页' : cfg.fit === 'width' ? '宽度' : cfg.fit === 'height' ? '高度' : '原始';
     badge.textContent = `${cfg.mode === 'paged' ? '分页' : '滚动'} · ${fitLabel} · ${Math.round(zoom * 100)}%`;
   }
 
@@ -668,6 +687,7 @@ function applyCfg(): void {
   } else {
     renderPaged();
   }
+  syncPageHeight();
   updateBar();
 }
 
@@ -708,6 +728,10 @@ export function closeReader(): void {
   if (scrollRaf) {
     window.cancelAnimationFrame(scrollRaf);
     scrollRaf = 0;
+  }
+  if (onResize) {
+    window.removeEventListener('resize', onResize);
+    onResize = null;
   }
   preloaded.clear();
 
@@ -813,6 +837,12 @@ export function openReader(g: GalleryData, startAt = 0): void {
     } catch {
       onStore = null;
     }
+  }
+
+  // 「整页」适配依赖 --he-page-h，窗口尺寸一变就得重算，否则旋转屏幕/改窗口后单页又超出一屏
+  if (!onResize) {
+    onResize = () => syncPageHeight();
+    window.addEventListener('resize', onResize);
   }
 }
 

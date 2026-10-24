@@ -81,11 +81,20 @@ body.he-sticky .navbar{position:sticky;top:0;z-index:900}
 .he-tr-title{display:block;margin:1px 0 0;font-size:.72em;line-height:1.45;font-weight:400;opacity:.92;text-transform:none;letter-spacing:0;white-space:normal;word-break:break-word}
 /* 下载按钮：原站是 <a id="dl-button"><h1>Download</h1></a>，只改文案不动结构 */
 #dl-button{cursor:pointer;-webkit-user-select:none;user-select:none}
-/* 进度条：复刻原站 jQuery UI progressbar（#progressbar.progressbar({value:N})）的外观 */
-#progressbar{position:relative;text-align:center;height:20px;line-height:20px;font-size:12px;color:#fff}
-#progressbar .ui-progressbar,#progressbar.ui-progressbar{position:absolute;top:0;right:0;bottom:0;left:0;overflow:hidden;background:#d9d9d9;border-radius:3px}
-#progressbar .ui-progressbar-value{height:100%;width:0;background:#2563eb;transition:width .18s linear}
-#progressbar .he-dlt{position:absolute;top:0;right:0;left:0;height:20px;line-height:20px;text-shadow:0 1px 2px rgba(0,0,0,.65);pointer-events:none}
+/* 进度条：复刻原站 jQuery UI progressbar（#progressbar.progressbar({value:N})）的外观。
+   原站 gallery.css 的覆盖值：#progressbar{margin-top:5px;height:21px;background:#fff}、
+   #progressbar>div{background:#50d08a;border:#40c070} —— 白底 + 21px + 绿色填充。 */
+#progressbar{position:relative;margin-top:5px;height:21px;line-height:21px;font-size:12px;background:#fff;text-align:center;overflow:hidden}
+#progressbar .ui-progressbar,#progressbar.ui-progressbar{position:absolute;top:0;right:0;bottom:0;left:0;overflow:hidden}
+#progressbar .ui-progressbar-value{position:relative;height:100%;width:0;background:#50d08a;border:1px solid #40c070;box-sizing:border-box;transition:width .18s linear}
+/* indeterminate（原站起手 progressbar({value:false})）：jQuery UI 在 value div 内塞 .ui-progressbar-overlay 做斜条纹流动。
+   原版用 base64 的 animated GIF，这里用等价的斜条纹 CSS + 平移 keyframes 代替（不加 GIF，省体积）。
+   background-size 与 keyframes 的平移量都取 32px，正好一个图块，循环处看不出接缝。 */
+#progressbar .ui-progressbar-overlay{position:absolute;top:0;right:0;bottom:0;left:0;background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.35) 0 8px,transparent 8px 16px);background-size:32px 32px;animation:he-dlt-stripes 1s linear infinite}
+#progressbar .ui-progressbar-indeterminate .ui-progressbar-value,#progressbar.ui-progressbar-indeterminate .ui-progressbar-value{background-image:none;transition:none}
+#progressbar .he-dlt{position:absolute;top:0;right:0;left:0;height:21px;line-height:21px;color:#333;pointer-events:none}
+@keyframes he-dlt-stripes{from{background-position:0 0}to{background-position:32px 0}}
+@media (prefers-reduced-motion:reduce){#progressbar .ui-progressbar-overlay{animation:none}}
 `;
   document.head.appendChild(style);
 }
@@ -342,6 +351,8 @@ function syncDlButtonLabel(): void {
 }
 
 interface ProgressDom {
+  /** 带 .ui-progressbar 的那一层（站点自己初始化过时就是 #progressbar 本身） */
+  wrap: HTMLElement;
   fill: HTMLElement;
   text: HTMLElement;
 }
@@ -350,7 +361,9 @@ interface ProgressDom {
  * 复刻原站 jQuery UI progressbar 的 DOM：
  * <div id="progressbar">
  *   <div class="ui-progressbar ui-widget ui-widget-content ui-corner-all">
- *     <div class="ui-progressbar-value ui-corner-left ui-widget-header" style="width:N%"></div>
+ *     <div class="ui-progressbar-value ui-corner-left ui-widget-header" style="width:N%">
+ *       <div class="ui-progressbar-overlay"></div>   <!-- 仅 indeterminate 时存在 -->
+ *     </div>
  *   </div>
  *   <span class="he-dlt">3/20</span>
  * </div>
@@ -381,7 +394,38 @@ function ensureProgressDom(bar: HTMLElement): ProgressDom | null {
     bar.appendChild(text);
   }
 
-  return { fill, text };
+  return { wrap, fill, text };
+}
+
+/**
+ * 维护 jQuery UI 的 indeterminate 表现（原站起手 `progressbar({value:false})`）：
+ * 根节点 toggleClass('ui-progressbar-indeterminate')，value div 内 append/remove `.ui-progressbar-overlay`。
+ * 幂等：节点已存在就不再插第二个。
+ */
+function syncIndeterminate(wrap: HTMLElement, fill: HTMLElement, on: boolean): void {
+  if (wrap.classList.contains('ui-progressbar-indeterminate') !== on) {
+    wrap.classList.toggle('ui-progressbar-indeterminate', on);
+  }
+  const overlay = fill.querySelector<HTMLElement>(':scope > .ui-progressbar-overlay');
+  if (on) {
+    if (!overlay) {
+      const node = document.createElement('div');
+      node.className = 'ui-progressbar-overlay';
+      fill.appendChild(node);
+    }
+  } else if (overlay) {
+    overlay.remove();
+  }
+}
+
+/**
+ * 是否处于 indeterminate：原站「开始即 indeterminate，拿到第一个百分比后转 determinate」。
+ * 打包阶段（phase==='zipping'）没有页级进度，也算 indeterminate；出错/取消后不再流动。
+ */
+function isIndeterminate(p: DownloadProgress): boolean {
+  if (!p.active || p.cancelled) return false;
+  if (p.phase === 'zipping') return true;
+  return p.done === 0;
 }
 
 function syncPageProgress(): void {
@@ -400,8 +444,10 @@ function syncPageProgress(): void {
   if (!dom || !progress) return;
 
   const pct = progress.total ? Math.round((progress.done / progress.total) * 100) : 0;
-  // 正常完成后拉满 100%；取消则停在真实进度
-  const width = progress.active || progress.cancelled ? `${pct}%` : '100%';
+  const indeterminate = isIndeterminate(progress);
+  // 正常完成后拉满 100%；取消则停在真实进度；indeterminate 时 jQuery UI 的 _percentage() 返回 100
+  const width =
+    indeterminate || (!progress.active && !progress.cancelled) ? '100%' : `${pct}%`;
   const label = progress.active
     ? progress.phase === 'zipping'
       ? '打包中…'
@@ -413,6 +459,7 @@ function syncPageProgress(): void {
         : '下载完成 ✓';
 
   if (dom.fill.style.width !== width) dom.fill.style.width = width;
+  syncIndeterminate(dom.wrap, dom.fill, indeterminate);
   setTextIfChanged(dom.text, label);
   // 浏览器拒绝保存这类错误只在面板里出现太隐蔽，这里把它挂到进度条上，鼠标悬停即可读全文
   if (progress.lastError) {

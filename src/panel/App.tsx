@@ -502,6 +502,9 @@ export function App(props: AppProps) {
           <div class="row between" style={{ paddingTop: '8px' }}>
             <span class="lbl">图片适配</span>
             <div class="seg">
+              <button class={s.reader.fit === 'page' ? 'on' : ''} onClick={() => patchReader('fit', 'page')}>
+                整页
+              </button>
               <button class={s.reader.fit === 'width' ? 'on' : ''} onClick={() => patchReader('fit', 'width')}>
                 宽度
               </button>
@@ -513,6 +516,7 @@ export function App(props: AppProps) {
               </button>
             </div>
           </div>
+          <div class="hint">「整页」让一屏放得下完整一页（桌面端滑动阅读推荐）；「宽度」按栏宽铺满，长页需上下滚动。</div>
           <div class="row between">
             <span class="lbl">预加载页数</span>
             <NumField

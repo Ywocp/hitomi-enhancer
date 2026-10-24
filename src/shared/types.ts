@@ -133,7 +133,12 @@ export interface Settings {
   reader: {
     /** 默认长条滚动：点封面/缩略图直接上下滑动读，符合用户「点画廊即滑动阅读」的习惯 */
     mode: 'paged' | 'scroll';
-    fit: 'width' | 'height' | 'original';
+    /**
+     * page=整页适配（默认）：宽高同时受限，一屏正好看完整一页，长条滚动时每页占一屏；
+     * width=按宽度铺满（长页会被拉得很高，桌面端一屏看不全）；height=按视口高度；
+     * original=原始像素（容器可滚动、可拖拽平移）。
+     */
+    fit: 'page' | 'width' | 'height' | 'original';
     /** 预加载页数 1-10 */
     preload: number;
     /** 键盘 / 双指快捷键 */
@@ -166,7 +171,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   download: { format: 'webp', concurrency: 8, archive: 'zip', volumeMB: 0, resume: true, historyLimit: 20 },
   translate: { ui: true, tags: true, titles: true, target: 'zh-Hans', provider: 'auto', offlineDict: true },
-  reader: { mode: 'scroll', fit: 'width', preload: 3, shortcuts: true },
+  reader: { mode: 'scroll', fit: 'page', preload: 3, shortcuts: true },
   ui: { sidebarOpen: true },
 };
 

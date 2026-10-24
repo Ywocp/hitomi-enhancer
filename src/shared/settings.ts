@@ -52,27 +52,34 @@ export function normalizeSettings(raw: unknown): Settings {
   merged.download.historyLimit = clamp(Number(merged.download.historyLimit) || 0, 0, 100);
   merged.reader.preload = clamp(Number(merged.reader.preload) || 3, 1, 10);
   if (merged.reader.mode !== 'scroll') merged.reader.mode = 'paged';
-  if (!['width', 'height', 'original'].includes(merged.reader.fit)) merged.reader.fit = 'width';
+  if (!['page', 'width', 'height', 'original'].includes(merged.reader.fit)) merged.reader.fit = 'page';
   merged.filter.minPages = Math.max(0, Number(merged.filter.minPages) || 0);
   merged.filter.maxPages = Math.max(0, Number(merged.filter.maxPages) || 0);
   return merged;
 }
 
 /**
- * v0.5.0 把默认阅读模式从「分页」改成「长条滚动」（点画廊即上下滑动读）。
- * 老用户 storage 里存着 paged，只改 DEFAULT_SETTINGS 对他们无效，所以用这个
- * 一次性标记把已有配置跟过来；用户之后自己在面板里改回分页就不会再被覆盖。
+ * v0.4.2 新增「整页适配」并把它设为默认。
+ * 老用户 storage 里存的是 width（桌面端长条滚动时单页被拉得超出屏幕，用户报「单页显示不全」），
+ * 用一次性标记把 width 跟到 page；用户之后自己改成宽度/高度/原始就不再覆盖。
  */
 const SCROLL_MIGRATED_KEY = 'readerScrollMigrated';
+const FIT_MIGRATED_KEY = 'readerFitMigrated';
 
 export async function loadSettings(): Promise<Settings> {
   try {
-    const cfg = await chrome.storage.local.get(['settings', SCROLL_MIGRATED_KEY]);
+    const cfg = await chrome.storage.local.get(['settings', SCROLL_MIGRATED_KEY, FIT_MIGRATED_KEY]);
     let s = normalizeSettings(cfg.settings);
+    let dirty = false;
     if (!cfg[SCROLL_MIGRATED_KEY]) {
       if (s.reader.mode === 'paged') s = { ...s, reader: { ...s.reader, mode: 'scroll' } };
-      await chrome.storage.local.set({ settings: s, [SCROLL_MIGRATED_KEY]: true });
+      dirty = true;
     }
+    if (!cfg[FIT_MIGRATED_KEY]) {
+      if (s.reader.fit === 'width') s = { ...s, reader: { ...s.reader, fit: 'page' } };
+      dirty = true;
+    }
+    if (dirty) await chrome.storage.local.set({ settings: s, [SCROLL_MIGRATED_KEY]: true, [FIT_MIGRATED_KEY]: true });
     return s;
   } catch {
     return structuredClone(DEFAULT_SETTINGS);

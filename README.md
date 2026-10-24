@@ -50,7 +50,10 @@ Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过�
 - **双模式**：`paged` 单页 / `scroll` 纵向懒加载长图流（IntersectionObserver 按预加载距离取图）
   —— **默认 `scroll`**（点画廊即滑动阅读），老配置里存的 `paged` 会在升级后首次加载时一次性迁移为 `scroll`，
   之后用户自己改回分页不再被覆盖
-- **三档适配**：`width` 占满视口宽 / `height` 占满视口高 / `original` 原始尺寸可拖拽平移
+- **四档适配**：`page` 整页（宽高同时受限，一屏看完整一页，**默认**）/ `width` 占满视口宽 /
+  `height` 占满视口高 / `original` 原始尺寸可拖拽平移
+  —— 「整页」用容器实测高度（`--he-page-h`）而非 `100vh`，因为浮层顶部有工具条，
+  `100vh` 会让单页超出一屏；窗口缩放时重算。老配置里的 `width` 会一次性迁移为 `page`
 - 翻页：左右半屏点击 / `←` `→` / `PageUp` `PageDown` / 空格 / 滚轮（长页滚到底才翻，避免看不到下半截）
   / `Home` `End` 跳首尾；首尾有 toast 提示，不静默
 - **缩放** `+` `-`（0.5–4 倍，会话内记忆）、`F` 全屏、`Esc` 关闭
@@ -61,10 +64,15 @@ Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过�
 ### 批量下载
 - **接管画廊页原版「下载」按钮**，按钮文字写进原版 `<h1>`（不抹平子节点），运行中变「取消下载」，
   结束后显示「下载完成 ✓ / 失败 N 页 / 已取消」并在 3 秒后复位
-- 进度条复原原站 jQuery-UI 结构（`#progressbar > .ui-progressbar > .ui-progressbar-value` + 百分比文字），
+- 进度条复原原站 `gallery.css` 视觉：**白底 21px**、填充 `#50d08a` + 边框 `#40c070`；
+  起手与打包阶段为 jQuery-UI **indeterminate** 态（`.ui-progressbar-indeterminate` + `.ui-progressbar-overlay`
+  斜条纹流动，`prefers-reduced-motion` 时停掉），拿到第一个百分比后转 determinate；
   错误信息挂在 `#progressbar.title` 上，悬停可读全文
 - **点一次只跑一轮**：`startDownload` 用同步闸门 `acquireLaunch()` 在 await 之前占位，
   任务队列出队时按文件名去重，运行中再点按钮是「取消」而不是「再开一轮」
+- **取消即时生效**：`cancelDownload()` 同步置 `running=false; active=0;` 并清队列，`waitComplete`
+  在看门狗里感知 `cancelled` 立即抛 `CancelError` 并 `chrome.downloads.cancel()` 兜底，
+  所以取消不会等 12 秒看门狗、不会写 `lastError`、不会把在途页记成失败页
 - 静默 ZIP 模式（默认）：后台取完全部图片打包成单个 `作品名.zip`，不落散图
 - 也可切换为逐张落盘 `下载/hitomi/<作品名>/001.webp`
 - 格式 webp / avif（同一作品 avif 通常小 15–38%）
@@ -140,15 +148,21 @@ npm run verify
 node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
 ```
 
-`tools/tmp-dl-selftest.mjs` 目前 **76 项**：`planResume` / `splitEntries` / `buildJobs` / `fallbackGalleryId` /
+`tools/tmp-dl-selftest.mjs` 目前 **88 项**：`planResume` / `splitEntries` / `buildJobs` / `fallbackGalleryId` /
 整轮消息驱动流程 / 启动重入竞态 / `dedupeJobs` + `takeNextJob` / `mimeFor` + `isFatalDownload` +
 真实 Blob MIME / `FILE_FAILED` 快速失败（6 页只提交 1 次）/ 提交超时 / `folderPattern` + `makeLandedProbe` /
-停滞看门狗。
+停滞看门狗 / 取消下载（取消后 `active:false` `cancelled:true` 无 `lastError`、`dl:job` 记 `cancelled`、
+取消后可立刻重开）。
 
-`tools/verify.mjs` 目前 **27 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文对齐、徽章行内）、
+`tools/verify.mjs` 目前 **31 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文对齐、徽章行内）、
 详情页（标题译文、页数、下载按钮接管、**按钮 h1 结构未被抹平**、**进度条 jQuery-UI 同构**、
-阅读浮层打开/翻页/关闭）、阅读器增强（模式与适配属性、缩放、**封面大图已接管**、**点封面直接进浮层且默认长条滚动**）、
-配置页入口、v0.4.1 新增分区、离线词库直出、分卷算法。
+**进度条配色/高度对齐原站 gallery.css**、**indeterminate 斜条纹**、**空闲态无 indeterminate 残留**、
+阅读浮层打开/翻页/关闭）、阅读器增强（模式与四档适配属性、**「整页」单页高度不超可视区**、缩放、
+**封面大图已接管**、**点封面直接进浮层且默认长条滚动**）、配置页入口、v0.4.1 新增分区、离线词库直出、分卷算法。
+
+> `tools/verify.mjs` 在 `Emulation.setDeviceMetricsOverride` 之后必须 `Page.bringToFront`。
+> 页面处于 `hidden` 时 Chromium 会把 `setTimeout` 节流到每分钟一次，脚本里所有页面内轮询都会挂到 CDP 超时
+> （表现为「跑到第 5 项就没输出了」）。脚本已内置这一步，并在可见性不是 `visible` 时打警告。
 
 在线机翻不可达时（Bing 返回空 body、Google 连不通），两条「标题译文」断言会自动记为 **SKIP**
 而不是 FAIL —— 页面此时会打 `document.documentElement.dataset.heMt = 'off'`，标签汉化仍由离线词库
@@ -190,6 +204,13 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
     再 `CDP_MATCH=worker.html` 执行，那里有完整扩展 API。
 23. **`--disable-extensions-except` + `--load-extension` 一起用**才能一次启动即加载且屏蔽其它扩展；
     否则测试 profile 会混入别的扩展和 `edge://downloads-hub`，`chrome.downloads` 行为不可信。
+24. **页面在后台（`document.visibilityState === 'hidden'`）时 `setTimeout` 被节流到每分钟一次**。
+    实测 `await new Promise(r=>setTimeout(r,200))` 在 hidden 下 CDP 直接超时，`Page.bringToFront` 后 212ms 返回。
+    任何「页面内轮询」的 E2E 脚本都必须先 `Page.bringToFront`，否则表现为跑到中途整段挂住。
+25. **`cancelDownload()` 只置标志位不够**。`progress().active` 直读 `running`，不置 `running=false`
+    取消后按钮仍显示「取消下载」；在途的 `waitComplete()` 只挂 `onChanged` + 看门狗，感知不到 `cancelled`，
+    要等 12 秒才退出。且 `USER_CANCELED` 会被 `isFatalDownload` 命中，把取消误报成「浏览器拒绝保存」并
+    把在途页记成失败页 —— 用独立的 `CancelError`（按 `name` 判定，跨 bundle `instanceof` 会失效）绕开。
 
 ## 调试工具
 

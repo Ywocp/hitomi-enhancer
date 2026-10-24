@@ -155,6 +155,26 @@ export function isFatalDownload(msg: string): boolean {
   );
 }
 
+/**
+ * 「用户主动取消」的专用错误。
+ *
+ * 关键点：取消**不是失败**。取消时 chrome.downloads.cancel() 会让在等的 waitComplete 以
+ * USER_CANCELED reject，而 isFatalDownload('USER_CANCELED') 为真 → 老代码把它当「浏览器拒绝保存」，
+ * 于是用户主动取消后看到「失败 N 页」+ 一段「请关闭『下载前询问保存位置』」的误导提示。
+ * 所以取消必须走一个 isFatalDownload 命中不到的独立错误：子类 + name 双保险
+ * （instanceof 在跨 bundle / 重新打包时会失效，name 不会）。
+ */
+export class CancelError extends Error {
+  constructor(message = '用户已取消下载') {
+    super(message);
+    this.name = 'HeCancelled';
+  }
+}
+
+export function isCancelError(e: unknown): boolean {
+  return e instanceof Error && e.name === 'HeCancelled';
+}
+
 const FATAL_DOWNLOAD_HINT =
   '下载被浏览器拒绝保存。若 Edge 设置了「下载前询问每个文件的保存位置」，请关闭它后重试（扩展无法替你点掉每个对话框）。';
 
@@ -283,6 +303,7 @@ async function finalizeZip(): Promise<void> {
  */
 async function waitComplete(id: number): Promise<void> {
   const [existing] = await chrome.downloads.search({ id });
+  if (cancelled) throw new CancelError();
   if (existing?.state === 'complete') return;
   if (existing?.state === 'interrupted') throw new Error(existing.error ?? 'interrupted');
 
@@ -300,11 +321,22 @@ async function waitComplete(id: number): Promise<void> {
       if (delta.id !== id) return;
       const state = delta.state?.current;
       if (state === 'complete') finish(resolve);
-      else if (state === 'interrupted') finish(() => reject(new Error(delta.error?.current ?? 'interrupted')));
+      else if (state === 'interrupted') {
+        // 取消时 downloads.cancel() 会让这里收到 USER_CANCELED；转成取消专用错误，
+        // 否则 runWithRetry 会把它当成「浏览器拒绝保存」写进 lastError。
+        if (cancelled) finish(() => reject(new CancelError()));
+        else finish(() => reject(new Error(delta.error?.current ?? 'interrupted')));
+      }
     };
     const watchdog = setInterval(() => {
       void (async () => {
         if (settled) return;
+        // 用户点了取消：不等浏览器回调、也不等 12s 停滞看门狗，立刻收尾
+        if (cancelled) {
+          void chrome.downloads.cancel(id).catch(() => undefined);
+          finish(() => reject(new CancelError()));
+          return;
+        }
         let item: chrome.downloads.DownloadItem | undefined;
         try {
           [item] = await chrome.downloads.search({ id });
@@ -313,7 +345,10 @@ async function waitComplete(id: number): Promise<void> {
         }
         if (!item || settled) return;
         if (item.state === 'complete') return finish(resolve);
-        if (item.state === 'interrupted') return finish(() => reject(new Error(item?.error ?? 'interrupted')));
+        if (item.state === 'interrupted') {
+          if (cancelled) return finish(() => reject(new CancelError()));
+          return finish(() => reject(new Error(item?.error ?? 'interrupted')));
+        }
         const total = Number(item.totalBytes) || 0;
         const got = Number(item.bytesReceived) || 0;
         if (total <= 0 || got < total) {
@@ -355,6 +390,9 @@ async function runWithRetry(job: Job, mode: 'none' | 'zip'): Promise<boolean> {
       }
       return true;
     } catch (e) {
+      // 用户主动取消不是失败：不写 lastError、不把这一页记进 failedNames，
+      // 也不能让它落进下面的 isFatalDownload 分支（那里会提示「请关闭下载前询问」）。
+      if (cancelled || isCancelError(e)) return false;
       const msg = e instanceof Error ? e.message : String(e);
       lastError = msg;
       if (isFatalDownload(msg)) {
@@ -612,6 +650,9 @@ function pump(mode: 'none' | 'zip', token: number = runToken): void {
       if (job == null) break;
       active++;
       void runWithRetry(job, mode).then((ok) => {
+        // 上一轮任务迟到的回调：active / queue 已经是新一轮的状态了，动它就是污染。
+        // cancelled 也要挡：取消时 active 已被强制归零，这里再减就成了负数。
+        if (token !== runToken || cancelled) return;
         active--;
         if (ok) {
           if (!okNames.includes(job.filename)) okNames.push(job.filename);
@@ -832,8 +873,16 @@ async function retryFailedPages(
 }
 
 function cancelDownload(): void {
+  if (!running && !launching) return;
   cancelled = true;
   queue = [];
+  // 取消必须立刻把 running / active 归零：progress() 的 active 直接读 running，
+  // 不置 false 的话按钮永远停在「取消下载」、面板永远显示运行中，再点一次又走取消分支，
+  // 用户看到的就是「取消下载失效」。active 归零后迟到的 .then 会被 token 守卫挡掉。
+  running = false;
+  active = 0;
+  // 取消不是失败：上一轮可能残留的 lastError（例如某一页真的失败了）不该再挂在取消态上
+  lastError = '';
   // 取消也要立刻落一条 cancelled 记录（in-flight 请求还可能回来，但用户已经不想等了）
   void finishJob(runToken, 'cancelled');
   void chrome.downloads

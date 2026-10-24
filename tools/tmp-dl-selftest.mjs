@@ -756,9 +756,136 @@ console.log('\n[9] 续传落盘探测与停滞看门狗');
   check('停滞看门狗：在几十毫秒级就收尾（不是等满 12s）', elapsed < 10000, `耗时 ${elapsed}ms`);
 }
 
+// ---------- 10. 取消下载：必须真的停下来、且不算失败 ----------
+// 老代码三个毛病：cancelDownload 不置 running=false（按钮永远「取消下载」）、
+// waitComplete 不感知取消（只能等 12s 停滞看门狗）、USER_CANCELED 被 isFatalDownload
+// 命中 → 用户主动取消却看到「失败 N 页」+「请关闭下载前询问」的误导提示。
+console.log('\n[10] 取消下载');
+
+const progressOf = () => store.downloadProgress || {};
+
+// --- 10a. 在途中取消
+{
+  await idle(6161);
+  __heDownloadTiming.pollMs = 10;
+  const realDownload = chromeStub.downloads.download;
+  // 永远停在 in_progress：模拟「下载已经开始、浏览器还在写盘」，此时用户点取消
+  chromeStub.downloads.download = async () => 9500;
+  state.searchImpl = async () => [{ id: 9500, state: 'in_progress', bytesReceived: 5, totalBytes: 100 }];
+  await sendMessage({
+    type: 'hitomi-enhancer:start-download',
+    title: 'Cancel Me',
+    files: [
+      { name: '1', url: 'https://x/1.webp' },
+      { name: '2', url: 'https://x/2.webp' },
+      { name: '3', url: 'https://x/3.webp' },
+    ],
+    archive: 'none',
+    volumeMB: 0,
+    concurrency: 1,
+    galleryid: 6161,
+    format: 'webp',
+  });
+  // 等任务真的跑起来（有 in-flight 请求）再取消，否则测不到「打断在途」
+  const started = await waitUntil(async () => progressOf().active === true, 3000);
+  const t0 = Date.now();
+  const resp = await sendMessage({ type: 'hitomi-enhancer:cancel-download' });
+  const settledFast = await waitUntil(async () => {
+    const r = store[JOB(6161)];
+    return !!r && r.status !== 'running';
+  }, 5000);
+  const elapsed = Date.now() - t0;
+  const rec = store[JOB(6161)];
+  const prog = progressOf();
+  chromeStub.downloads.download = realDownload;
+  __heDownloadTiming.pollMs = 700;
+
+  check('取消：任务确实在跑（active=true）后才取消', started, j(prog));
+  check('取消：消息回执 ok', resp && resp.ok === true, j(resp));
+  check('取消：任务记录落为 cancelled', settledFast && rec && rec.status === 'cancelled', j(rec));
+  check('取消：progress.active 立刻变 false（按钮不再停在「取消下载」）', prog.active === false, j(prog));
+  check('取消：progress.cancelled 标记为真', prog.cancelled === true, j(prog));
+  check('取消：不写 lastError（取消不是失败，不该弹「请关闭下载前询问」）', !prog.lastError, j(prog.lastError));
+  check('取消：失败页清单为空（在途页不被算作失败）', rec && Array.isArray(rec.failedNames) && rec.failedNames.length === 0, j(rec?.failedNames));
+  check('取消：不虚报成功（done 为 0）', rec && rec.done === 0, j(rec));
+  check('取消：在途请求被立刻打断，不等 12s 停滞看门狗', elapsed < 3000, `耗时 ${elapsed}ms`);
+}
+
+// --- 10b. 取消后能立刻重新开始（acquireLaunch 必须放行）
+{
+  await idle(6262);
+  const realDownload = chromeStub.downloads.download;
+  const realSearch = state.searchImpl;
+  // 第一段：下载永远不落盘（模拟用户在下到一半时点取消）
+  chromeStub.downloads.download = async () => 9600;
+  state.searchImpl = async () => [{ id: 9600, state: 'in_progress', bytesReceived: 1, totalBytes: 9 }];
+  await sendMessage({
+    type: 'hitomi-enhancer:start-download',
+    title: 'Cancel Again',
+    files: [
+      { name: '1', url: 'https://x/1.webp' },
+      { name: '2', url: 'https://x/2.webp' },
+    ],
+    archive: 'none',
+    volumeMB: 0,
+    concurrency: 1,
+    galleryid: 6262,
+    format: 'webp',
+  });
+  await waitUntil(async () => progressOf().active === true, 3000);
+  await sendMessage({ type: 'hitomi-enhancer:cancel-download' });
+  await waitUntil(async () => {
+    const r = store[JOB(6262)];
+    return !!r && r.status === 'cancelled';
+  }, 5000);
+
+  // 第二段：取消后立刻重开。这里要让「落盘探测」返回空、但 waitComplete 拿到 complete，
+  // 否则 planResume 会把两页都当成已落盘而整轮跳过（那样就测不到「重新发起」了）。
+  // 注意：替换 download 桩时必须自己累加计数，否则 downloadCalls 永远不动，断言就成了空转。
+  const before = state.downloadCalls;
+  state.searchImpl = async (q) => {
+    if (q && typeof q === 'object' && 'filenameRegex' in q) return []; // 盘上没有 → 不续传
+    return [{ id: 9700, state: 'complete', exists: true, filename: 'C:\\d\\hitomi\\Cancel Again\\001.webp' }];
+  };
+  chromeStub.downloads.download = async (opts) => {
+    state.downloadCalls++;
+    state.downloadNames.push(String(opts?.filename ?? ''));
+    return 9700;
+  };
+  await sendMessage({
+    type: 'hitomi-enhancer:start-download',
+    title: 'Cancel Again',
+    files: [
+      { name: '1', url: 'https://x/1.webp' },
+      { name: '2', url: 'https://x/2.webp' },
+    ],
+    archive: 'none',
+    volumeMB: 0,
+    concurrency: 1,
+    galleryid: 6262,
+    format: 'webp',
+    // 关掉续传，确保这一轮真的会重新请求（这是本轮要测的点）
+    resume: false,
+  });
+  // 先等「确实发出了新请求」，再等收尾——顺序反了会读到上一轮的 done 记录
+  const fired = await waitUntil(async () => state.downloadCalls > before, 5000);
+  const restarted = await waitUntil(async () => {
+    const r = store[JOB(6262)];
+    return !!r && r.status === 'done';
+  }, 5000);
+  const rec = store[JOB(6262)];
+  chromeStub.downloads.download = realDownload;
+  state.searchImpl = realSearch;
+  check('取消后立刻重开：不被 launching/running 挡住（真的发出了新请求）', fired, `${before} → ${state.downloadCalls}`);
+  check('取消后立刻重开：任务能跑完（status=done）', restarted, j(rec));
+  check('取消后立刻重开：两页都算完成（done=2，含续传跳过）', rec && rec.done === 2 && rec.failed === 0, j(rec));
+}
+
 // ---------- 汇总 ----------
 console.log(`\n${failures.length === 0 ? 'PASS' : 'FAIL'}: ${passed} 项通过, ${failures.length} 项失败`);
 if (failures.length > 0) {
   console.log('失败项:', failures.join(' | '));
-  process.exitCode = 1;
 }
+// worker 内部还有 500ms 任务记录节流与 700ms 落盘看门狗在跑，脚本本身已跑完，
+// 不显式退出会让 node 一直挂着（CI 里表现为超时而不是失败）。
+process.exit(failures.length === 0 ? 0 : 1);
