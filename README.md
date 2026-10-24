@@ -31,6 +31,14 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
   图标显示灰色 `OFF` 徽章；再点一次恢复。面板标题右侧也有同样的开关（状态同步）
 - **页内常驻侧栏**（视口 ≥1460 时自动展开，主内容让位不遮挡）；窄屏降级为抽屉
 - 顶栏吸顶悬浮（阅读页自动关闭，避免挤压画面）
+- **顶栏响应式收拢**：站点只在自己 768px 以下收拢，769–1060 是死区（导航与搜索区互相挤压、
+  页面还出横向滚动条）。扩展补一个 **960px 断点**（`html.he-compact-nav`）：
+  导航折进汉堡、`.drop-button` 露出、「增强」按钮跟着挂到汉堡之后、搜索区换到第二行并铺满宽度
+- **画廊宽度自适应**：站点把 `.navbar` / `.container` 写死 `max-width:1060px`，
+  且 `@media (min-width:768px){.container{width:1060px}}` 把宽度锁死，宽屏两侧永远留白。
+  视口 ≥960 时挂 `html.he-fluid` 放开上限（`max-width:none;width:auto`），
+  有侧栏时 `body.he-sidebar-on` 的 `padding-right` 天然让出 360px；<960 时同步解掉容器锁，
+  实测 500/700/768/820/900/921/960/1000px 全部无横向滚动条
 - 标签折叠改为内联「展开 +N / 收起」按钮，不再跳转标签页
 - 列表标题自动换行，长标题不再被截断
 - **封面渲染一律交回站点**：原站用 `.dj-img1` + `.dj-img2` 两个绝对定位元素叠出「书页错位」效果，
@@ -258,7 +266,11 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 停滞看门狗 / 取消下载（取消后 `active:false` `cancelled:true` 无 `lastError`、`dl:job` 记 `cancelled`、
 取消后可立刻重开）。
 
-`tools/verify.mjs` 目前 **39 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
+`tools/verify.mjs` 目前 **44 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
+**响应式收拢态（921px）导航隐藏 / 汉堡出现 / 搜索区换行**、
+**宽屏（1600px）导航展开 / 搜索区留在第一行 / 容器放开 1060px 上限**、
+**960–1100px 死区无横向滚动条（8 个宽度全扫）**、
+**收拢态顶栏按钮挂在 `.drop-button` 之后**、**恢复桌面视口后按钮回到 nav ul**、
 **页数徽章在标题链接之前且格式 `(N)` 与详情页一致**）、详情页（标题译文、页数、**详情页已开始预热前几页**、
 下载按钮接管、**按钮 h1 结构未被抹平**、**进度条 jQuery-UI 同构**、
 **进度条配色/高度对齐原站 gallery.css**、**indeterminate 斜条纹**、**空闲态无 indeterminate 残留**、
@@ -268,8 +280,11 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 **公用订阅解析出 >1000 个域名**、**总开关关掉撤注入 / 打开恢复**、
 **下载按钮让位给进度条**、**进度条上有取消入口**、**空闲态按钮复原**、分卷算法。
 
-广告拦截开着与关着都必须 **39/39**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
+广告拦截开着与关着都必须 **44/44**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
 改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
+
+想看响应式布局的逐宽度几何，跑 `node tools/layout-probe.mjs`（默认量 1920→500 共 13 个宽度，
+打印 `html.he-compact-nav` / `html.he-fluid` 状态、顶栏与容器几何、横向溢出标记）。
 
 「公用订阅」两条断言在首次启动、订阅还没拉回来时会记 **SKIP** —— 在面板点「更新订阅」或等 SW 首次拉取
 （24h TTL）后转 PASS。实测三份默认清单合计解析出 **12000 个域名**（正好撞上 `MAX_SUB_DOMAINS` 上限），
@@ -381,6 +396,25 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
     （旧版 `.he-track/.he-fill/.he-text` 渐变轨道）和 `index.tsx` 的 `injectPageStyle()`（jQuery-UI 同构）
     写样式，后者的 `ensureProgressDom()` 还得主动删前者的节点。旧规则已从 `PAGE_CSS` 清掉并留注释，
     改页内进度条只动 `injectPageStyle()`。
+43. **站点 `gallery.css` 的 `#progressbar > div` 会把任何直接子 div 染绿**。它本来是给 jQuery-UI 的
+    value div 上色（`#50d08a` / `#40c070`），但我们自己那层 `.ui-progressbar` 容器也是 `#progressbar`
+    的直接子 div，于是整条底子都变绿、看起来「全绿」而不是随进度增长。容器必须显式写
+    `background:#fff;border:0` 压回去，绿色只留在 `.ui-progressbar-value`。
+44. **顶栏/容器宽度是站点写死的**：`.navbar` 与 `.container` 都是 `max-width:1060px`，
+    且 `@media (min-width:768px){.container{width:1060px}}` 把宽度锁死，`nav` 与 `.header-table`
+    又都是 `float`。所以 769–1060px 之间是死区：导航与搜索区互相挤压、页面出横向滚动条。
+    要自适应必须**同时**做两件事 —— 挂 `html.he-compact-nav` 复刻站点 ≤768px 的收拢行为
+    （`nav{display:none}` + `.drop-button{display:block}` + 搜索区换行），以及解掉容器那条
+    `width:1060px`（只放开 `max-width` 不够，`width` 还在锁着）。
+45. **收拢态顶栏改用 flex，别再叠 float**。站点 `.drop-button` 与 `.header-table` 都是 `float:right`，
+    要让搜索区换行只能 `clear`，而 `clear` 会把 sticky 顶栏一起推走。改成
+    `.navbar{display:flex;flex-wrap:wrap}` + `.header-table{order:9;width:100%}` 干净得多；
+    此时 `.search-input` 的 `display:table-cell` 会塌缩成内容宽度，必须改 `flex:1 1 auto`。
+    背景图 `navbg.jpg` 也要补 `background-size:auto 100%;background-repeat:repeat-x`，
+    否则顶栏变高后背景会纵向平铺三遍。
+46. **顶栏按钮的挂载位置必须跟收拢断点一致**。按钮原本用 `innerWidth <= 768` 判断，
+    而收拢断点是 960 —— 900px 时按钮会被塞进 `display:none` 的 `nav` 里，用户根本点不到。
+    改布局断点时，`injectButton()` 的判断要同步改。
 
 ## 调试工具
 
@@ -392,6 +426,7 @@ node tools/cdp.mjs sw                    # 列出扩展 Service Worker
 node tools/cdp.mjs eval-sw "expr"        # 在扩展 SW 内执行（需 CDP_EXT=<扩展ID>）
 node tools/cdp.mjs load-ext <绝对路径>    # 加载未打包扩展（绕开 --load-extension 限制）
 node tools/e2e.mjs 390 844 <url>         # 单会话视口 + 导航 + 断言（E2E_EXPR）
+node tools/layout-probe.mjs [url]        # 13 个宽度下的顶栏 / 容器几何与溢出检查
 ```
 
 启动调试实例：

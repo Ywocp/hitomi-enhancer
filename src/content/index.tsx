@@ -23,6 +23,10 @@ const BTN_ID = 'hitomi-enh-btn';
 const PAGE_STYLE_ID = 'hitomi-enhancer-page-css';
 const DESKTOP_MIN = 1460; // 站点内容固定 1060px，加上侧栏 360 与左右留白，低于此宽度会挤压布局
 const SIDEBAR_WIDTH = 360;
+// 顶栏收拢阈值：站点把 .navbar 写死 1060px，但 logo(≈114) + nav(≈470，含本扩展的「增强」项)
+// + 搜索区(≈320) 需要 ~904px 才排得下。窄于这个宽度站点不会收拢（它自己的断点是 768px），
+// 结果 nav 与搜索区互相挤压、页面还会出横向滚动条 —— 这里自己补一个断点。
+const NAV_COMPACT_MAX = 960;
 
 let settings: Settings = structuredClone(DEFAULT_SETTINGS);
 let gallery: GalleryData | null = null;
@@ -81,6 +85,30 @@ body.he-sidebar-on{box-sizing:border-box;padding-right:${SIDEBAR_WIDTH}px}
 @media (max-width:${DESKTOP_MIN - 1}px){body.he-sidebar-on{padding-right:0}}
 body.he-sticky .container{overflow:visible !important}
 body.he-sticky .navbar{position:sticky;top:0;z-index:900}
+/* 画廊宽度自适应：站点把 .navbar/.container 都写死 max-width:1060px，且
+   「@media (min-width:768px){.container{width:1060px}}」把宽度锁死，宽屏两侧永远留白。
+   这里放开上限、让它们跟着可用宽度走 —— body.he-sidebar-on 已经用 padding-right 让出侧栏，
+   所以 width:auto 天然就是「视口 - 侧栏」，窄屏（无侧栏）就是整条视口。 */
+html.he-fluid .navbar,html.he-fluid .container{max-width:none;width:auto}
+/* 顶栏收拢：站点只在 768px 以下收拢，769–1060 是死区（nav 与搜索区互相挤压 + 出横向滚动条）。
+   这里补一个 960px 断点，行为对齐站点自己的窄屏方案：nav 藏起来、.drop-button 露出来、
+   搜索区换到第二行。用 flex 而不是 float —— 站点的 .header-table/.drop-button 都是 float:right，
+   要它们换行必须 clear，而 clear 会连带影响 sticky；flex 里 order + 100% 宽度更干净。 */
+html.he-compact-nav .navbar{display:flex;flex-wrap:wrap;align-items:center;height:auto;min-height:40px;max-width:none;width:auto;padding:4px 8px;box-sizing:border-box;position:relative;background-size:auto 100%;background-repeat:repeat-x}
+/* 收拢态还必须解掉站点「@media (min-width:768px){.container{width:1060px}}」那把锁，
+   否则 769–1060 之间容器仍是 1060，页面继续出横向滚动条。 */
+html.he-compact-nav .container{width:auto;max-width:none;margin:0}
+html.he-compact-nav body.he-sticky .navbar{position:sticky;top:0}
+html.he-compact-nav .navbar nav{display:none}
+html.he-compact-nav .navbar nav.active{display:block;position:absolute;top:100%;left:0;right:0;margin:0;padding:6px 12px;z-index:99999;background:#29313d;border-radius:0 0 3px 3px}
+html.he-compact-nav .navbar nav.active ul li{display:block}
+html.he-compact-nav .navbar .drop-button{display:block;float:none;margin:0 0 0 auto}
+html.he-compact-nav .navbar .header-table{float:none;display:flex;align-items:center;gap:8px;order:9;width:100%;margin:4px 0 0;padding:0;box-sizing:border-box}
+/* 站点用 display:table-cell + width:100% 让输入框吃满剩余宽度；收拢态父级变成 flex，
+   这里改成 flex:1，否则 table-cell 在没有 table 包裹时会按内容宽度塌缩。 */
+html.he-compact-nav .navbar .header-table .search-input{display:block;flex:1 1 auto;min-width:0;width:auto}
+html.he-compact-nav .navbar .header-table #query-input{width:100%;box-sizing:border-box}
+html.he-compact-nav .navbar .header-table #search-button{flex:0 0 auto;margin-left:0}
 /* 译文放进标题内部，跟随标题的字色与内边距，只缩小字号 */
 .he-tr-title{display:block;margin:1px 0 0;font-size:.72em;line-height:1.45;font-weight:400;opacity:.92;text-transform:none;letter-spacing:0;white-space:normal;word-break:break-word}
 /* 下载按钮：原站是 <a id="dl-button"><h1>Download</h1></a>，只改文案不动结构 */
@@ -89,7 +117,11 @@ body.he-sticky .navbar{position:sticky;top:0;z-index:900}
    原站 gallery.css 的覆盖值：#progressbar{margin-top:5px;height:21px;background:#fff}、
    #progressbar>div{background:#50d08a;border:#40c070} —— 白底 + 21px + 绿色填充。 */
 #progressbar{position:relative;margin-top:5px;height:21px;line-height:21px;font-size:12px;background:#fff;text-align:center;overflow:hidden}
-#progressbar .ui-progressbar,#progressbar.ui-progressbar{position:absolute;top:0;right:0;bottom:0;left:0;overflow:hidden}
+/* 关键：站点 gallery.css 有一条「#progressbar > div」规则（背景 #50d08a、边框 #40c070），
+   它会命中 #progressbar 的「任何」直接子 div —— 包括下面这个进度条容器本身，
+   结果整条底子都被染绿，看起来「全绿」。这里显式把容器刷回白底、去掉边框，
+   让绿色只留在 .ui-progressbar-value（宽度跟随 done/total）。 */
+#progressbar .ui-progressbar,#progressbar.ui-progressbar{position:absolute;top:0;right:0;bottom:0;left:0;overflow:hidden;background:#fff;border:0}
 #progressbar .ui-progressbar-value{position:relative;height:100%;width:0;background:#50d08a;border:1px solid #40c070;box-sizing:border-box;transition:width .18s linear}
 /* indeterminate（原站起手 progressbar({value:false})）：jQuery UI 在 value div 内塞 .ui-progressbar-overlay 做斜条纹流动。
    原版用 base64 的 animated GIF，这里用等价的斜条纹 CSS + 平移 keyframes 代替（不加 GIF，省体积）。
@@ -152,6 +184,21 @@ function applySidebarLayout(): void {
   sidebarEl.className = visible ? (desktop ? 'he-embedded' : 'he-drawer') : '';
   document.body.classList.toggle('he-sidebar-on', visible && desktop);
   document.body.classList.toggle('he-sticky', !isReaderPage());
+}
+
+/**
+ * 顶栏收拢 / 画廊宽度自适应。
+ * 站点自己只在 768px 以下收拢，769–1060 是死区（导航与搜索区互相挤压、还出横向滚动条）；
+ * 这里用两个根级 class 打补丁，返回是否发生了变化，便于调用方决定要不要重排按钮。
+ */
+function applyResponsiveLayout(): boolean {
+  const html = document.documentElement;
+  const compact = window.innerWidth < NAV_COMPACT_MAX;
+  const changed = html.classList.contains('he-compact-nav') !== compact;
+  html.classList.toggle('he-compact-nav', compact);
+  // 宽屏才放开 1060px 上限：窄屏站点自己就是整条视口，加了也没区别，但会让 sticky 计算更抖
+  html.classList.toggle('he-fluid', window.innerWidth >= NAV_COMPACT_MAX);
+  return changed;
 }
 
 function paint(): void {
@@ -239,7 +286,9 @@ function isDetailPage(): boolean {
 }
 
 function injectButton(): void {
-  const mobile = !isDesktop() && window.innerWidth <= 768;
+  // 收拢态（< NAV_COMPACT_MAX）nav 是隐藏的，按钮必须挂在 .drop-button 后面才不会跟着消失；
+  // 用同一个断点判断，避免 900px 时按钮被塞进 display:none 的 nav 里。
+  const mobile = window.innerWidth < NAV_COMPACT_MAX;
   const navUl = document.querySelector('.navbar nav > ul');
   const drop = document.querySelector<HTMLElement>('.navbar .drop-button');
 
@@ -268,7 +317,9 @@ function injectButton(): void {
   li.appendChild(a);
 
   if (mobile) {
-    li.style.cssText = 'float:right;margin:5px 0 0;display:block;';
+    // 收拢态下 .navbar 是 flex 容器（见 injectPageStyle 的 he-compact-nav 规则），
+    // 所以这里不用 float:right，交给 flex 排序；margin-left:auto 会把它顶到右侧。
+    li.style.cssText = 'display:block;margin:0 0 0 4px;';
     a.style.cssText = 'display:block;padding:0 8px;font-size:13px;line-height:28px;color:#fff;';
     drop!.after(li);
   } else {
@@ -687,6 +738,9 @@ function runAll(): void {
 
     injectPageCss();
     injectPageStyle();
+    // 顶栏收拢 / 画廊宽度自适应：必须在 injectButton 之前跑，
+    // 否则按钮会先按旧的断点挂进（可能隐藏的）nav 里。
+    if (applyResponsiveLayout()) injectButton();
     applyAdblock();
     const res = applyFilter(document, settings);
     stats = res.stats;
@@ -799,6 +853,7 @@ async function main(): Promise<void> {
   installTagPicker();
   ensureWorker();
   ensureSidebar();
+  applyResponsiveLayout();
   injectButton();
   hookDlButton();
   // 页面打开时可能正有下载在跑：先把进度条按当前状态画出来
@@ -833,15 +888,22 @@ async function main(): Promise<void> {
 
   let resizeTimer = 0;
   let wasDesktop = isDesktop();
+  let wasCompact = window.innerWidth < NAV_COMPACT_MAX;
   window.addEventListener('resize', () => {
     window.clearTimeout(resizeTimer);
     resizeTimer = window.setTimeout(() => {
       const nowDesktop = isDesktop();
+      const nowCompact = window.innerWidth < NAV_COMPACT_MAX;
       if (nowDesktop !== wasDesktop) {
         wasDesktop = nowDesktop;
         drawerOpen = false;
+      }
+      if (nowCompact !== wasCompact || nowDesktop !== wasCompact) {
+        wasCompact = nowCompact;
+        applyResponsiveLayout();
         injectButton();
       }
+      applyResponsiveLayout();
       applySidebarLayout();
       paint();
     }, 200);
