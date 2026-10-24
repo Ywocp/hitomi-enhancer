@@ -900,6 +900,14 @@ function onDocClick(e: MouseEvent): void {
 
 let enabledReader = false;
 
+/** 探针是否已经把画廊数据送过来了。
+ *  没拿到时点入口只会走到站点自己的 reader 页（onDocClick 里 g 为空会提前返回、不 preventDefault），
+ *  所以这个窗口内不能把入口标成「已接管」——否则用户点了就是一次意外跳转。 */
+function hasGallery(): boolean {
+  const g = (window as unknown as { __heGallery?: GalleryData }).__heGallery;
+  return !!g && g.files.length > 0;
+}
+
 export function hookReadOnline(on: boolean): void {
   enabledReader = on;
   if (!docHooked) {
@@ -909,9 +917,12 @@ export function hookReadOnline(on: boolean): void {
     void refreshCfg();
   }
   if (!on && root) closeReader();
-  // 标记只用于自动化断言与鼠标指针样式，便于确认接管开关已生效
+  // 标记只用于自动化断言与鼠标指针样式，便于确认接管开关已生效。
+  // 必须等 gallery 到位才标：探针在慢网/广告拦截下可能晚到几百毫秒，
+  // 提前标记会让这段时间内的点击直接跳转到站点 reader（回归里表现为阅读器断言偶发失败）。
+  const ready = on && hasGallery();
   for (const a of document.querySelectorAll<HTMLAnchorElement>(ENTRY_SELECTOR)) {
-    if (on) a.dataset.heReaderHooked = '1';
+    if (ready) a.dataset.heReaderHooked = '1';
     else delete a.dataset.heReaderHooked;
   }
 }

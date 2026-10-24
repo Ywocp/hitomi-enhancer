@@ -19,6 +19,19 @@ Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过�
 - 标签折叠改为内联「展开 +N / 收起」按钮，不再跳转标签页
 - 列表标题自动换行，长标题不再被截断
 
+### 广告拦截
+- 用 `declarativeNetRequest` **整域拦截** hitomi.la 页面上的一切第三方请求：条件是
+  `initiatorDomains: ['hitomi.la']` + `excludedRequestDomains: ['hitomi.la','gold-usergeneratedcontent.net']`
+  + `domainType: 'thirdParty'`，不维护广告域名表（投放域名每天换壳，黑名单必然漏）
+- 另有 3 条路径兜底规则（`/lv/esnk/`、`adManager.js`、`ad-provider.js`，priority 200），
+  防跨站复用同一投放代码时漏拦
+- 只拦 `script / sub_frame / image / media / ping / xmlhttprequest / other / object / websocket / csp_report`，
+  **不拦** `stylesheet` / `font` / `main_frame`，避免误伤字体与跳转
+- DOM 层再清一遍已插入的占位节点（`__clb` 系 iframe、`ins.eas6a…`、`data-clocid/clipid/admpid` 标记、
+  1px 跟踪像素、随机 class 弹窗容器），清理后空壳祖先最多上溯 3 层、只删无内容层
+- 站内资源（hitomi.la 与图片 CDN）完全不受影响；面板开关即时生效（`chrome.storage` 变更 → SW 重算动态规则），
+  无需刷新；关闭时只保留 id=1 的 Referer 兜底规则
+
 ### 翻译
 - 网页 UI 文案：内置字典，不走网络
 - **标签 / 画师 / 系列：离线词库优先**（[EhTagTranslation](https://github.com/EhTagTranslation/Database)
@@ -117,17 +130,19 @@ npm run watch       # 监听模式（仍需在扩展页手动刷新）
 | `src/content/filter.ts` | ISOLATED | 类型 / 语言 / 页数 / 黑名单过滤与喜好厌恶高亮，`a & b \| c` 表达式 |
 | `src/content/enhance.ts` | ISOLATED | 标签内联展开、列表页数徽章（IntersectionObserver 懒加载）、预览新标签、跳页输入框 |
 | `src/content/translate.ts` | ISOLATED | UI 字典（不走网络）+ 标签/画师/标题译文注入；标签优先查离线词库 |
-| `src/content/reader.ts` | ISOLATED | 在线阅读浮层（捕获阶段接管 `read-online` + `.cover a` + 缩略图）：paged/scroll 双模式、三档适配、预加载、缩放快捷键 |
+| `src/content/reader.ts` | ISOLATED | 在线阅读浮层（捕获阶段接管 `read-online` + `.cover a` + 缩略图）：paged/scroll 双模式、四档适配、预加载、缩放快捷键 |
 | `src/content/wheel.ts` | ISOLATED | 滚轮快滑到列表底部自动翻页 |
+| `src/content/ads.ts` | ISOLATED | 广告 DOM 清理：`__clb` iframe / `ins.eas6a…` / 投放标记属性 / 1px 跟踪像素 / 随机 class 弹窗容器 |
 | `src/panel/App.tsx` | ISOLATED | Preact 面板（桌面侧栏与移动抽屉复用，6 个 tab）；草稿式数字输入 |
 | `src/panel/panel.css` | ISOLATED | 面板样式（注入 Shadow DOM，不受站点 CSS 影响） |
 | `src/worker/index.ts` | 扩展页(iframe) | **下载执行器**：取图、零依赖 ZIP 打包、落盘（按扩展名补 MIME）、AIMD 并发控制、进度广播、任务记录 / 断点续传 / 失败页重试 / 停滞看门狗 |
 | `src/shared/zip.ts` | — | 手写 store 模式 ZIP（图片已压缩，deflate 纯浪费 CPU） |
 | `src/shared/translate.ts` | 扩展页(iframe) | Bing 主 / Google 备的机器翻译，result 缓存 + 连续失败熔断 |
 | `src/shared/ehtag.ts` | — | EhTagTranslation 发布库解析（全 slug + 裸名双 key）与查表，纯逻辑 |
+| `src/shared/ads.ts` | — | DNR 广告规则生成器（整域第三方 block + 路径兜底），纯逻辑，SW 与测试共用 |
 | `src/shared/types.ts` | — | 设置契约、`DEFAULT_SETTINGS`、消息类型、`EHTAG_KEY` / `DL_JOB_PREFIX` / `DL_HISTORY_KEY` |
 | `src/shared/settings.ts` | — | `normalizeSettings` 深合并 + clamp + 0.1.x 配置迁移 |
-| `src/background/index.ts` | SW | 轻量编排：DNR 规则兜底、windowId、页数批量查询、**离线词库下载与缓存** |
+| `src/background/index.ts` | SW | 轻量编排：DNR 规则兜底、**广告规则同步**、windowId、页数批量查询、**离线词库下载与缓存** |
 | `public/rules.json` | DNR | 给 CDN 请求补 `Referer: https://hitomi.la/` |
 
 侧栏是**页内 Shadow DOM**（`aside#hitomi-enhancer-sidebar`），不使用 `chrome.sidePanel`——
@@ -135,6 +150,11 @@ manifest 不申请该权限，工具栏图标也没有 popup，点击无行为�
 
 下载执行器通过 content script 注入的**隐藏 iframe**（`web_accessible_resources`）运行，
 拥有完整扩展 API 且不受 SW 回收影响；DNR 的 Referer 补头对它的 fetch 生效。
+
+广告拦截走**动态 DNR 规则**（id 100–103）而不是静态 `rule_resources`：静态规则无法按设置开关，
+且实测在 CDP `loadUnpacked` 路径下根本不注册（见坑 7）。SW 在启动、`onInstalled`、
+以及 `chrome.storage` 的 `settings` 变更时调 `updateDynamicRules` 幂等重算，
+所以面板上的开关是**即时生效**的（无需刷新页面）。id=1 的 Referer 兜底规则与它互不干扰。
 
 离线词库由 SW 拉取：URL 是 `github.com/EhTagTranslation/Database/releases/latest/download/db.text.json`，
 会 302 到 `release-assets.githubusercontent.com`，所以 manifest 的 `host_permissions`
@@ -159,6 +179,9 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 **进度条配色/高度对齐原站 gallery.css**、**indeterminate 斜条纹**、**空闲态无 indeterminate 残留**、
 阅读浮层打开/翻页/关闭）、阅读器增强（模式与四档适配属性、**「整页」单页高度不超可视区**、缩放、
 **封面大图已接管**、**点封面直接进浮层且默认长条滚动**）、配置页入口、v0.4.1 新增分区、离线词库直出、分卷算法。
+
+广告拦截开着与关着都必须 **31/31**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
+改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
 
 > `tools/verify.mjs` 在 `Emulation.setDeviceMetricsOverride` 之后必须 `Page.bringToFront`。
 > 页面处于 `hidden` 时 Chromium 会把 `setTimeout` 节流到每分钟一次，脚本里所有页面内轮询都会挂到 CDP 超时
@@ -211,6 +234,18 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
     取消后按钮仍显示「取消下载」；在途的 `waitComplete()` 只挂 `onChanged` + 看门狗，感知不到 `cancelled`，
     要等 12 秒才退出。且 `USER_CANCELED` 会被 `isFatalDownload` 命中，把取消误报成「浏览器拒绝保存」并
     把在途页记成失败页 —— 用独立的 `CancelError`（按 `name` 判定，跨 bundle `instanceof` 会失效）绕开。
+26. **广告投放域名每天换壳，域名黑名单必然漏**。实测同一 zoneid 一周内轮换
+    `chaseherbalpasty.com` / `salutetutortwiddling.com` / `janitorprecisiontrio.com` /
+    `darnobedienceupscale.com` / `gigglegrowlworrisome.com`。单域名 `urlFilter` 只拦到 1 条、其余 21 个主机照跑。
+    正确做法是**整域第三方**：`initiatorDomains:['hitomi.la']` + `excludedRequestDomains` 白名单站内两个域
+    + `domainType:'thirdParty'`，一次拦掉全部（实测第三方主机从 22 降到 4，剩余全是被拦的 `loadingFailed`）。
+27. **广告 script 被拦后标签仍留在 DOM 里**。DNR 只阻止加载，`<script class="__clb-…">` 和它插入的
+    `<iframe id="__clb-…_container">` 还在页面上占位，所以要配一层 DOM 清理（`src/content/ads.ts`）。
+28. **给入口挂「已接管」标记前必须确认 gallery 已就绪**。`runAll()` 会先跑而探针的 `galleryinfo` 可能晚到，
+    此时 `onDocClick` 里 `__heGallery` 为空会直接返回、**不执行 `preventDefault`**，用户点了就是一次意外跳转到站点 reader。
+    标记与接管判断都要以「有 gallery 数据」为前提（否则回归里阅读器断言会偶发失败）。
+29. **广告拦截的 DNR 规则不要写进静态 `rule_resources`**。静态规则不能按设置开关，且 CDP `loadUnpacked`
+    下不注册（见坑 7）；用动态规则（id 100–103）+ `chrome.storage.onChanged` 重算，才能做到面板开关即时生效。
 
 ## 调试工具
 

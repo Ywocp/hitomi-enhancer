@@ -340,6 +340,8 @@ export function App(props: AppProps) {
     props.onPatch((prev) => ({ ...prev, enhance: { ...prev.enhance, [k]: v } }));
   const patchReader = <K extends keyof Settings['reader']>(k: K, v: Settings['reader'][K]) =>
     props.onPatch((prev) => ({ ...prev, reader: { ...prev.reader, [k]: v } }));
+  const patchAdblock = (v: boolean) =>
+    props.onPatch((prev) => ({ ...prev, adblock: { ...prev.adblock, enabled: v } }));
   const toggleIn = (list: string[], key: string) =>
     list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
 
@@ -489,6 +491,16 @@ export function App(props: AppProps) {
             <Toggle checked={s.enhance.readerOverlay} onChange={(v) => patchEnhance('readerOverlay', v)} />
           </div>
           <div class="hint">开启后用扩展的浮层阅读器替代站点原始阅读页，支持翻页 / 缩放 / 预加载。</div>
+
+          <div class="sec">广告拦截<em>第三方整域</em></div>
+          <div class="row between">
+            <span class="lbl">屏蔽站点广告</span>
+            <Toggle checked={s.adblock.enabled} onChange={patchAdblock} />
+          </div>
+          <div class="hint">
+            用 declarativeNetRequest 拦掉 hitomi.la 页面上所有第三方脚本 / 广告位，并清理已插入的占位节点。
+            站内资源（hitomi.la 与图片 CDN）不受影响，切换后立即生效、无需刷新。
+          </div>
 
           <div class="sec">阅读器<em>接管后生效</em></div>
           <div class="seg">

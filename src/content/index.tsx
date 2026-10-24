@@ -6,6 +6,7 @@ import { applyEnhance, applyDetailPages, resetPages } from './enhance';
 import { applyTranslations } from './translate';
 import { initWheelNav, setWheelNav } from './wheel';
 import { hookReadOnline } from './reader';
+import { cleanAds, markAdblockState } from './ads';
 import { loadSettings, normalizeSettings, saveSettings } from '../shared/settings';
 import {
   CHANNEL,
@@ -498,12 +499,33 @@ function hookDlButton(): void {
   syncDlButtonLabel();
 }
 
+// ---------- 广告拦截 ----------
+
+/**
+ * DOM 层清广告残留（DNR 负责拦下载，见 src/shared/ads.ts）。
+ * 每轮 runAll 都跑一次：站点会在滚动/交互后继续插广告位，幂等调用开销可忽略。
+ */
+function applyAdblock(): void {
+  const on = settings.adblock.enabled;
+  if (!on) {
+    markAdblockState(false, 0);
+    return;
+  }
+  try {
+    const res = cleanAds(document);
+    markAdblockState(true, res.removed);
+  } catch (e) {
+    console.error('[hitomi-enhancer] 广告清理失败', e);
+  }
+}
+
 // ---------- 过滤 / 增强 / 翻译 ----------
 
 function runAll(): void {
   try {
     injectPageCss();
     injectPageStyle();
+    applyAdblock();
     const res = applyFilter(document, settings);
     stats = res.stats;
     lastAllHidden = res.allHidden;
@@ -630,6 +652,8 @@ async function main(): Promise<void> {
       scheduled = 0;
       injectButton();
       hookDlButton();
+      // 站点会在滚动 / 交互后继续插广告位，跟着每次 DOM 变更清一遍
+      applyAdblock();
       const gc = document.querySelector('.gallery-content');
       if (!gc) return;
       const count = gc.children.length;

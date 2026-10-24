@@ -1,6 +1,7 @@
 import type { DownloadFile } from '../shared/types';
 import { DEFAULT_SETTINGS, EHTAG_KEY, type EhtagCache } from '../shared/types';
 import { parseEhtagDatabase } from '../shared/ehtag';
+import { buildAdRules, adRuleIds } from '../shared/ads';
 
 const CHANNEL = 'hitomi-enhancer';
 
@@ -37,6 +38,45 @@ async function ensureRefererRule(): Promise<void> {
 }
 
 void ensureRefererRule();
+
+// ---------- 广告拦截 ----------
+
+/**
+ * 按设置下发 / 撤销广告拦截的动态规则。
+ *
+ * 幂等：先按固定 id 段删一遍再决定是否加，所以重复调用、开关来回切都不会堆规则。
+ * 只动 id >= 100 的段，id 1 的 Referer 规则不受影响。
+ */
+async function syncAdRules(enabled: boolean): Promise<void> {
+  try {
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: adRuleIds(),
+      addRules: enabled ? buildAdRules() : [],
+    });
+  } catch (e) {
+    console.error('[hitomi-enhancer] 广告拦截规则下发失败', e);
+  }
+}
+
+async function readAdblockEnabled(): Promise<boolean> {
+  try {
+    const cfg = await chrome.storage.local.get('settings');
+    const raw = cfg.settings as { adblock?: { enabled?: boolean } } | undefined;
+    return raw?.adblock?.enabled !== false; // 缺省开启
+  } catch {
+    return true;
+  }
+}
+
+void readAdblockEnabled().then((on) => syncAdRules(on));
+
+// 设置变化即时生效，不需要重载扩展
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.settings) return;
+  const next =
+    (changes.settings.newValue as { adblock?: { enabled?: boolean } } | undefined)?.adblock?.enabled !== false;
+  void syncAdRules(next);
+});
 
 // ---------- 页数 ----------
 
@@ -169,4 +209,5 @@ chrome.runtime.onInstalled.addListener(() => {
     if (!cfg.settings) chrome.storage.local.set({ settings: DEFAULT_SETTINGS });
   });
   void ensureRefererRule();
+  void readAdblockEnabled().then((on) => syncAdRules(on));
 });

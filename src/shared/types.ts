@@ -129,6 +129,13 @@ export interface Settings {
     /** 标签翻译优先查 EhTagTranslation 离线词库，未命中才回落在线机翻 */
     offlineDict: boolean;
   };
+  /**
+   * 广告拦截：DNR 整域拦第三方 + DOM 层清残留节点。
+   * 开关写进 storage 后由 SW 增删动态规则，页面侧同步清理已渲染的广告位。
+   */
+  adblock: {
+    enabled: boolean;
+  };
   /** 阅读浮层（enhance.readerOverlay 控制是否接管，这里管接管后的行为） */
   reader: {
     /** 默认长条滚动：点封面/缩略图直接上下滑动读，符合用户「点画廊即滑动阅读」的习惯 */
@@ -171,6 +178,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   download: { format: 'webp', concurrency: 8, archive: 'zip', volumeMB: 0, resume: true, historyLimit: 20 },
   translate: { ui: true, tags: true, titles: true, target: 'zh-Hans', provider: 'auto', offlineDict: true },
+  adblock: { enabled: true },
   reader: { mode: 'scroll', fit: 'page', preload: 3, shortcuts: true },
   ui: { sidebarOpen: true },
 };
