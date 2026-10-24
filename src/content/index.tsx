@@ -102,13 +102,15 @@ body.he-sticky .navbar{position:sticky;top:0;z-index:900}
 /* 运行中让下载按钮让位给进度条（用户要的「点击后按钮变成进度条」）。
    用 class 而不是内联 display，结束后删掉 class 即可还原站点原本的 display。 */
 #dl-button.he-dl-hidden{display:none !important}
-/* 进度条上的取消入口：桌面 hover 出红色按钮，触屏直接点条本体（见 hookProgressBar）。
+/* 进度条上的取消入口：整条覆盖掉进度条本体（不是右侧小角），桌面 hover 才浮出，触屏直接点条（见 hookProgressBar）。
+   配色沿用站点自己的深色按钮基调（.cover-column h1 的 #53617b / #29313e）与面板 danger 色 #a03030 之间的暗红，
+   不用亮红 #f85149 —— 用户反馈「颜色不要太鲜艳」。
    .he-dl-active 只在 progress.active 时由 JS 挂上，非 active 时按钮节点根本不存在。 */
-#progressbar .he-dl-cancel{position:absolute;top:0;right:0;z-index:3;display:none;height:21px;margin:0;padding:0 10px;border:0;background:#f85149;color:#fff;font:12px/21px Arial,Helvetica,"Microsoft YaHei",sans-serif;cursor:pointer;-webkit-appearance:none;appearance:none}
+#progressbar .he-dl-cancel{position:absolute;top:0;right:0;bottom:0;left:0;z-index:3;display:none;width:100%;height:100%;margin:0;padding:0;border:0;background:#8f3a3a;color:#f2e9e9;font:12px/21px Arial,Helvetica,"Microsoft YaHei",sans-serif;text-align:center;cursor:pointer;-webkit-appearance:none;appearance:none}
 #progressbar.he-dl-active:hover .he-dl-cancel{display:block}
-#progressbar .he-dl-cancel:hover{background:#da3633}
-/* 桌面把文字让开红按钮；触屏没有按钮，文字保持居中，条本身给个可点的光标 */
-@media (hover:hover){#progressbar.he-dl-active .he-dlt{padding-right:76px}}
+#progressbar .he-dl-cancel:hover{background:#7a2f2f;color:#fff}
+/* 进度占比居中：条内文字不随填充宽度移动，也不给取消按钮留边（按钮整条覆盖） */
+#progressbar.he-dl-active .he-dlt{color:#4a5563}
 @media (hover:none){#progressbar.he-dl-active{cursor:pointer}}
 `;
   document.head.appendChild(style);
@@ -553,14 +555,12 @@ function syncPageProgress(): void {
   // 正常完成后拉满 100%；取消则停在真实进度；indeterminate 时 jQuery UI 的 _percentage() 返回 100
   const width =
     indeterminate || (!progress.active && !progress.cancelled) ? '100%' : `${pct}%`;
-  // 文案必须含「已下载/总数」（形如 3/35，与站点原版 0/35 一致）；确定态再补百分比
+  // 文案只报「已下载/总数」（形如 15/40），不显示百分比 —— 用户要求占比居中、只留这一种信息
   const count = `${progress.done}/${progress.total}`;
   const label = progress.active
     ? progress.phase === 'zipping'
       ? `${count} 打包中…`
-      : indeterminate
-        ? count
-        : `${count} ${pct}%`
+      : count
     : progress.cancelled
       ? '已取消'
       : progress.failed > 0
@@ -813,6 +813,9 @@ async function main(): Promise<void> {
     if (scheduled) return;
     scheduled = window.setTimeout(() => {
       scheduled = 0;
+      // 总开关关着时什么都不做：这里原本无条件 injectButton()，会把
+      // teardownExtension() 刚摘掉的顶栏按钮重新插回去 —— 这正是「开关点了没反应」的原因。
+      if (!settings.enabled) return;
       injectButton();
       hookDlButton();
       // 站点会在滚动 / 交互后继续插广告位，跟着每次 DOM 变更清一遍

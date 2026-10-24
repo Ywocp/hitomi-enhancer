@@ -244,14 +244,16 @@ export function applyHighlight(root: ParentNode, s: Settings['highlight']): void
 }
 
 export const PAGE_CSS = `
-.he-fav{background-color:#3fb950 !important;color:#fff !important}
-.he-fav:hover{background-color:#2ea043 !important}
-.he-dis{background-color:#f85149 !important;color:#fff !important}
-.he-dis:hover{background-color:#da3633 !important}
-/* 标签拾取模式：标签变成可点状态，绿=收藏、红=屏蔽 */
+/* 高亮/屏蔽配色与站点保持同一基调：站点的按钮是 #53617b / #29313e 这类低饱和深色，
+   所以这里不用 GitHub 那种亮绿亮红（#3fb950 / #f85149 太刺眼），改成同明度的墨绿与暗红。 */
+.he-fav{background-color:#4a7c59 !important;color:#fff !important}
+.he-fav:hover{background-color:#3d6849 !important}
+.he-dis{background-color:#8f3a3a !important;color:#fff !important}
+.he-dis:hover{background-color:#7a2f2f !important}
+/* 标签拾取模式：标签变成可点状态，墨绿=收藏、暗红=屏蔽 */
 .he-pick{cursor:crosshair;outline:1px dashed #9aa4b2;outline-offset:2px;border-radius:3px}
-.he-pick-fav{outline-color:#3fb950}
-.he-pick-dis{outline-color:#f85149}
+.he-pick-fav{outline-color:#4a7c59}
+.he-pick-dis{outline-color:#8f3a3a}
 .he-pick:hover{outline-width:2px}
 .he-pick-flash{animation:he-pick-flash .32s ease-out}
 @keyframes he-pick-flash{from{transform:scale(1.12)}to{transform:scale(1)}}
@@ -265,10 +267,8 @@ export const PAGE_CSS = `
 /* 标签折叠切换器 */
 .he-tag-toggle a{cursor:pointer;font-weight:600;color:#30425f}
 .he-tag-toggle a:hover{text-decoration:underline}
-#progressbar{margin:6px auto;max-width:460px;text-align:center}
-.he-track{height:8px;background:#e5e7eb;border-radius:999px;overflow:hidden}
-.he-fill{height:100%;width:0;background:linear-gradient(90deg,#2563eb,#60a5fa);transition:width .25s}
-.he-text{display:inline-block;margin-top:4px;font-size:12px;color:#57606a}
+/* #progressbar 的外观完全由 content/index.tsx 的 injectPageStyle() 负责（jQuery-UI 同构 + 原站配色），
+   这里不要再写任何 #progressbar / .he-track / .he-fill / .he-text 规则，避免两处 CSS 互相覆盖。 */
 /* 注意：这里曾经有一条 .gallery-content .dj-img1{display:flex} 想给封面做垂直居中，
    但站点的 .dj-img1 是 position:absolute 的层叠封面（.dj-img2 做书页错位效果），
    改成 flex 会重新布局其绝对定位子元素，导致封面被顶起、跨卡片溢出。

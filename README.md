@@ -149,13 +149,14 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 - **点下载后按钮让位给进度条**（复刻原站「按钮消失、进度条出现」的动效）：
   运行中与结束后的 3 秒结果闪现期内 `#dl-button` 挂 `he-dl-hidden` 隐藏，`#progressbar` 原位显示；
   结束后按钮回来、进度条收起
-- 进度条文字显示**已下载/总数**（如 `3/35`），拿到百分比后追加 `9%`；打包阶段显示 `N/M 打包中…`；
+- 进度条文字**只显示已下载/总数**（如 `15/40`），居中、不显示百分比；打包阶段显示 `N/M 打包中…`；
   结束后显示「下载完成 ✓ / 失败 N 页 / 已取消」
 - **取消下载两个入口**：
-  - 桌面：鼠标移到进度条上，右侧浮出红色「取消下载」按钮（`#f85149`，hover 加深为 `#da3633`），
-    文字自动让出右侧 76px 不被遮挡
+  - 桌面：鼠标移到进度条上，**整条**变成暗红「取消下载」按钮（`#8f3a3a`，hover 加深为 `#7a2f2f`），
+    覆盖而不是挤在右侧一角，所以文字不需要让边
   - 手机 / 触屏（`pointerType==='touch'` 或 `hover: none`）：直接点进度条本体即取消，
     进度条在运行中给 `cursor:pointer`
+  - 配色刻意压暗（与面板 danger 色 `#a03030` 同基调），不用 GitHub 那种亮红 `#f85149` —— 与站点一致
 - 进度条复原原站 `gallery.css` 视觉：**白底 21px**、填充 `#50d08a` + 边框 `#40c070`；
   起手与打包阶段为 jQuery-UI **indeterminate** 态（`.ui-progressbar-indeterminate` + `.ui-progressbar-overlay`
   斜条纹流动，`prefers-reduced-motion` 时停掉），拿到第一个百分比后转 determinate；
@@ -369,6 +370,17 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 39. **`Browser.setDownloadBehavior` 要连 browser 级 WebSocket**（`/json/version` 的
     `webSocketDebuggerUrl`），连 page 级 target 不生效；且它**不会**改变 `chrome.downloads.download`
     在扩展里的 `saveAs:false` 语义 —— 那条路径仍受 profile 的 `prompt_for_download` 支配。
+40. **总开关「点了没反应」的锅在 MutationObserver**。`teardownExtension()` 摘掉顶栏按钮与侧栏后，
+    250ms 的 MutationObserver 回调里无条件 `injectButton()` 又把按钮插了回去 —— 用户看到的就是
+    「关不掉」。凡是「卸载/停用」类操作，必须让 MutationObserver 回调先看开关状态（`if (!settings.enabled) return;`），
+    否则任何被移除的注入节点都会在下一轮被复活。
+41. **页内控件配色要跟着站点走，别用 GitHub 那套亮色**。站点自己的按钮是 `.cover-column h1` 的
+    `#53617b` / hover `#29313e`（低饱和深蓝灰 + 深色描边），扩展若用 `#f85149` / `#3fb950` 这类亮红亮绿
+    就会非常刺眼。页内危险色统一取 `#8f3a3a`（hover `#7a2f2f`），收藏色取 `#4a7c59`，与面板 `#a03030` 同基调。
+42. **同一元素的样式只能有一处负责**。`#progressbar` 曾经同时被 `filter.ts` 的 `PAGE_CSS`
+    （旧版 `.he-track/.he-fill/.he-text` 渐变轨道）和 `index.tsx` 的 `injectPageStyle()`（jQuery-UI 同构）
+    写样式，后者的 `ensureProgressDom()` 还得主动删前者的节点。旧规则已从 `PAGE_CSS` 清掉并留注释，
+    改页内进度条只动 `injectPageStyle()`。
 
 ## 调试工具
 
