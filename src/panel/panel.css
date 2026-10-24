@@ -380,6 +380,11 @@ input:focus {
   border-left: 0;
 }
 
+/* 三段以上的 seg：中间按钮去掉左边框，避免双线 */
+.seg button + button {
+  border-left: 0;
+}
+
 .seg button.on {
   border-color: #30425f;
   background: #30425f;
@@ -400,6 +405,44 @@ input:focus {
   height: 100%;
   background: #30425f;
   transition: width 0.2s;
+}
+
+.hist {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  border: 1px solid #e2e6ec;
+  border-radius: 2px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.hist li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
+  border-top: 1px solid #eef1f5;
+}
+
+.hist li:first-child {
+  border-top: 0;
+}
+
+.hist .t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #222;
+}
+
+.hist .m {
+  flex: none;
+  color: #7a8698;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 768px) {

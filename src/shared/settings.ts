@@ -29,6 +29,7 @@ function fromLegacy(raw: Record<string, unknown>): Settings {
       types: [],
     },
     download: {
+      ...DEFAULT_SETTINGS.download,
       format: raw.preferFormat === 'avif' ? 'avif' : 'webp',
       concurrency: clamp(Number(raw.concurrency) || 8, 1, 512),
       archive: 'zip',
@@ -47,6 +48,11 @@ export function normalizeSettings(raw: unknown): Settings {
 
   const merged = deepMerge(structuredClone(DEFAULT_SETTINGS), r);
   merged.download.concurrency = clamp(Number(merged.download.concurrency) || 8, 1, 512);
+  merged.download.volumeMB = clamp(Number(merged.download.volumeMB) || 0, 0, 4096);
+  merged.download.historyLimit = clamp(Number(merged.download.historyLimit) || 0, 0, 100);
+  merged.reader.preload = clamp(Number(merged.reader.preload) || 3, 1, 10);
+  if (merged.reader.mode !== 'scroll') merged.reader.mode = 'paged';
+  if (!['width', 'height', 'original'].includes(merged.reader.fit)) merged.reader.fit = 'width';
   merged.filter.minPages = Math.max(0, Number(merged.filter.minPages) || 0);
   merged.filter.maxPages = Math.max(0, Number(merged.filter.maxPages) || 0);
   return merged;

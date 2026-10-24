@@ -1,11 +1,16 @@
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { normalizeSettings } from '../shared/settings';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import {
+  CHANNEL,
+  DL_HISTORY_KEY,
+  EHTAG_KEY,
   GALLERY_TYPES,
   LANGUAGES,
   splitList,
+  type DownloadJobRecord,
   type DownloadProgress,
+  type EhtagCache,
   type GalleryData,
   type PageStats,
   type Settings,
@@ -36,6 +41,13 @@ const TABS: { id: TabId; label: string }[] = [
   { id: 'download', label: '下载' },
   { id: 'config', label: '配置' },
 ];
+
+const STATUS_LABEL: Record<DownloadJobRecord['status'], string> = {
+  running: '进行中',
+  done: '完成',
+  failed: '失败',
+  cancelled: '已取消',
+};
 
 function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -106,6 +118,66 @@ export function App(props: AppProps) {
   const [showAllLang, setShowAllLang] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const [cfgMsg, setCfgMsg] = useState('');
+  const [dictBusy, setDictBusy] = useState(false);
+  const [dictMsg, setDictMsg] = useState('');
+  const [dictInfo, setDictInfo] = useState('读取中…');
+  const [hist, setHist] = useState<DownloadJobRecord[]>([]);
+
+  const describeDict = (c?: EhtagCache): string =>
+    c ? `${c.count} 条 · ${new Date(c.updatedAt).toLocaleDateString('zh-CN')}` : '未安装';
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const cfg = await chrome.storage.local.get(EHTAG_KEY);
+        setDictInfo(describeDict(cfg[EHTAG_KEY] as EhtagCache | undefined));
+      } catch {
+        setDictInfo('读取失败');
+      }
+    })();
+  }, []);
+
+  // 进度变化时刷新任务历史（worker 每次落盘都会更新 dl:history）
+  useEffect(() => {
+    void (async () => {
+      try {
+        const cfg = await chrome.storage.local.get(DL_HISTORY_KEY);
+        const list = cfg[DL_HISTORY_KEY] as DownloadJobRecord[] | undefined;
+        setHist(Array.isArray(list) ? list : []);
+      } catch {
+        setHist([]);
+      }
+    })();
+  }, [props.progress]);
+
+  async function updateDict(): Promise<void> {
+    setDictBusy(true);
+    setDictMsg('');
+    try {
+      const r = (await chrome.runtime.sendMessage({ type: `${CHANNEL}:dict-update` })) as
+        | { ok?: boolean; count?: number; error?: string }
+        | undefined;
+      if (r?.ok) {
+        setDictMsg(`已更新 ${r.count ?? 0} 条词条`);
+        setDictInfo(`${r.count ?? 0} 条 · ${new Date().toLocaleDateString('zh-CN')}`);
+      } else {
+        setDictMsg(`更新失败：${r?.error ?? '后台无响应'}`);
+      }
+    } catch (e) {
+      setDictMsg(`更新失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setDictBusy(false);
+    }
+  }
+
+  async function clearHistory(): Promise<void> {
+    try {
+      await chrome.storage.local.set({ [DL_HISTORY_KEY]: [] });
+      setHist([]);
+    } catch {
+      /* 忽略 */
+    }
+  }
 
   function exportConfig(): void {
     const payload = {
@@ -147,6 +219,8 @@ export function App(props: AppProps) {
     props.onPatch((prev) => ({ ...prev, filter: { ...prev.filter, [k]: v } }));
   const patchEnhance = (k: keyof Settings['enhance'], v: boolean) =>
     props.onPatch((prev) => ({ ...prev, enhance: { ...prev.enhance, [k]: v } }));
+  const patchReader = <K extends keyof Settings['reader']>(k: K, v: Settings['reader'][K]) =>
+    props.onPatch((prev) => ({ ...prev, reader: { ...prev.reader, [k]: v } }));
   const toggleIn = (list: string[], key: string) =>
     list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
 
@@ -289,6 +363,51 @@ export function App(props: AppProps) {
             <Toggle checked={s.enhance.wheelNav} onChange={(v) => patchEnhance('wheelNav', v)} />
           </div>
           <div class="hint">滚到底部翻页条可见时，连续两次快速下滑直接进入下一页。</div>
+
+          <div class="row between">
+            <span class="lbl">接管在线阅读</span>
+            <Toggle checked={s.enhance.readerOverlay} onChange={(v) => patchEnhance('readerOverlay', v)} />
+          </div>
+          <div class="hint">开启后用扩展的浮层阅读器替代站点原始阅读页，支持翻页 / 缩放 / 预加载。</div>
+
+          <div class="sec">阅读器<em>接管后生效</em></div>
+          <div class="seg">
+            <button class={s.reader.mode === 'paged' ? 'on' : ''} onClick={() => patchReader('mode', 'paged')}>
+              分页
+            </button>
+            <button class={s.reader.mode === 'scroll' ? 'on' : ''} onClick={() => patchReader('mode', 'scroll')}>
+              长条滚动
+            </button>
+          </div>
+          <div class="row between" style={{ paddingTop: '8px' }}>
+            <span class="lbl">图片适配</span>
+            <div class="seg">
+              <button class={s.reader.fit === 'width' ? 'on' : ''} onClick={() => patchReader('fit', 'width')}>
+                宽度
+              </button>
+              <button class={s.reader.fit === 'height' ? 'on' : ''} onClick={() => patchReader('fit', 'height')}>
+                高度
+              </button>
+              <button class={s.reader.fit === 'original' ? 'on' : ''} onClick={() => patchReader('fit', 'original')}>
+                原始
+              </button>
+            </div>
+          </div>
+          <div class="row between">
+            <span class="lbl">预加载页数</span>
+            <NumField
+              value={s.reader.preload}
+              min={1}
+              max={10}
+              onChange={(v) => patchReader('preload', v)}
+              suffix="页"
+            />
+          </div>
+          <div class="row between">
+            <span class="lbl">键盘快捷键</span>
+            <Toggle checked={s.reader.shortcuts} onChange={(v) => patchReader('shortcuts', v)} />
+          </div>
+          <div class="hint">← → 翻页，+ − 缩放，Esc 关闭，F 全屏。</div>
         </div>
       ) : null}
 
@@ -367,6 +486,29 @@ export function App(props: AppProps) {
           <div class="hint">
             自动 = Bing 优先，失败转 Google。Google 在部分网络下会要求人机验证（302），此时请用 Bing 或自备代理。
           </div>
+
+          <div class="sec">离线词库<em>EhTagTranslation</em></div>
+          <div class="row between">
+            <span class="lbl">标签优先查本地词库</span>
+            <Toggle
+              checked={s.translate.offlineDict}
+              onChange={(v) => props.onPatch((p) => ({ ...p, translate: { ...p.translate, offlineDict: v } }))}
+            />
+          </div>
+          <div class="hint">
+            命中本地词库的标签直接显示中文，零网络请求；未命中才走在线机翻。词库约 1.5 万条，
+            首次需手动更新一次，之后随扩展缓存长期可用。
+          </div>
+          <div class="row between">
+            <span class="lbl">词库状态</span>
+            <span class="meta">{dictInfo}</span>
+          </div>
+          <div class="row" style={{ paddingTop: '6px' }}>
+            <button class="btn" disabled={dictBusy} onClick={updateDict}>
+              {dictBusy ? '更新中…' : '更新词库'}
+            </button>
+          </div>
+          {dictMsg ? <div class="hint">{dictMsg}</div> : null}
         </div>
       ) : null}
 
@@ -457,6 +599,50 @@ export function App(props: AppProps) {
               ) : null}
               {progress.lastError ? <div class="hint err">{progress.lastError}</div> : null}
             </>
+          ) : null}
+
+          <div class="row between">
+            <span class="lbl">断点续传</span>
+            <Toggle
+              checked={s.download.resume}
+              onChange={(v) => props.onPatch((p) => ({ ...p, download: { ...p.download, resume: v } }))}
+            />
+          </div>
+          <div class="hint">
+            重跑同一作品时跳过上次已成功的页，只补失败的；配合失败重试可续传被打断的大图集。
+          </div>
+
+          <div class="sec">任务历史</div>
+          {hist.length === 0 ? (
+            <div class="hint">暂无记录。</div>
+          ) : (
+            <ul class="hist">
+              {hist.map((h) => (
+                <li key={`${h.galleryid}-${h.startedAt}`}>
+                  <span class="t" title={h.title}>
+                    {h.title}
+                  </span>
+                  <span class="m">
+                    {h.done}/{h.total}
+                    {h.failed > 0 ? ` · 失败 ${h.failed}` : ''} · {STATUS_LABEL[h.status]}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div class="row between">
+            <span class="lbl">保留条数</span>
+            <NumField
+              value={s.download.historyLimit}
+              min={0}
+              max={100}
+              onChange={(v) => props.onPatch((p) => ({ ...p, download: { ...p.download, historyLimit: v } }))}
+            />
+          </div>
+          {hist.length > 0 ? (
+            <button class="btn" onClick={clearHistory}>
+              清空历史
+            </button>
           ) : null}
 
           <div class="hint">落盘 下载/hitomi/&lt;作品名&gt;/001.webp，重名覆盖。</div>

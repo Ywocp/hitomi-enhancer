@@ -112,6 +112,10 @@ export interface Settings {
     archive: 'none' | 'zip';
     /** 分卷体积上限（MB），0 = 不分卷 */
     volumeMB: number;
+    /** 断点续传：重跑同一作品时跳过已成功页 */
+    resume: boolean;
+    /** 任务历史保留条数，0 = 不记录 */
+    historyLimit: number;
   };
   translate: {
     /** 网页 UI 文案（内置字典，不走网络） */
@@ -122,6 +126,17 @@ export interface Settings {
     titles: boolean;
     target: 'zh-Hans' | 'zh-Hant' | 'en';
     provider: 'auto' | 'google' | 'bing';
+    /** 标签翻译优先查 EhTagTranslation 离线词库，未命中才回落在线机翻 */
+    offlineDict: boolean;
+  };
+  /** 阅读浮层（enhance.readerOverlay 控制是否接管，这里管接管后的行为） */
+  reader: {
+    mode: 'paged' | 'scroll';
+    fit: 'width' | 'height' | 'original';
+    /** 预加载页数 1-10 */
+    preload: number;
+    /** 键盘 / 双指快捷键 */
+    shortcuts: boolean;
   };
   ui: {
     /** 桌面常驻侧栏默认展开 */
@@ -148,10 +163,43 @@ export const DEFAULT_SETTINGS: Settings = {
     wheelNav: false,
     readerOverlay: true,
   },
-  download: { format: 'webp', concurrency: 8, archive: 'zip', volumeMB: 0 },
-  translate: { ui: true, tags: true, titles: true, target: 'zh-Hans', provider: 'auto' },
+  download: { format: 'webp', concurrency: 8, archive: 'zip', volumeMB: 0, resume: true, historyLimit: 20 },
+  translate: { ui: true, tags: true, titles: true, target: 'zh-Hans', provider: 'auto', offlineDict: true },
+  reader: { mode: 'paged', fit: 'width', preload: 3, shortcuts: true },
   ui: { sidebarOpen: true },
 };
+
+/** worker 把每个下载任务的状态写到 chrome.storage.local，键 = DL_JOB_PREFIX + galleryid */
+export const DL_JOB_PREFIX = 'dl:job:';
+/** 任务历史（数组，最多 settings.download.historyLimit 条） */
+export const DL_HISTORY_KEY = 'dl:history';
+/** EhTagTranslation 离线词库缓存 */
+export const EHTAG_KEY = 'ehtag:dict';
+
+export interface DownloadJobRecord {
+  galleryid: number;
+  title: string;
+  format: 'webp' | 'avif';
+  archive: 'none' | 'zip';
+  total: number;
+  done: number;
+  failed: number;
+  status: 'running' | 'done' | 'failed' | 'cancelled';
+  startedAt: number;
+  finishedAt?: number;
+  /** 已成功页的文件名，断点续传据此跳过 */
+  okNames?: string[];
+  failedNames?: string[];
+}
+
+export interface EhtagCache {
+  /** 词库版本时间戳 */
+  updatedAt: number;
+  /** 词条数 */
+  count: number;
+  /** key 为小写全 slug（female:apron）或裸名（apron），value 为中文名 */
+  map: Record<string, string>;
+}
 
 export interface DownloadProgress {
   type: 'hitomi-enhancer:progress';
