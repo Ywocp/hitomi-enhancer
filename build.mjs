@@ -32,6 +32,11 @@ const BUILDS = [
   { entry: 'src/page/probe.ts', out: 'dist/probe.js', extra: ['--format=iife'] },
   { entry: 'src/worker/index.ts', out: 'dist/worker.js', extra: ['--format=iife'] },
   { entry: 'src/background/index.ts', out: 'dist/background.js', extra: ['--format=esm'] },
+  {
+    entry: 'src/options/index.tsx',
+    out: 'dist/options.js',
+    extra: ['--format=iife', '--jsx=automatic', '--jsx-import-source=preact'],
+  },
 ];
 
 const argsOf = (b) => [...common, ...b.extra, `--outfile=${b.out}`, b.entry];
@@ -61,11 +66,14 @@ const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'))
 await writeFile(join(root, 'dist/manifest.json'), JSON.stringify(manifest, null, 2));
 await copyFile(join(root, 'public/rules.json'), join(root, 'dist/rules/rules.json'));
 await copyFile(join(root, 'public/worker.html'), join(root, 'dist/worker.html'));
+await copyFile(join(root, 'public/options.html'), join(root, 'dist/options.html'));
+await copyFile(join(root, 'src/options/options.css'), join(root, 'dist/options.css'));
 
 const size = async (p) => `${((await stat(join(root, p))).size / 1024).toFixed(1)}KB`;
 if (!watch) {
   console.log(
     `[build] content ${await size('dist/content.js')}  probe ${await size('dist/probe.js')}  ` +
-      `worker ${await size('dist/worker.js')}  background ${await size('dist/background.js')}`
+      `worker ${await size('dist/worker.js')}  background ${await size('dist/background.js')}  ` +
+      `options ${await size('dist/options.js')}`
   );
 }

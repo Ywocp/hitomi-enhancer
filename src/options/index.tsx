@@ -1,0 +1,376 @@
+/**
+ * 云同步授权 / 配置页（`options.html`）。
+ *
+ * 为什么必须单独开一个页面、而不是塞进页内侧栏：
+ *  - `identity.launchWebAuthFlow` 需要一个正常的扩展页面上下文，页内侧栏是注入到
+ *    hitomi 页面里的 Shadow DOM，拿不到扩展的 origin。
+ *  - 工具栏图标**不能**改成 `default_popup`——那会让 `chrome.action.onClicked`
+ *    彻底失效，而总开关正是靠它。所以入口走 `chrome.runtime.openOptionsPage()`。
+ */
+import { render } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
+import { CHANNEL } from '../shared/types';
+import type { ConflictSummary } from '../shared/sync';
+import type { ProviderId } from '../shared/providers/types';
+
+interface Status {
+  provider: ProviderId | 'off';
+  label: string;
+  configured: boolean;
+  needsResolve: boolean;
+  pending: boolean;
+  lastSyncAt: number;
+  lastError?: string;
+  summary: string;
+  remote?: { tags: number; settings: number; autoTags: number; updatedAt: number };
+  deviceId: string;
+  rev: number;
+}
+
+interface Reply {
+  ok: boolean;
+  error?: string;
+  detail?: string;
+  needsResolve?: boolean;
+  conflict?: ConflictSummary;
+  status?: Status;
+  url?: string;
+  redirect?: string;
+}
+
+const send = <T,>(type: string, payload: Record<string, unknown> = {}): Promise<T> =>
+  chrome.runtime.sendMessage({ type: `${CHANNEL}:${type}`, ...payload }) as Promise<T>;
+
+function fmt(ts: number): string {
+  return ts ? new Date(ts).toLocaleString('zh-CN') : '—';
+}
+
+function Msg({ kind, text }: { kind: 'ok' | 'err' | 'info'; text: string }) {
+  if (!text) return null;
+  return <div class={`msg ${kind}`}>{text}</div>;
+}
+
+export function App() {
+  const [status, setStatus] = useState<Status | null>(null);
+  const [provider, setProvider] = useState<ProviderId | 'off'>('off');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [appKey, setAppKey] = useState('');
+  const [secretKey, setSecretKey] = useState('');
+  const [appName, setAppName] = useState('hitomi-enhancer');
+  const [msg, setMsg] = useState<{ kind: 'ok' | 'err' | 'info'; text: string }>({ kind: 'info', text: '' });
+  const [busy, setBusy] = useState('');
+  const [conflict, setConflict] = useState<ConflictSummary | null>(null);
+
+  async function refresh() {
+    const r = await send<Reply>('sync-status');
+    if (r.ok && r.status) {
+      setStatus(r.status);
+      setProvider(r.status.provider);
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+    // 凭据字段不回显（没有读取明文的接口），只告诉用户「已经填过」
+    void chrome.storage.local.get('sync:meta').then((cfg) => {
+      const creds = (cfg['sync:meta'] as { creds?: Record<string, string> } | undefined)?.creds ?? {};
+      setBaseUrl(creds.baseUrl ?? '');
+      setUsername(creds.username ?? '');
+      setAppKey(creds.appKey ?? '');
+      setAppName(creds.appName ?? 'hitomi-enhancer');
+      if (creds.password) setPassword('__KEEP__');
+      if (creds.secretKey) setSecretKey('__KEEP__');
+    });
+  }, []);
+
+  const hasPass = password === '__KEEP__';
+  const hasSecret = secretKey === '__KEEP__';
+
+  async function save() {
+    setBusy('save');
+    setMsg({ kind: 'info', text: '' });
+    const input: Record<string, unknown> = { provider };
+    if (provider === 'webdav') {
+      input.webdav = {
+        baseUrl,
+        username,
+        ...(hasPass ? {} : { password }),
+      };
+    } else if (provider === 'baidu') {
+      input.baidu = {
+        appKey,
+        appName,
+        ...(hasSecret ? {} : { secretKey }),
+      };
+    }
+    const r = await send<Reply>('sync-config', { input });
+    setBusy('');
+    setMsg(r.ok ? { kind: 'ok', text: r.detail ?? '已保存' } : { kind: 'err', text: r.error ?? '保存失败' });
+    await refresh();
+  }
+
+  async function test() {
+    setBusy('test');
+    const r = await send<Reply & { detail: string }>('sync-test');
+    setBusy('');
+    setMsg({ kind: r.ok ? 'ok' : 'err', text: r.detail ?? (r.error || '未知结果') });
+  }
+
+  async function first(policy?: 'merge' | 'local' | 'remote') {
+    setBusy('first');
+    setMsg({ kind: 'info', text: '正在与云端比对…' });
+    const r = await send<Reply>('sync-first', policy ? { policy } : {});
+    setBusy('');
+    if (r.needsResolve && r.conflict) {
+      setConflict(r.conflict);
+      setMsg({ kind: 'info', text: '云端已有数据，请先选择合并策略。' });
+    } else if (r.ok) {
+      setConflict(null);
+      setMsg({ kind: 'ok', text: r.detail ?? '已连接' });
+    } else {
+      setMsg({ kind: 'err', text: r.error ?? '连接失败' });
+    }
+    await refresh();
+  }
+
+  async function now() {
+    setBusy('now');
+    setMsg({ kind: 'info', text: '同步中…' });
+    const r = await send<Reply>('sync-now');
+    setBusy('');
+    setMsg(r.ok ? { kind: 'ok', text: r.detail ?? '已同步' } : { kind: 'err', text: r.error ?? '同步失败' });
+    await refresh();
+  }
+
+  async function baiduAuth() {
+    setBusy('auth');
+    const begin = await send<Reply>('sync-baidu-auth');
+    if (!begin.ok || !begin.url) {
+      setBusy('');
+      setMsg({ kind: 'err', text: begin.error ?? '拿不到授权地址' });
+      return;
+    }
+    try {
+      // Edge 不支持 identity.getAuthToken，launchWebAuthFlow 是唯一可行路径
+      const redirect = await chrome.identity.launchWebAuthFlow({ url: begin.url, interactive: true });
+      if (!redirect) {
+        setMsg({ kind: 'err', text: '授权窗口没有返回回调地址' });
+        return;
+      }
+      const u = new URL(redirect);
+      const code = u.searchParams.get('code') ?? '';
+      const state = u.searchParams.get('state') ?? '';
+      const r = await send<Reply>('sync-baidu-code', { code, state });
+      setMsg(r.ok ? { kind: 'ok', text: r.detail ?? '授权成功' } : { kind: 'err', text: r.error ?? '换取 token 失败' });
+      await refresh();
+    } catch (e) {
+      setMsg({ kind: 'err', text: `授权窗口被关闭或失败：${e instanceof Error ? e.message : String(e)}` });
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function disconnect(removeRemote: boolean) {
+    const warn = removeRemote ? '确定要删除云端同步文件吗？其它设备将无法再同步。' : '确定断开同步吗？云端文件会保留。';
+    if (!confirm(warn)) return;
+    setBusy('disc');
+    const r = await send<Reply>('sync-disconnect', { removeRemote });
+    setBusy('');
+    setMsg(r.ok ? { kind: 'ok', text: r.detail ?? '已断开' } : { kind: 'err', text: r.error ?? '断开失败' });
+    setConflict(null);
+    await refresh();
+  }
+
+  return (
+    <div class="wrap">
+      <div>
+        <h1>云同步</h1>
+        <p class="lead">
+          同步「设置 + 三个标签栏 + 自动翻译的标签译文」。下载目录、词库缓存、翻译缓存这类设备级数据不会同步。
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>当前状态</h2>
+        <div class="status">
+          <div class="line">
+            <span class="k">后端</span>
+            <span class="v">{status?.label ?? '读取中…'}</span>
+          </div>
+          <div class="line">
+            <span class="k">状态</span>
+            <span class="v">{status?.summary ?? '—'}</span>
+          </div>
+          <div class="line">
+            <span class="k">上次同步</span>
+            <span class="v">{fmt(status?.lastSyncAt ?? 0)}</span>
+          </div>
+          <div class="line">
+            <span class="k">本地版本</span>
+            <span class="v">rev {status?.rev ?? 0} · 设备 {status?.deviceId ?? '—'}</span>
+          </div>
+          {status?.remote ? (
+            <div class="line">
+              <span class="k">云端</span>
+              <span class="v">
+                {status.remote.tags} 条标签 · {status.remote.settings} 项设置 · {status.remote.autoTags} 条自动翻译 ·{' '}
+                {fmt(status.remote.updatedAt)}
+              </span>
+            </div>
+          ) : null}
+          {status?.lastError ? (
+            <div class="line">
+              <span class="k">上次错误</span>
+              <span class="v">{status.lastError}</span>
+            </div>
+          ) : null}
+        </div>
+        <div class="actions">
+          <button class="primary" disabled={!status?.configured || !!busy} onClick={() => void now()}>
+            {busy === 'now' ? '同步中…' : '立即同步'}
+          </button>
+          <button disabled={!status?.configured || !!busy} onClick={() => void test()}>
+            {busy === 'test' ? '测试中…' : '测试连接'}
+          </button>
+          <button class="danger" disabled={provider === 'off' || !!busy} onClick={() => void disconnect(false)}>
+            断开同步
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>选择后端</h2>
+        <p class="sub">同时只能用一家；换后端会重新走一次「首次连接」比对。</p>
+        <div class="row">
+          <label for="prov">后端</label>
+          <select id="prov" value={provider} onChange={(e) => setProvider((e.target as HTMLSelectElement).value as ProviderId | 'off')}>
+            <option value="off">不启用</option>
+            <option value="webdav">WebDAV（坚果云 / Nextcloud / 自建）</option>
+            <option value="baidu">百度网盘（实验性）</option>
+          </select>
+        </div>
+
+        {provider === 'webdav' ? (
+          <>
+            <div class="row">
+              <label for="base">WebDAV 地址</label>
+              <input id="base" type="url" value={baseUrl} onInput={(e) => setBaseUrl((e.target as HTMLInputElement).value)} placeholder="https://dav.jianguoyun.com/dav/hitomi" />
+            </div>
+            <p class="hint">坚果云填「https://dav.jianguoyun.com/dav/」，密码用「应用密码」而不是登录密码。</p>
+            <div class="row">
+              <label for="user">用户名</label>
+              <input id="user" type="text" value={username} onInput={(e) => setUsername((e.target as HTMLInputElement).value)} />
+            </div>
+            <div class="row">
+              <label for="pass">密码 / 应用密码</label>
+              <input
+                id="pass"
+                type="password"
+                value={hasPass ? '' : password}
+                placeholder={hasPass ? '已保存（留空则不修改）' : ''}
+                onInput={(e) => setPassword((e.target as HTMLInputElement).value || (hasPass ? '__KEEP__' : ''))}
+              />
+            </div>
+          </>
+        ) : null}
+
+        {provider === 'baidu' ? (
+          <>
+            <div class="row">
+              <label for="ak">AppKey</label>
+              <input id="ak" type="text" value={appKey} onInput={(e) => setAppKey((e.target as HTMLInputElement).value)} />
+            </div>
+            <div class="row">
+              <label for="sk">SecretKey</label>
+              <input
+                id="sk"
+                type="password"
+                value={hasSecret ? '' : secretKey}
+                placeholder={hasSecret ? '已保存（留空则不修改）' : ''}
+                onInput={(e) => setSecretKey((e.target as HTMLInputElement).value || (hasSecret ? '__KEEP__' : ''))}
+              />
+            </div>
+            <div class="row">
+              <label for="an">应用名</label>
+              <input id="an" type="text" value={appName} onInput={(e) => setAppName((e.target as HTMLInputElement).value)} />
+            </div>
+            <p class="hint">文件会写到 /apps/{appName || 'hitomi-enhancer'}/ 下。</p>
+            <div class="actions">
+              <button disabled={!appKey || !!busy} onClick={() => void baiduAuth()}>
+                {busy === 'auth' ? '授权中…' : '授权并连接'}
+              </button>
+            </div>
+            <div class="tip">
+              百度网盘是<strong>实验性</strong>后端，有三条硬约束：
+              <ol>
+                <li>上传权限要在开放平台单独申请，并完成实名与应用上线审核；没开通时接口返回 31024。</li>
+                <li>refresh_token 一次性，用过即失效，本机必须原子写回，中途失败需重新授权。</li>
+                <li>上传域名要动态获取，且只能写 /apps/&lt;应用名&gt;/ 目录。</li>
+              </ol>
+              不想折腾这些就选 WebDAV。
+            </div>
+          </>
+        ) : null}
+
+        <div class="actions">
+          <button class="primary" disabled={!!busy} onClick={() => void save()}>
+            {busy === 'save' ? '保存中…' : '保存配置'}
+          </button>
+          <button disabled={provider === 'off' || !!busy} onClick={() => void first()}>
+            {busy === 'first' ? '比对中…' : '连接并首次同步'}
+          </button>
+        </div>
+        <Msg kind={msg.kind} text={msg.text} />
+      </div>
+
+      {conflict || status?.needsResolve ? (
+        <div class="card">
+          <h2>云端已有数据</h2>
+          <p class="sub">
+            {conflict
+              ? `云端 ${conflict.remoteTags} 条标签（其中 ${conflict.remoteOnlyTags} 条本地没有），本地独有 ${conflict.localOnlyTags} 条，同一条但归属不同 ${conflict.conflictingTags} 条，设置项差异 ${conflict.differingSettings} 项。`
+              : '首次连接还没选策略。'}
+          </p>
+          <div class="radios">
+            <label class={busy === 'first' ? '' : 'on'}>
+              <input type="radio" name="pol" checked onChange={() => void first('merge')} />
+              <span>
+                <b>合并两边（推荐）</b>
+                <span>同一项按「谁更新」取舍；首次合并不传播删除，所以两边都不会丢东西。</span>
+              </span>
+            </label>
+            <label>
+              <input type="radio" name="pol" onChange={() => void first('local')} />
+              <span>
+                <b>以本机为准</b>
+                <span>用本机数据覆盖云端。适合另一台设备的数据已经不要了。</span>
+              </span>
+            </label>
+            <label>
+              <input type="radio" name="pol" onChange={() => void first('remote')} />
+              <span>
+                <b>以云端为准</b>
+                <span>云端覆盖本机（覆盖前会把本机当前数据备份到 sync:meta.backup）。</span>
+              </span>
+            </label>
+          </div>
+        </div>
+      ) : null}
+
+      <div class="card">
+        <h2>危险操作</h2>
+        <p class="sub">删除云端文件会连带删掉 .bak 备份，其它设备之后无法再同步。</p>
+        <div class="actions">
+          <button class="danger" disabled={provider === 'off' || !!busy} onClick={() => void disconnect(true)}>
+            断开并删除云端文件
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const root = document.getElementById('root');
+if (root) render(<App />, root);

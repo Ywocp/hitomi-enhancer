@@ -1139,6 +1139,17 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
           />
           <div class="hint">导出文件名带日期；导入会整体覆盖当前配置，旧版 0.1.x 配置也能迁移。</div>
 
+          <div class="sec">云同步</div>
+          <div class="row between">
+            <span class="lbl">多设备同步</span>
+            <button class="btn" onClick={() => void chrome.runtime.openOptionsPage()}>
+              打开设置页
+            </button>
+          </div>
+          <div class="hint">
+            在独立标签页里配置 WebDAV 或百度网盘，同步「设置 + 三个标签栏 + 自动翻译的标签译文」。工具栏图标不能做弹窗，否则总开关就失效了。
+          </div>
+
           <div class="sec">维护</div>
           <button class="btn danger" onClick={() => props.onReplace(structuredClone(DEFAULT_SETTINGS))}>
             恢复默认设置

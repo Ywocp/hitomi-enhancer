@@ -3,6 +3,20 @@ import { ADBLOCK_SUBS_KEY, DEFAULT_SETTINGS, EHTAG_KEY, type EhtagCache } from '
 import { parseEhtagDatabase } from '../shared/ehtag';
 import { buildAdRules, adRuleIds, MAX_SUB_DOMAINS, parseSubscription } from '../shared/ads';
 import { normalizeSettings } from '../shared/settings';
+import {
+  baiduBeginAuth,
+  baiduFinishAuth,
+  initSyncAlarms,
+  loadMeta,
+  syncConfigure,
+  syncDisconnect,
+  syncFirst,
+  syncNow,
+  syncStatus,
+  syncTest,
+  watchChanges,
+  type SyncConfigInput,
+} from './sync';
 
 const CHANNEL = 'hitomi-enhancer';
 
@@ -429,6 +443,73 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
       );
       return true;
 
+    // ---------- 云同步 ----------
+
+    case `${CHANNEL}:sync-status`:
+      void syncStatus().then(
+        (s) => sendResponse({ ok: true, status: s }),
+        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
+
+    case `${CHANNEL}:sync-config`:
+      void syncConfigure(msg.input as SyncConfigInput).then(
+        (r) => sendResponse(r),
+        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
+
+    case `${CHANNEL}:sync-test`:
+      void syncTest().then(
+        (r) => sendResponse(r),
+        (e: unknown) => sendResponse({ ok: false, detail: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
+
+    case `${CHANNEL}:sync-now`:
+      void syncNow('manual').then(
+        (r) => sendResponse(r),
+        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
+
+    case `${CHANNEL}:sync-first`:
+      void syncFirst(msg.policy as 'merge' | 'local' | 'remote' | undefined).then(
+        (r) => sendResponse(r),
+        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
+
+    case `${CHANNEL}:sync-disconnect`:
+      void syncDisconnect(msg.removeRemote === true).then(
+        (r) => sendResponse(r),
+        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
+
+    // 百度授权：返回要打开的 URL，由 options 页 launchWebAuthFlow
+    case `${CHANNEL}:sync-baidu-auth`:
+      void baiduBeginAuth().then(
+        (r) => sendResponse(r),
+        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
+
+    case `${CHANNEL}:sync-baidu-code`:
+      void baiduFinishAuth(String(msg.code ?? ''), String(msg.state ?? '')).then(
+        (r) => sendResponse(r),
+        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
+
+    // 云端的备份文档（「以云端为准」前存的那份），给面板做回滚
+    case `${CHANNEL}:sync-backup`:
+      void loadMeta().then(
+        (m) => sendResponse({ ok: true, backup: m.backup ? { at: m.backup.at, tags: Object.keys(m.backup.doc.tags).length } : null }),
+        () => sendResponse({ ok: false })
+      );
+      return true;
+
     default:
       return false;
   }
@@ -439,6 +520,10 @@ void refreshMasterState();
 // 首装为空 → 这里补一次；之后靠 24h TTL 判过期（SW 每次唤醒都会走到）
 void maybeAutoRefreshDict();
 void scheduleDictAlarm();
+
+// 云同步：监听本地改动 → 攒 8s → 自动推一次；同时接管 he-sync 闹钟
+watchChanges();
+initSyncAlarms();
 
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.storage.local.get('settings').then((cfg) => {

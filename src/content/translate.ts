@@ -1,4 +1,4 @@
-import { EHTAG_KEY, type EhtagCache, type Settings } from '../shared/types';
+import { AUTO_TAG_KEY, EHTAG_KEY, type EhtagCache, type Settings } from '../shared/types';
 import { ehtagLookup, namespaceFromHref } from '../shared/ehtag';
 
 /** 站点 UI 文案（内置，不走网络） */
@@ -57,6 +57,70 @@ function persistCache(): void {
   saveTimer = window.setTimeout(() => {
     void chrome.storage.local.set({ [CACHE_STORAGE_KEY]: cache }).catch(() => undefined);
   }, 1500);
+}
+
+// ---------- 自动翻译的标签译文（与词库分开） ----------
+
+/**
+ * 自动翻译的**标签**译文表，key = `${目标语言}|${slug}`。
+ *
+ * 为什么要和 `cache` 分开：
+ *  1. 词库是权威数据；词库一更新，被覆盖的机翻条目必须删掉，否则云同步会把
+ *     过时的机翻译文又传出去。分开存才能精确识别「这条是机翻的」。
+ *  2. 这份表要参与云同步（`sync.ts` 的 `autoTags`），而 `cache` 里混着标题与 UI
+ *     文案，体积不可控，整体同步会把文档撑爆。
+ */
+let autoTags: Record<string, string> = {};
+let autoLoaded = false;
+let autoSaveTimer = 0;
+
+const autoKey = (slug: string, target: string): string => `${target}|${slug.toLowerCase()}`;
+
+async function loadAuto(): Promise<void> {
+  if (autoLoaded) return;
+  try {
+    const cfg = await chrome.storage.local.get(AUTO_TAG_KEY);
+    autoTags = (cfg[AUTO_TAG_KEY] as Record<string, string> | undefined) ?? {};
+  } catch {
+    autoTags = {};
+  }
+  autoLoaded = true;
+}
+
+function persistAuto(): void {
+  window.clearTimeout(autoSaveTimer);
+  autoSaveTimer = window.setTimeout(() => {
+    void chrome.storage.local.set({ [AUTO_TAG_KEY]: autoTags }).catch(() => undefined);
+  }, 1200);
+}
+
+/**
+ * 词库更新后，剪掉已经被词库覆盖的机翻条目。
+ *
+ * 用户要求：「当词库更新了这个 tags，那么就删除翻译的 tags 不再上传」。
+ * 删除后本地表里没有这些 key，云同步侧的 `reconcileMeta` 会把它们写成墓碑，
+ * 其它设备随之删除。词库查询不区分目标语言（词库只提供简体中文），
+ * 所以目标语言不是 zh-Hans 时不剪——那边词库本来就不参与。
+ */
+function pruneAutoByDict(next: EhtagCache | null): void {
+  if (!next?.map) return;
+  let dropped = 0;
+  for (const key of Object.keys(autoTags)) {
+    const i = key.indexOf('|');
+    const target = i < 0 ? '' : key.slice(0, i);
+    const slug = i < 0 ? key : key.slice(i + 1);
+    if (!slug) continue;
+    // 词库是简体中文词条，只有目标语言是 zh-Hans 才会真正被它取代
+    if (target !== 'zh-Hans') continue;
+    if (ehtagLookup(next, slug)) {
+      delete autoTags[key];
+      dropped += 1;
+    }
+  }
+  if (dropped > 0) {
+    persistAuto();
+    document.documentElement.dataset.heAutoTags = `pruned:${dropped}`;
+  }
 }
 
 // ---------- 离线词库（EhTagTranslation） ----------
@@ -188,6 +252,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes[EHTAG_KEY]) return;
   dict = (changes[EHTAG_KEY].newValue as EhtagCache | undefined) ?? null;
   dictReady = Promise.resolve();
+  // 词库变新了：先剪掉被它覆盖的机翻条目，再重跑翻译
+  pruneAutoByDict(dict);
   for (const a of document.querySelectorAll<HTMLAnchorElement>(TAG_SELECTOR)) {
     delete a.dataset.heTr;
     delete a.dataset.hePending;
@@ -205,12 +271,14 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
   if (!s.tags) return;
   await loadCache();
   await loadDict();
+  await loadAuto();
   lastSettings = s;
 
   const localDict = dictFor(s);
   const nodes = [...root.querySelectorAll<HTMLAnchorElement>(TAG_SELECTOR)];
   const todo: Array<{ el: HTMLAnchorElement; text: string; mark: string }> = [];
   let dictHits = 0;
+  let autoHits = 0;
 
   for (const a of nodes) {
     if (a.dataset.heTr || a.dataset.hePending) continue;
@@ -228,17 +296,28 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
       dictHits += 1;
       a.textContent = zh + genderMark(raw);
       a.title = raw;
-      a.dataset.heTr = '1';
+      a.dataset.heTr = 'dict';
       delete a.dataset.hePending;
       continue;
     }
 
-    // 2) 未命中 → 沿用原有的在线结果缓存
+    // 2) 已缓存的自动翻译（云同步下发或本机此前机翻过）
+    const auto = autoTags[autoKey(clean, s.target)];
+    if (auto) {
+      autoHits += 1;
+      a.textContent = auto + genderMark(raw);
+      a.title = raw;
+      a.dataset.heTr = 'auto';
+      delete a.dataset.hePending;
+      continue;
+    }
+
+    // 3) 未命中 → 沿用原有的在线结果缓存
     const hit = cache[cacheKey(clean, s.target)];
     if (hit) {
       a.textContent = hit + genderMark(raw);
       a.title = raw;
-      a.dataset.heTr = '1';
+      a.dataset.heTr = 'auto';
       delete a.dataset.hePending;
     } else {
       todo.push({ el: a, text: clean, mark: genderMark(raw) });
@@ -249,6 +328,8 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
   // `hit:N` = N 个标签由离线词库直出。面板与 tools/verify.mjs 都读这个标记，
   // 用来区分「汉化来自词库」与「汉化来自在线机翻」，避免网络故障时误判。
   document.documentElement.dataset.heDict = localDict ? `hit:${dictHits}` : 'off';
+  // 自动翻译命中数单独一个观测点，别和词库混在一起（两者语义不同，混了就看不出缓存是否生效）
+  document.documentElement.dataset.heAutoTags = `hit:${autoHits}`;
 
   if (todo.length === 0) return;
   await fetchTranslations(
@@ -256,15 +337,27 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
     s
   );
 
+  let fresh = 0;
   for (const { el, text, mark } of todo) {
     const hit = cache[cacheKey(text, s.target)];
     if (hit) {
       el.textContent = hit + mark;
       el.title = text;
-      el.dataset.heTr = '1';
+      el.dataset.heTr = 'auto';
+      // 在线机翻结果额外落一份进「自动翻译的标签表」：这份要参与云同步，
+      // 且词库更新后能被精确剪掉（见 pruneAutoByDict）。
+      const k = autoKey(text, s.target);
+      if (autoTags[k] !== hit) {
+        autoTags[k] = hit;
+        fresh += 1;
+      }
     }
     // 失败则清除 pending，下次触发时重试
     delete el.dataset.hePending;
+  }
+  if (fresh > 0) {
+    persistAuto();
+    document.documentElement.dataset.heAutoTags = `added:${fresh}`;
   }
 }
 

@@ -248,6 +248,15 @@ export const DL_HISTORY_KEY = 'dl:history';
 export const EHTAG_KEY = 'ehtag:dict';
 /** 广告订阅清单解析结果缓存 */
 export const ADBLOCK_SUBS_KEY = 'adblock:subs';
+/**
+ * 自动翻译的**标签**译文缓存（key = `${目标语言}|${slug}`）。
+ *
+ * 刻意与词库（`ehtag:dict`）和通用译文缓存（`translateCache`）分开：
+ * - 词库是权威数据，更新后要能精确地把被它覆盖的机翻条目删掉；
+ * - `translateCache` 里混着标题与 UI 文案，体积不可控，不能整体同步。
+ * 这份表要参与云同步（见 `src/shared/sync.ts` 的 `autoTags`）。
+ */
+export const AUTO_TAG_KEY = 'tagAuto';
 
 export interface DownloadJobRecord {
   galleryid: number;

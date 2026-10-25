@@ -221,8 +221,27 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 ### 配置备份
 - 「配置」页可导出/导入 JSON（含全部设置），也支持一键恢复默认
 - 导入兼容旧版 0.1.x 的配置结构，会自动迁移
-- 云同步（WebDAV / OneDrive / Google Drive / 百度网盘）**尚未实现**，设计见
-  [`需求-云同步-v0.6.0.md`](需求-云同步-v0.6.0.md)（含四家鉴权差异、冲突裁决规则与开工前必须现场验证的 8 件事）
+- **云同步（v0.6.0，已实现 WebDAV 与百度网盘）**：面板「配置」页点「打开设置页」进独立授权页
+  （`options.html`）。工具栏图标不能挂 popup —— 那会让 `chrome.action.onClicked` 永远不触发，总开关就废了。
+  - **同步什么**：设置里 26 个可跨设备的叶子（过滤 / 增强 / 翻译 / 广告订阅开关 / 阅读器 / 侧栏开合）
+    + 三个标签栏（喜好 / 厌恶 / 屏蔽）+ 自动翻译的标签译文。
+  - **不同步什么**：总开关 `enabled`、整个 `download.*`（并发数这类是机器相关的）、
+    `adblock.subsUpdatedAt`、词库缓存 `ehtag:dict`、翻译缓存 `translateCache`、
+    `dl:history` / `dl:job:*` / `downloadProgress`、以及四个一次性迁移标记。
+  - **删除要留墓碑**：删掉一条标签会在云端写 `l:'none'`，否则别的设备同步回来又给你复活。
+    自动翻译被词库收录后同样写 `v:''` 墓碑并删除本机译文。
+  - **冲突**：逐条时间戳 LWW（后写胜），同毫秒用设备 id 字典序决胜，保证各设备算出同一结果。
+    首次连接必须三选一（合并 / 以本机为准 / 以云端为准），选「以云端为准」前会把本机数据存进
+    `sync:meta.backup` 可回滚；首次合并**不传播删除**，否则一边空库能把另一边清空。
+  - **WebDAV**：坚果云填 `https://dav.jianguoyun.com/dav/`，密码用**应用密码**。
+    写盘流程是 `.lock` 抢锁 → `PUT sync.json.temp` → `PROPFIND` 校验字节数 → 滚动 3 份 `.bak` →
+    `MOVE` 原子替换 → 再 `PROPFIND` 回读校验（**不信 2xx**）。服务端要求 301/302 跳转时直接报错，
+    因为 `http→https` 跳转会把 `PUT` 降级成 `GET`，写不进去还不报错。
+  - **百度网盘（实验性）**：`refresh_token` 是**一次性**的，刷新后必须原子写回本机，写失败即掉线；
+    上传域名必须按接口动态取；路径固定 `/apps/<应用名>/`。上传权限要在开放平台单独申请并完成实名
+    与应用上线审核，没开通时接口返回 `31024` —— 这就是它标「实验性」的原因。
+  - 设计细节（四家后端的鉴权差异、并发控制、开工前要现场验证的事）见
+    [`需求-云同步-v0.6.0.md`](需求-云同步-v0.6.0.md)。OneDrive 与 Google Drive 尚未接入。
 
 ## 开发
 
@@ -255,9 +274,16 @@ npm run watch       # 监听模式（仍需在扩展页手动刷新）
 | `src/shared/translate.ts` | 扩展页(iframe) | Bing 主 / Google 备的机器翻译，result 缓存 + 连续失败熔断 |
 | `src/shared/ehtag.ts` | — | EhTagTranslation 发布库解析（全 slug + 裸名双 key）与查表，纯逻辑 |
 | `src/shared/ads.ts` | — | DNR 广告规则生成器：整域第三方 block + 路径兜底 + **公用订阅域名解析/切块**（`parseSubscription` / `normalizeDomain` / `buildSubscriptionRules`），纯逻辑，SW 与测试共用 |
-| `src/shared/types.ts` | — | 设置契约、`DEFAULT_SETTINGS`、`DEFAULT_AD_SUBSCRIPTIONS`、消息类型、`EHTAG_KEY` / `ADBLOCK_SUBS_KEY` / `DL_JOB_PREFIX` / `DL_HISTORY_KEY` |
+| `src/shared/types.ts` | — | 设置契约、`DEFAULT_SETTINGS`、`DEFAULT_AD_SUBSCRIPTIONS`、消息类型、`EHTAG_KEY` / `ADBLOCK_SUBS_KEY` / `AUTO_TAG_KEY` / `DL_JOB_PREFIX` / `DL_HISTORY_KEY` |
 | `src/shared/settings.ts` | — | `normalizeSettings` 深合并 + clamp + 0.1.x 配置迁移 + 订阅 URL 校验 |
-| `src/background/index.ts` | SW | 轻量编排：DNR 规则兜底、**广告规则同步（含订阅拉取 + 24h TTL 缓存）**、**工具栏图标总开关**、windowId、页数批量查询、**离线词库下载与缓存** |
+| `src/shared/sync.ts` | — | **云同步纯逻辑**（零 chrome API，可直接 node 测）：`SyncDoc` 契约、`flattenSettings` / `diffTags` / `reconcileMeta`、LWW 合并 `mergeDocs`、墓碑、`pruneAutoTagsByDict`（词库收录后剪掉机翻）、`correctClock`；`SYNC_SETTING_PATHS` 是跨设备叶子的白名单 |
+| `src/shared/providers/webdav.ts` | — | WebDAV 后端：`.lock` 抢锁、`PUT .temp` → `PROPFIND` 校验 → `MOVE` 原子替换 → 回读校验、3 份 `.bak` 轮转、`redirect:'manual'`（跳转会把 PUT 降级成 GET）、Basic Auth 中文凭据走 UTF-8 |
+| `src/shared/providers/baidu.ts` | — | 百度网盘后端（实验性）：`refresh_token` 一次性且必须原子写回、上传域名动态获取、`/apps/<应用名>/` 路径约束、`errno` 映射（31024 = 没申请上传权限） |
+| `src/shared/providers/types.ts` | — | `RemoteProvider` 接口 + `SyncError`（用 `name` 判定，跨 bundle 的 `instanceof` 会失效） |
+| `src/background/index.ts` | SW | 轻量编排：DNR 规则兜底、**广告规则同步（含订阅拉取 + 24h TTL 缓存）**、**工具栏图标总开关**、windowId、页数批量查询、**离线词库下载与缓存**、**云同步 9 个消息入口** |
+| `src/background/sync.ts` | SW | 云同步编排：凭据只在本机、首次连接三选一 + 备份、`runSync` 抢锁/拉/合并/推（`CONFLICT` 重放 3 轮）、回写本地后挡住自己的 `storage.onChanged` 回声（`quietUntil` 时间窗，布尔锁会被异步事件漏掉）、`alarms` 定时 |
+| `src/options/index.tsx` | 扩展页 | 云同步授权页（独立标签页）：后端切换、凭据输入（密码不回显，用 `__KEEP__` 占位）、测试连接、首次合并三选一、断开；百度走 `identity.launchWebAuthFlow`（Edge 不支持 `getAuthToken`） |
+| `public/options.html` | 扩展页 | 授权页外壳，`options_ui` 指向它 |
 | `public/rules.json` | DNR | 给 CDN 请求补 `Referer: https://hitomi.la/` |
 
 侧栏是**页内 Shadow DOM**（`aside#hitomi-enhancer-sidebar`），不使用 `chrome.sidePanel`——
@@ -283,7 +309,10 @@ manifest 不申请该权限。工具栏图标**没有** `default_popup`，所以
 ```bash
 # 前置：启动带调试端口的 Edge 并加载 dist（见上）
 npm run verify
-node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
+node tools/tmp-dl-selftest.mjs         # 下载器纯逻辑（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
+node tools/tmp-sync-selftest.mjs       # 云同步纯逻辑（白名单 / 合并 / 墓碑 / 时钟校正 / 机翻剪枝）
+node tools/tmp-provider-selftest.mjs   # WebDAV + 百度两个后端（锁 / 原子写 / errno 映射）
+node tools/tmp-sync-e2e.mjs            # 云同步编排端到端（首次连接 / 冲突 / 回声 / 闹钟）
 ```
 
 `tools/tmp-dl-selftest.mjs` 目前 **88 项**：`planResume` / `splitEntries` / `buildJobs` / `fallbackGalleryId` /
@@ -292,7 +321,7 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 停滞看门狗 / 取消下载（取消后 `active:false` `cancelled:true` 无 `lastError`、`dl:job` 记 `cancelled`、
 取消后可立刻重开）。
 
-`tools/verify.mjs` 目前 **57 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
+`tools/verify.mjs` 目前 **63 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
 **响应式收拢态（921px）导航隐藏 / 汉堡出现 / 搜索区换行**、
 **宽屏（1600px）导航展开 / 搜索区留在第一行 / 容器放开 1060px 上限**、
 **960–1100px 死区无横向滚动条（8 个宽度全扫）**、
@@ -312,9 +341,14 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 **页面标签栏按类别分组（标签/画师/系列…）**、**页面标签栏只列未归类的标签**、
 **网页标签原生拖进三栏（`text/uri-list` 解析）**、
 **无缝加载按 `enhance.seamlessPages`（总页数）封顶**、**末页「加载下一页」按钮（含页码与总量、点一次上限 +1）**、
-**底部页码条同步到实际页码且关闭后可还原**、分卷算法。
+**底部页码条同步到实际页码且关闭后可还原**、分卷算法、
+**云同步：授权页三个文件都已打包**、**manifest 有 identity/alarms 与 options_ui 且 `action` 不带 popup**、
+**`sync:meta` 独立成键不污染 `Settings`**、**同步白名单不含设备级字段**、
+**`SyncError` 用 `name` 判定（跨 bundle 的 `instanceof` 会失效）**、**无备份时 `sync-backup` 返回空而不是报错**。
 
-广告拦截开着与关着都必须 **57/57**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
+云同步的三套 node 测试合计 **106 项**（57 + 24 + 25）。
+
+广告拦截开着与关着都必须 **63/63**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
 改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
 
 想看响应式布局的逐宽度几何，跑 `node tools/layout-probe.mjs`（默认量 1920→500 共 13 个宽度，
