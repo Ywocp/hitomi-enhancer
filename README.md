@@ -106,8 +106,10 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 ### 翻页与无缝加载
 - 非搜索页分页条插入跳页输入框
 - **无缝加载**（默认开，取代旧的「滚轮快滑翻页」）：滚到距底部 900px 时自动抓下一页并**追加**到列表末尾，
-  不重排整页、不跳转、URL 不变。最多自动追加 20 页，避免无限滚动把内存吃满；
-  到达末页 / 无 nozomi / 网络出错都会停手并写 `dataset.heSeamless`（`end` / `cap` / `dup` / `error`）便于排查
+  不重排整页、不跳转、URL 不变。自动追加的页数由 **`enhance.seamlessPages`**（1–50，默认 10）决定，
+  到上限就停手，并在列表末尾放一个「加载下一页（第 N 页）」按钮，点一次多加载一页、上限自增，
+  不受设置限制；到达末页时按钮变灰显示「已经是最后一页」。
+  各种停手原因写 `dataset.heSeamless`（`end` / `cap` / `dup` / `error` / `page:N`）便于排查
   - 取页机制照抄站点 `galleryblock.js`：对 `<tag>-<language>.nozomi` 发
     `Range: bytes=(page-1)*25*4 - page*25*4-1`，响应是 25 个大端 int32（每 4 字节一个 galleryid），
     再逐个取 `//<domain>/galleryblock/<id>.html` 片段。只 append，不像站点那样整块替换 `.gallery-content`
@@ -115,6 +117,11 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
     area 页、`doujinshi/*` 都是 404 —— 这些页面不启用无缝加载，退回普通分页
   - `parseListState()` 逐行对齐站点 `fetch_nozomi()` 的 URL 解析（含 area / orderby / orderbykey 的切分规则），
     搜索页与详情页返回 `null` 直接跳过
+  - **底部页码条跟着实际页码走**：站点只在加载时画一次页码条，追加卡片后仍高亮第 1 页。
+    扩展用 `syncPager(cur, last)` 复刻 `paging.js:insert_paging()` 的算法重绘**底部**那条
+    （顶部不动、容器不清空所以跳页输入框还在），当前页是唯一没有 `<a>` 的 `<li>`。
+    关闭无缝加载 / 关总开关 / 离开列表页时用 `restorePager()` 还原成首次同步前的快照。
+    `dataset.heSeamlessPager` 记当前高亮页码
   - **追加的卡片要自己翻 `lazyload`**：`galleryblock/<id>.html` 片段里的图只有 `data-src` / `data-srcset`，
     站点渲染后会调 `flip_lazy_images()` 搬成 `src` / `srcset`；扩展照做一遍（`flipLazyImages()`），
     否则新追加的卡片预览图全是空白。翻了几处写 `dataset.heSeamlessImg` 便于验证
@@ -236,7 +243,7 @@ npm run watch       # 监听模式（仍需在扩展页手动刷新）
 | `src/content/enhance.ts` | ISOLATED | 标签内联展开、列表页数徽章 `(N)` 插在标题链接**之前**（IntersectionObserver 懒加载）、预览新标签、跳页输入框 |
 | `src/content/translate.ts` | ISOLATED | UI 字典（不走网络）+ 标签/画师/标题译文注入；标签优先查离线词库 |
 | `src/content/reader.ts` | ISOLATED | 在线阅读浮层（捕获阶段接管 `read-online` + `.cover a` + 缩略图）：paged/scroll 双模式、四档适配、预加载、缩放快捷键；千页优化（二分定位 + `content-visibility` + 已加载图片上限 120） |
-| `src/content/wheel.ts` → `src/content/seamless.ts` | ISOLATED | **无缝加载**：照抄站点 `galleryblock.js` 的 nozomi 字节 Range 取页 + `galleryblock/<id>.html` 片段，滚到底自动追加下一页（只 append 不重排，上限 20 页）；`parseListState()` 与站点 `fetch_nozomi()` 的 URL 解析逐行对齐 |
+| `src/content/wheel.ts` → `src/content/seamless.ts` | ISOLATED | **无缝加载**：照抄站点 `galleryblock.js` 的 nozomi 字节 Range 取页 + `galleryblock/<id>.html` 片段，滚到底自动追加下一页（只 append 不重排，页数由 `enhance.seamlessPages` 决定，到顶出「加载下一页」按钮）；`syncPager()` 复刻 `paging.js:insert_paging()` 让底部页码条跟随实际页码；`parseListState()` 与站点 `fetch_nozomi()` 的 URL 解析逐行对齐 |
 | `src/content/ads.ts` | ISOLATED | 广告 DOM 清理：`__clb` iframe / `ins.eas6a…` / 投放标记属性 / 1px 跟踪像素 / 随机 class 弹窗容器 |
 | `src/panel/App.tsx` | ISOLATED | Preact 面板（桌面侧栏与移动抽屉复用，6 个 tab）；草稿式数字输入 |
 | `src/panel/panel.css` | ISOLATED | 面板样式（注入 Shadow DOM，不受站点 CSS 影响） |
@@ -282,7 +289,7 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 停滞看门狗 / 取消下载（取消后 `active:false` `cancelled:true` 无 `lastError`、`dl:job` 记 `cancelled`、
 取消后可立刻重开）。
 
-`tools/verify.mjs` 目前 **54 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
+`tools/verify.mjs` 目前 **57 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
 **响应式收拢态（921px）导航隐藏 / 汉堡出现 / 搜索区换行**、
 **宽屏（1600px）导航展开 / 搜索区留在第一行 / 容器放开 1060px 上限**、
 **960–1100px 死区无横向滚动条（8 个宽度全扫）**、
@@ -300,9 +307,11 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 **优先级：同标签同时在厌恶与屏蔽时按屏蔽处理（划线灰底 + 作品隐藏）**、
 **无缝加载追加的卡片带预览图**、**老配置 `filter.blacklist` 一次性迁到 `highlight.blocked`**、
 **页面标签栏按类别分组（标签/画师/系列…）**、**页面标签栏只列未归类的标签**、
-**网页标签原生拖进三栏（`text/uri-list` 解析）**、分卷算法。
+**网页标签原生拖进三栏（`text/uri-list` 解析）**、
+**无缝加载按 `enhance.seamlessPages` 封顶**、**末页「加载下一页」按钮（含页码与总量、点一次上限 +1）**、
+**底部页码条同步到实际页码且关闭后可还原**、分卷算法。
 
-广告拦截开着与关着都必须 **54/54**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
+广告拦截开着与关着都必须 **57/57**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
 改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
 
 想看响应式布局的逐宽度几何，跑 `node tools/layout-probe.mjs`（默认量 1920→500 共 13 个宽度，
@@ -460,6 +469,17 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
     用户点栏里那枚以为在加、其实是重复；过滤后 chip 总数还会随归类实时减少，这也是「已归类」的直观反馈。
 54. **拾取按钮的状态别用改文案表达**。改成「点网页标签…」会让按钮宽度跳动、整行按钮位移；
     用 `.mini.on` 反白即可，状态由颜色承载，文案稳定。
+55. **无缝加载的页数上限不能写死，到顶必须留手动出口**。写死 `MAX_AUTO_PAGES=20` 时用户既改不了、
+    到了也只会静默停住。现在上限来自 `enhance.seamlessPages`，到顶后列表末尾出 `.he-more` 按钮手动 +1 页；
+    `setSeamless()` 只在**设置值变化**时才把 `cap` 拉回配置值（`wanted !== appliedCap`），
+    否则 `runAll()` 被 MutationObserver 反复触发会把用户手动点出来的上限吞回去。
+56. **底部页码条要复刻站点算法**。`paging.js:insert_paging()` 的顺序是
+    「1 / … / n-2 / n-1 / **n（纯文本，当前页标记）** / n+1 / n+2 / … / last」，`...` 的位置也固定；
+    只重写 `<ul>` 的 `innerHTML`（容器不清空，跳页输入框 `input.he-jump` 才不会被冲掉），
+    并且**只在快照为空时**存一次原始 HTML —— 首屏 `runAll()` 可能早于站点渲染，存到空快照会让还原时把页码条清空。
+57. **`document.visibilityState === 'hidden'` 时定时器几乎不触发**。表现是「滚到底毫无反应」，
+    排查时容易误判成无缝加载坏了。`Page.bringToFront` 不够，窗口最小化时仍 `hidden`；
+    必须 `Browser.getWindowForTarget` + `Browser.setWindowBounds({windowState:'normal'})` 把窗口恢复出来。
 
 ## 调试工具
 

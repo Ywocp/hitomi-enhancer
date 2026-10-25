@@ -132,6 +132,12 @@ export interface Settings {
     pageJump: boolean;
     /** 无缝加载：滚到列表底部自动抓下一页并追加卡片，取代旧的滚轮快滑翻页 */
     seamless: boolean;
+    /**
+     * 无缝加载自动追加的页数（1-50，默认 10）。
+     * 语义是**额外页数**：设 10 表示当前页之外再自动抓 10 页（共 11 页 / 275 张卡片）。
+     * 到顶后由末页的「加载下一页」按钮手动再加，不受此值限制。
+     */
+    seamlessPages: number;
     /** 接管「在线阅读」，用扩展的浮层阅读器 */
     readerOverlay: boolean;
   };
@@ -219,6 +225,7 @@ export const DEFAULT_SETTINGS: Settings = {
     previewNewTab: false,
     pageJump: true,
     seamless: true,
+    seamlessPages: 10,
     readerOverlay: true,
   },
   download: { format: 'webp', concurrency: 8, archive: 'zip', volumeMB: 0, resume: true, historyLimit: 20 },

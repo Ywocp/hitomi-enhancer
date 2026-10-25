@@ -147,6 +147,14 @@ html.he-compact-nav .navbar .header-table #search-button{flex:0 0 auto;margin-le
 /* 进度占比居中：条内文字不随填充宽度移动，也不给取消按钮留边（按钮整条覆盖） */
 #progressbar.he-dl-active .he-dlt{color:#4a5563}
 @media (hover:none){#progressbar.he-dl-active{cursor:pointer}}
+/* 无缝加载末页的「加载下一页」块：插在 .gallery-content 之后、底部页码条之前。
+   外观跟着站点走 —— 白底、1px #cfd6e2 边框（与 .page-container 同色系）、
+   文字 #30425f（顶栏导航色），hover 反过来用 #29313e 白字（与 .cover-column h1:hover 同款）。 */
+.he-more{margin:0 auto 16px;padding:14px 10px;border:1px solid #cfd6e2;border-radius:3px;background:#fff;text-align:center;clear:both}
+.he-more-btn{display:inline-block;margin:0;padding:7px 22px;border:1px solid #29313e;background:#53617b;color:#fff;font:14px Arial,Helvetica,"Microsoft YaHei",sans-serif;border-radius:2px;cursor:pointer;-webkit-appearance:none;appearance:none}
+.he-more-btn:hover:not(:disabled){background:#29313e}
+.he-more-btn:disabled{background:#e8e8e8;border-color:#cfd6e2;color:#8a8a8a;cursor:default}
+.he-more-meta{display:block;margin-top:6px;color:#696969;font-size:12px;font-variant-numeric:tabular-nums}
 `;
   document.head.appendChild(style);
 }
@@ -759,7 +767,7 @@ function runAll(): void {
       label: tagLabelOf(t.slug, t.kind, settings.translate),
     }));
     // 无缝加载：滚到列表底部自动抓下一页并追加（取代旧的滚轮快滑翻页）
-    setSeamless(settings.enhance.seamless);
+    setSeamless(settings.enhance.seamless, settings.enhance.seamlessPages);
     hookReadOnline(settings.enhance.readerOverlay);
 
     void applyTranslations(document, settings.translate);

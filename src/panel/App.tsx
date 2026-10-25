@@ -390,7 +390,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
 
   const patchFilter = (k: keyof Settings['filter'], v: unknown) =>
     props.onPatch((prev) => ({ ...prev, filter: { ...prev.filter, [k]: v } }));
-  const patchEnhance = (k: keyof Settings['enhance'], v: boolean) =>
+  const patchEnhance = <K extends keyof Settings['enhance']>(k: K, v: Settings['enhance'][K]) =>
     props.onPatch((prev) => ({ ...prev, enhance: { ...prev.enhance, [k]: v } }));
   const patchReader = <K extends keyof Settings['reader']>(k: K, v: Settings['reader'][K]) =>
     props.onPatch((prev) => ({ ...prev, reader: { ...prev.reader, [k]: v } }));
@@ -780,6 +780,19 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
             <Toggle checked={s.enhance.seamless} onChange={(v) => patchEnhance('seamless', v)} />
           </div>
           <div class="hint">替代原来的滚轮快滑翻页；列表页滚到接近底部时自动抓取下一页并追加。</div>
+          <div class="row between">
+            <span class="lbl">自动加载页数</span>
+            <NumField
+              value={s.enhance.seamlessPages}
+              min={1}
+              max={50}
+              onChange={(v) => patchEnhance('seamlessPages', v)}
+            />
+          </div>
+          <div class="hint">
+            当前页之外再自动抓几页（1–50，默认 10）。到达上限后列表末尾会出现「加载下一页」按钮，
+            点一次多加载一页，不受这里限制。
+          </div>
 
           <div class="row between">
             <span class="lbl">接管在线阅读</span>

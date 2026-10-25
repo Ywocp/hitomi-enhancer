@@ -60,6 +60,7 @@ export function normalizeSettings(raw: unknown): Settings {
   if (merged.reader.mode !== 'scroll') merged.reader.mode = 'paged';
   if (!['page', 'width', 'height', 'original'].includes(merged.reader.fit)) merged.reader.fit = 'page';
   merged.enhance.seamless = merged.enhance.seamless !== false;
+  merged.enhance.seamlessPages = clamp(Number(merged.enhance.seamlessPages) || 10, 1, 50);
   if (!['off', 'favorite', 'disliked', 'blocked'].includes(merged.highlight.picking)) merged.highlight.picking = 'off';
   // 三个标签列表都必须是去重后的字符串数组（导入的 JSON 可能带脏数据）
   for (const k of ['favorite', 'disliked', 'blocked'] as const) {
