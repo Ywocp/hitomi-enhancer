@@ -442,7 +442,14 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
     else acc.push({ kind: t.kind, tags: [t] });
     return acc;
   }, []);
-  const flatGrouped = pageGroups.flatMap((g) => g.tags);
+  /**
+   * 页面标签栏默认只铺 `tag` 这一类。
+   *
+   * 列表页一张卡片上除了标签还有画师/系列/角色/类型/语言，全铺出来会淹掉真正要挑的
+   * 标签，而且画师名往往又长又重复。其余类别收在「展开全部」后面。
+   */
+  const defaultGroups = pageGroups.filter((g) => g.kind === 'tag');
+  const pageCollapsed = pageGroups.length > defaultGroups.length;
 
   /** 判断这次拖动是不是从网页上拖来的（原生 `<a>` 拖动只带 URL，不带我们的模块变量） */
   const isExternalDrag = (e: DragEvent): boolean =>
@@ -637,7 +644,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               </div>
             ) : (
               <>
-                {(showAllPage ? pageGroups : pageGroups.slice(0, 4)).map((g) => (
+                {(showAllPage ? pageGroups : defaultGroups).map((g) => (
                   <div key={g.kind} class="taggroups">
                     <div class="taggroup-hd">{TAG_KIND_LABEL[g.kind] ?? g.kind}</div>
                     <div class="chips">
@@ -663,9 +670,9 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                     </div>
                   </div>
                 ))}
-                {flatGrouped.length > 40 || pageGroups.length > 4 ? (
+                {showAllPage || pageCollapsed || defaultGroups.some((g) => g.tags.length > 40) ? (
                   <button class="more" onClick={() => setShowAllPage((v) => !v)}>
-                    {showAllPage ? '收起' : `展开全部 ${pageTags.length} 个`}
+                    {showAllPage ? '收起' : `展开全部 ${pageTags.length} 个（含画师/系列等）`}
                   </button>
                 ) : null}
               </>
@@ -756,7 +763,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
             <span class="lbl">展开被省略的标签</span>
             <Toggle checked={s.enhance.expandTags} onChange={(v) => patchEnhance('expandTags', v)} />
           </div>
-          <div class="hint">列表卡片默认只显示 10 个标签，开启后移除末尾省略号并全部展开。</div>
+          <div class="hint">站点默认从第 11 个标签起隐藏。关闭时在卡片末尾显示「展开 +N」按钮（只有真的藏了标签才显示）；开启后直接摊开，不再需要点。</div>
 
           <div class="row between">
             <span class="lbl">列表显示总页数</span>

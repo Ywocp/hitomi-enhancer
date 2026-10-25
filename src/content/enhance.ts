@@ -5,20 +5,67 @@ const GID_RE = /-(\d+)\.html$/;
 
 const FOLD_LISTS = '.relatedtags ul, .artist-list ul, .series-list ul';
 
+/** 展开被隐藏的标签（`hidden-list-item` 由站点写，这里只摘 class 并记一笔，方便收回） */
+function unfold(ul: HTMLUListElement): number {
+  const list = ul.querySelectorAll<HTMLElement>('li.hidden-list-item');
+  list.forEach((li) => {
+    li.classList.remove('hidden-list-item');
+    li.dataset.heWasHidden = '1';
+  });
+  return list.length;
+}
+
+function refold(ul: HTMLUListElement): void {
+  ul.querySelectorAll<HTMLElement>('li[data-he-was-hidden]').forEach((li) => {
+    li.classList.add('hidden-list-item');
+    delete li.dataset.heWasHidden;
+  });
+}
+
 /**
- * 接管站点的「...」折叠：换成可点击的展开/收起按钮。
- * 站点用 `hidden-list-item` class 控制隐藏，这里只摘/挂 class，不猜它的 display 值。
+ * 接管站点的「...」折叠。
+ *
+ * 两种模式：
+ * - `on=true`（设置里「展开被省略的标签」开着）：**直接把隐藏项摊开**，不再生成按钮。
+ *   以前这里只建按钮不展开，于是开关打开后页面上仍是一排「展开 +N」，等于没生效。
+ * - `on=false`：建一个可点击的展开/收起按钮。
+ *
+ * 站点自己在第 11 个标签起就打 `hidden-list-item`，所以「有没有真的藏东西」看这个
+ * class 的数量就够了。**没有任何隐藏项时不生成按钮** —— 用户看到的「标签没超过 10 个
+ * 却出现展开标记」就是旧代码只看「有没有 `...`」造成的：站点偶尔会给个 `...` 但实际
+ * 没藏内容。
  */
 export function applyTagFold(root: ParentNode, on: boolean): void {
-  if (!on) return;
-
   root.querySelectorAll<HTMLUListElement>(FOLD_LISTS).forEach((ul) => {
-    if (ul.dataset.heFold === '1') return;
+    // 上一轮是自动展开、这一轮关掉了开关 → 收回并重建按钮
+    if (!on && ul.dataset.heFold === 'auto') {
+      refold(ul);
+      delete ul.dataset.heFold;
+      ul.querySelector('.he-tag-toggle')?.remove();
+    }
+    if (on && ul.dataset.heFold === '1') {
+      // 上一轮是按钮模式、这一轮打开了开关 → 摊开且撤掉按钮
+      unfold(ul);
+      ul.dataset.heFold = 'auto';
+      ul.querySelector('.he-tag-toggle')?.remove();
+      return;
+    }
 
     const items = [...ul.children] as HTMLElement[];
     const dots = items.find((li) => (li.textContent ?? '').trim().replace(/\./g, '') === '' && (li.textContent ?? '').includes('.'));
     const hidden = items.filter((li) => li.classList.contains('hidden-list-item'));
-    if (!dots && hidden.length === 0) return;
+
+    if (on) {
+      if (ul.dataset.heFold === 'auto') return;
+      ul.dataset.heFold = 'auto';
+      if (dots) dots.style.display = 'none';
+      unfold(ul);
+      return;
+    }
+
+    if (ul.dataset.heFold === '1') return;
+    // 没有真正被藏起来的标签就不做标记（只有省略号不算）
+    if (hidden.length === 0) return;
 
     ul.dataset.heFold = '1';
     const count = hidden.length;
@@ -29,20 +76,11 @@ export function applyTagFold(root: ParentNode, on: boolean): void {
     const a = document.createElement('a');
     a.setAttribute('role', 'button');
     a.tabIndex = 0;
-    a.textContent = count > 0 ? `展开 +${count}` : '展开';
+    a.textContent = `展开 +${count}`;
 
     const setOpen = (open: boolean) => {
-      if (open) {
-        ul.querySelectorAll<HTMLElement>('li.hidden-list-item').forEach((li) => {
-          li.classList.remove('hidden-list-item');
-          li.dataset.heWasHidden = '1';
-        });
-      } else {
-        ul.querySelectorAll<HTMLElement>('li[data-he-was-hidden]').forEach((li) => {
-          li.classList.add('hidden-list-item');
-          delete li.dataset.heWasHidden;
-        });
-      }
+      if (open) unfold(ul);
+      else refold(ul);
       a.textContent = open ? '收起 −' : `展开 +${count}`;
     };
 
@@ -212,7 +250,8 @@ export function applyDetailPages(root: ParentNode, gallery: GalleryData | null):
 
 /** 应用所有列表增强，返回是否需要重新过滤（页数会影响过滤结果） */
 export function applyEnhance(root: ParentNode, s: Settings['enhance']): void {
-  if (s.expandTags) applyTagFold(root, true);
+  // 关掉开关也要调一次：上一轮自动摊开的标签得收回去
+  applyTagFold(root, s.expandTags);
   applyPreviewNewTab(root, s.previewNewTab);
   applyPageJump(root, s.pageJump);
   observePages(root, s.showPages);

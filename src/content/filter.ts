@@ -234,8 +234,12 @@ const HL_CLASS = ['he-fav', 'he-dis', 'he-blk'];
 
 export function applyHighlight(root: ParentNode, s: Settings['highlight']): void {
   pickSettings = s;
+  // 作用域按「标签容器」划，不按 `.gallery-content`：列表页的标签在卡片内
+  // `.relatedtags`，详情页那套是 `TABLE.dj-desc > TD.relatedtags`（在 `.dj-content`
+  // 之下），两边唯一的共同祖先就是容器本身。以前圈 `.gallery-content` 前缀，
+  // 详情页整片标签都被排除在外 —— 这正是「列表页有高亮、详情页没有」的原因。
   const nodes = root.querySelectorAll<HTMLAnchorElement>(
-    '.gallery-content .relatedtags a, .gallery-content .artist-list a, .gallery-content .series-list a, #related-content a[href*="-all.html"], .artist-list a[href*="-all.html"], .series-list a[href*="-all.html"]'
+    '.relatedtags a, .artist-list a, .series-list a, #related-content a'
   );
 
   // 拾取模式的视觉提示每轮都要重挂（MutationObserver 会重建卡片）

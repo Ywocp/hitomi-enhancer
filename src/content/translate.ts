@@ -277,8 +277,6 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
   const localDict = dictFor(s);
   const nodes = [...root.querySelectorAll<HTMLAnchorElement>(TAG_SELECTOR)];
   const todo: Array<{ el: HTMLAnchorElement; text: string; mark: string }> = [];
-  let dictHits = 0;
-  let autoHits = 0;
 
   for (const a of nodes) {
     if (a.dataset.heTr || a.dataset.hePending) continue;
@@ -293,7 +291,6 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
     // 1) 离线词库优先：href 能解析出 namespace 时按全 slug 精确查，否则查裸名
     const zh = ehtagLookup(localDict, clean, namespaceFromHref(a.getAttribute('href') ?? ''));
     if (zh) {
-      dictHits += 1;
       a.textContent = zh + genderMark(raw);
       a.title = raw;
       a.dataset.heTr = 'dict';
@@ -304,7 +301,6 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
     // 2) 已缓存的自动翻译（云同步下发或本机此前机翻过）
     const auto = autoTags[autoKey(clean, s.target)];
     if (auto) {
-      autoHits += 1;
       a.textContent = auto + genderMark(raw);
       a.title = raw;
       a.dataset.heTr = 'auto';
@@ -327,9 +323,20 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
   // 观测点：本页标签的词库命中情况。`off` = 词库未安装/未启用/目标语言不是简中，
   // `hit:N` = N 个标签由离线词库直出。面板与 tools/verify.mjs 都读这个标记，
   // 用来区分「汉化来自词库」与「汉化来自在线机翻」，避免网络故障时误判。
-  document.documentElement.dataset.heDict = localDict ? `hit:${dictHits}` : 'off';
+  //
+  // 计数必须**从 DOM 现状重数**，不能用本轮的 dictHits：已经译过的标签在循环开头就被
+  // `if (a.dataset.heTr) continue` 跳过，第二轮之后 dictHits 恒为 0，会把 hit:N 覆盖成
+  // hit:0（表现为「命中了 556 个但标记显示 0」）。MutationObserver 会反复调用本函数，
+  // 所以这个坑一定会踩到。
+  let dictFinal = 0;
+  let autoFinal = 0;
+  for (const a of nodes) {
+    if (a.dataset.heTr === 'dict') dictFinal += 1;
+    else if (a.dataset.heTr === 'auto') autoFinal += 1;
+  }
+  document.documentElement.dataset.heDict = localDict ? `hit:${dictFinal}` : 'off';
   // 自动翻译命中数单独一个观测点，别和词库混在一起（两者语义不同，混了就看不出缓存是否生效）
-  document.documentElement.dataset.heAutoTags = `hit:${autoHits}`;
+  document.documentElement.dataset.heAutoTags = `hit:${autoFinal}`;
 
   if (todo.length === 0) return;
   await fetchTranslations(
