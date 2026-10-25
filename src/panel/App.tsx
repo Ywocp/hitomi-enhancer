@@ -407,8 +407,68 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   const [dropZone, setDropZone] = useState<HlList | 'page' | null>(null);
 
   /** slug → 页面标签栏里的译名（面板不自己查词库，content 侧算好传进来） */
-  const pageTags = props.pageTags;
-  const labelOf = (slug: string): string => pageTags.find((t) => t.slug === slug)?.label ?? slug;
+  const allPageTags = props.pageTags;
+  const labelOf = (slug: string): string => allPageTags.find((t) => t.slug === slug)?.label ?? slug;
+
+  /** 已进三栏的标签不再出现在「页面标签」栏里（那一栏只放还没归类的） */
+  const pickedSlugs = new Set<string>([
+    ...s.highlight.favorite,
+    ...s.highlight.disliked,
+    ...s.highlight.blocked,
+  ]);
+  const pageTags = allPageTags.filter((t) => !pickedSlugs.has(t.slug));
+
+  /** 页面标签按类别分组：标签 / 画师 / 系列 / 角色 / 类型 / 语言 / 社团 / 圈子 */
+  const TAG_KIND_ORDER = ['tag', 'artist', 'series', 'character', 'type', 'language', 'group', 'circle'];
+  const TAG_KIND_LABEL: Record<string, string> = {
+    tag: '标签',
+    artist: '画师',
+    series: '系列',
+    character: '角色',
+    type: '类型',
+    language: '语言',
+    group: '社团',
+    circle: '圈子',
+  };
+  const kindRank = (k: string): number => {
+    const i = TAG_KIND_ORDER.indexOf(k);
+    return i < 0 ? TAG_KIND_ORDER.length : i;
+  };
+  const pageGroups = [...pageTags].sort((a, b) => kindRank(a.kind) - kindRank(b.kind) || b.count - a.count || a.slug.localeCompare(b.slug)).reduce<
+    { kind: string; tags: typeof pageTags }[]
+  >((acc, t) => {
+    const last = acc[acc.length - 1];
+    if (last && last.kind === t.kind) last.tags.push(t);
+    else acc.push({ kind: t.kind, tags: [t] });
+    return acc;
+  }, []);
+  const flatGrouped = pageGroups.flatMap((g) => g.tags);
+
+  /** 判断这次拖动是不是从网页上拖来的（原生 `<a>` 拖动只带 URL，不带我们的模块变量） */
+  const isExternalDrag = (e: DragEvent): boolean =>
+    !dragTag && !!e.dataTransfer && [...e.dataTransfer.types].includes('text/uri-list');
+
+  /**
+   * 从原生拖拽的数据里取标签 slug。
+   *
+   * 网页上的标签是普通 `<a href="/tag/female%3Aapron-all.html">`，浏览器默认就能拖，
+   * `dataTransfer` 里自带 `text/uri-list`（标签 URL）与 `text/plain`。所以 content 侧
+   * 不需要挂任何 dragstart —— 面板这里按站点 URL 结构解析出裸名即可。
+   */
+  const SLUG_FROM_URL = /\/(?:tag|artist|series|character|type|language|group|circle)\/(.+?)-all\.html/i;
+  const slugFromDrag = (e: DragEvent): string | null => {
+    const dt = e.dataTransfer;
+    if (!dt) return null;
+    const raw = dt.getData('text/uri-list') || dt.getData('text/plain');
+    if (!raw) return null;
+    const m = SLUG_FROM_URL.exec(raw.trim());
+    if (!m) return null;
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return m[1];
+    }
+  };
 
   /** 把标签写进某个列表（先保证三个列表里只有它一份 —— 一个标签只属于一栏） */
   const setTagIn = (list: HlList, slug: string, add: boolean) => {
@@ -424,24 +484,25 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   const removeTag = (list: HlList, slug: string) => setTagIn(list, slug, false);
 
   /** 拖拽落点：把 slug 归到 to 栏；to==='page' 表示拖回页面栏 = 从所有列表移除 */
-  const dropTag = (to: HlList | 'page') => {
-    const d = dragTag;
+  const dropTag = (to: HlList | 'page', externalSlug?: string | null) => {
+    const slug = externalSlug || dragTag?.slug || null;
     dragTag = null;
     setDropZone(null);
-    if (!d) return;
+    if (!slug) return;
     if (to === 'page') {
       props.onPatch((prev) => {
         const next = { ...prev.highlight };
-        for (const k of ['favorite', 'disliked', 'blocked'] as const) next[k] = next[k].filter((x) => x !== d.slug);
+        for (const k of ['favorite', 'disliked', 'blocked'] as const) next[k] = next[k].filter((x) => x !== slug);
         return { ...prev, highlight: next };
       });
       return;
     }
-    setTagIn(to, d.slug, true);
+    setTagIn(to, slug, true);
   };
 
   const picking = s.highlight.picking;
-  const addOptions = pageTags.filter((t) => {
+  // 「＋」浮层要能显示已经归类的标签（点一下移除），所以这里用全量而不是未归类的那份
+  const addOptions = allPageTags.filter((t) => {
     const q = addQuery.trim().toLowerCase();
     if (!q) return true;
     return t.slug.toLowerCase().includes(q) || t.label.toLowerCase().includes(q);
@@ -548,52 +609,61 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
 
       {tab === 'highlight' ? (
         <div class="bd">
-          {/* 页面标签栏：当前页面上出现的所有标签，是三个列表的唯一来源 */}
+          {/* 页面标签栏：当前页面上还没归类的标签，是三个列表的唯一来源 */}
           <div
             class={dropZone === 'page' ? 'tagzone drop' : 'tagzone'}
             onDragOver={(e) => {
-              if (!dragTag) return;
+              if (!dragTag && !isExternalDrag(e)) return;
               e.preventDefault();
               setDropZone('page');
             }}
             onDragLeave={() => setDropZone((z) => (z === 'page' ? null : z))}
             onDrop={(e) => {
               e.preventDefault();
-              dropTag('page');
+              dropTag('page', slugFromDrag(e));
             }}
           >
             <div class="row between">
               <span class="lbl">
                 页面标签<em>{pageTags.length}</em>
               </span>
-              <span class="meta">拖到下面某一栏即可归类</span>
+              <span class="meta">未归类；从网页拖进来或拖到下面某一栏即可归类</span>
             </div>
             {pageTags.length === 0 ? (
-              <div class="hint">当前页面没有可用的标签（列表页请等卡片渲染完，或滚到底加载更多）。</div>
+              <div class="hint">
+                {allPageTags.length === 0
+                  ? '当前页面没有可用的标签（列表页请等卡片渲染完，或滚到底加载更多）。'
+                  : `本页 ${allPageTags.length} 个标签都已归类。`}
+              </div>
             ) : (
               <>
-                <div class="chips">
-                  {(showAllPage ? pageTags : pageTags.slice(0, 40)).map((t) => (
-                    <button
-                      key={`${t.kind}:${t.slug}`}
-                      class="chip page"
-                      title={`${t.slug}${t.kind ? ` · ${t.kind}` : ''}${t.count > 1 ? ` · 出现 ${t.count} 次` : ''}`}
-                      draggable
-                      onDragStart={() => {
-                        dragTag = { from: 'page', slug: t.slug };
-                      }}
-                      onDragEnd={() => {
-                        dragTag = null;
-                        setDropZone(null);
-                      }}
-                      onClick={() => setTagIn('favorite', t.slug, true)}
-                    >
-                      {t.label}
-                      {t.count > 1 ? <em>{t.count}</em> : null}
-                    </button>
-                  ))}
-                </div>
-                {pageTags.length > 40 ? (
+                {(showAllPage ? pageGroups : pageGroups.slice(0, 4)).map((g) => (
+                  <div key={g.kind} class="taggroups">
+                    <div class="taggroup-hd">{TAG_KIND_LABEL[g.kind] ?? g.kind}</div>
+                    <div class="chips">
+                      {(showAllPage ? g.tags : g.tags.slice(0, 40)).map((t) => (
+                        <button
+                          key={`${t.kind}:${t.slug}`}
+                          class="chip page"
+                          title={`${t.slug}${t.kind ? ` · ${t.kind}` : ''}${t.count > 1 ? ` · 出现 ${t.count} 次` : ''}`}
+                          draggable
+                          onDragStart={() => {
+                            dragTag = { from: 'page', slug: t.slug };
+                          }}
+                          onDragEnd={() => {
+                            dragTag = null;
+                            setDropZone(null);
+                          }}
+                          onClick={() => setTagIn('favorite', t.slug, true)}
+                        >
+                          {t.label}
+                          {t.count > 1 ? <em>{t.count}</em> : null}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+                {flatGrouped.length > 40 || pageGroups.length > 4 ? (
                   <button class="more" onClick={() => setShowAllPage((v) => !v)}>
                     {showAllPage ? '收起' : `展开全部 ${pageTags.length} 个`}
                   </button>
@@ -609,14 +679,14 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                 key={L.key}
                 class={dropZone === L.key ? `tagzone drop ${L.cls}` : 'tagzone'}
                 onDragOver={(e) => {
-                  if (!dragTag) return;
+                  if (!dragTag && !isExternalDrag(e)) return;
                   e.preventDefault();
                   setDropZone(L.key);
                 }}
                 onDragLeave={() => setDropZone((z) => (z === L.key ? null : z))}
                 onDrop={(e) => {
                   e.preventDefault();
-                  dropTag(L.key);
+                  dropTag(L.key, slugFromDrag(e));
                 }}
               >
                 <div class="row between">
@@ -628,9 +698,13 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                     <button
                       class={picking === L.key ? 'mini on' : 'mini'}
                       onClick={() => togglePicking(L.key)}
-                      title="点网页上的标签直接加入本栏（不会跳转）"
+                      title={
+                        picking === L.key
+                          ? '已开启：点网页上的标签即加入本栏（不会跳转），再点一次关闭'
+                          : '点网页上的标签直接加入本栏（不会跳转）'
+                      }
                     >
-                      {picking === L.key ? '点网页标签…' : '拾取'}
+                      拾取
                     </button>
                     <button class="mini" onClick={() => setAddTarget(L.key)} title="从页面标签栏里选">
                       ＋
@@ -1093,7 +1167,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               value={addQuery}
               onInput={(e) => setAddQuery((e.target as HTMLInputElement).value)}
             />
-            {pageTags.length === 0 ? (
+            {allPageTags.length === 0 ? (
               <div class="hint">当前页面没有标签，可先点「拾取」再点网页上的标签。</div>
             ) : addOptions.length === 0 ? (
               <div class="hint">没有匹配的标签。</div>
@@ -1128,7 +1202,9 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                 {picking === addTarget ? '拾取已开启：去点网页标签' : '改为从网页上拾取'}
               </button>
             </div>
-            <div class="hint">点一下即加入，再点一下移除。同一标签只会保存在一栏里。</div>
+            <div class="hint">
+              点一下即加入，再点一下移除。同一标签只会保存在一栏里。桌面端也可以直接把网页上的标签拖进任意一栏。
+            </div>
           </div>
         </div>
       ) : null}

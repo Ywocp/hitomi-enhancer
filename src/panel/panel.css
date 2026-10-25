@@ -556,6 +556,18 @@ input:focus {
   flex: none;
 }
 
+/* 页面标签栏按类别分组：类别之间留一点距离，小标题用站点次要文字色 */
+.taggroups + .taggroups {
+  margin-top: 6px;
+}
+
+.taggroup-hd {
+  margin: 0 0 3px;
+  color: #7a8698;
+  font-size: 10px;
+  letter-spacing: .02em;
+}
+
 /* 「拾取」处于开启状态 —— 和分段控件同一种按下感 */
 .mini.on {
   border-color: #30425f;

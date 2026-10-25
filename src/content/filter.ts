@@ -219,12 +219,14 @@ export function installTagPicker(): void {
 
 export function markPicking(mode: Settings['highlight']['picking']): void {
   document.documentElement.dataset.hePicking = mode;
-  const cls = 'he-pick';
+  const on = mode !== 'off';
   document.querySelectorAll<HTMLElement>(TAG_LINK_SELECTOR).forEach((a) => {
-    a.classList.toggle(cls, mode !== 'off');
+    a.classList.toggle('he-pick', on);
     a.classList.toggle('he-pick-fav', mode === 'favorite');
     a.classList.toggle('he-pick-dis', mode === 'disliked');
     a.classList.toggle('he-pick-blk', mode === 'blocked');
+    // 桌面端拖拽：`<a>` 本来就原生可拖（拖出来的是它的 href），
+    // 面板按 URL 解析 slug 即可，这里不需要额外挂 draggable/dragstart。
   });
 }
 
