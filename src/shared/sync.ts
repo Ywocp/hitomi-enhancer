@@ -1,7 +1,7 @@
 /**
  * 云同步的**纯逻辑层**：文档结构、同步范围、差异计算、合并裁决、时钟校正。
  *
- * 这里刻意**不碰任何 chrome API**，这样 `tools/tmp-sync-selftest.mjs` 能用 esbuild
+ * 这里刻意**不碰任何 chrome API**，这样 `tools/selftest-sync.mjs` 能用 esbuild
  * 把它转成 CJS 后直接在 Node 里跑，测的是线上那份代码而不是副本。
  *
  * 设计依据：`需求-云同步-v0.6.0.md`。三条不能松的规则：

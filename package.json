@@ -8,10 +8,10 @@
     "watch": "node build.mjs --watch",
     "typecheck": "tsc --noEmit",
     "verify": "node tools/verify.mjs",
-    "test:download": "node tools/tmp-dl-selftest.mjs",
-    "test:sync": "node tools/tmp-sync-selftest.mjs",
-    "test:provider": "node tools/tmp-provider-selftest.mjs",
-    "test:e2e": "node tools/tmp-sync-e2e.mjs",
+    "test:download": "node tools/selftest-download.mjs",
+    "test:sync": "node tools/selftest-sync.mjs",
+    "test:provider": "node tools/selftest-provider.mjs",
+    "test:e2e": "node tools/e2e-sync.mjs",
     "test": "npm run test:download && npm run test:sync && npm run test:provider && npm run test:e2e"
   },
   "dependencies": {

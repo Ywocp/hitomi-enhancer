@@ -309,13 +309,13 @@ manifest 不申请该权限。工具栏图标**没有** `default_popup`，所以
 ```bash
 # 前置：启动带调试端口的 Edge 并加载 dist（见上）
 npm run verify
-node tools/tmp-dl-selftest.mjs         # 下载器纯逻辑（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
-node tools/tmp-sync-selftest.mjs       # 云同步纯逻辑（白名单 / 合并 / 墓碑 / 时钟校正 / 机翻剪枝）
-node tools/tmp-provider-selftest.mjs   # WebDAV + 百度两个后端（锁 / 原子写 / errno 映射）
-node tools/tmp-sync-e2e.mjs            # 云同步编排端到端（首次连接 / 冲突 / 回声 / 闹钟）
+node tools/selftest-download.mjs         # 下载器纯逻辑（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
+node tools/selftest-sync.mjs       # 云同步纯逻辑（白名单 / 合并 / 墓碑 / 时钟校正 / 机翻剪枝）
+node tools/selftest-provider.mjs   # WebDAV + 百度两个后端（锁 / 原子写 / errno 映射）
+node tools/e2e-sync.mjs            # 云同步编排端到端（首次连接 / 冲突 / 回声 / 闹钟）
 ```
 
-`tools/tmp-dl-selftest.mjs` 目前 **88 项**：`planResume` / `splitEntries` / `buildJobs` / `fallbackGalleryId` /
+`tools/selftest-download.mjs` 目前 **88 项**：`planResume` / `splitEntries` / `buildJobs` / `fallbackGalleryId` /
 整轮消息驱动流程 / 启动重入竞态 / `dedupeJobs` + `takeNextJob` / `mimeFor` + `isFatalDownload` +
 真实 Blob MIME / `FILE_FAILED` 快速失败（6 页只提交 1 次）/ 提交超时 / `folderPattern` + `makeLandedProbe` /
 停滞看门狗 / 取消下载（取消后 `active:false` `cancelled:true` 无 `lastError`、`dl:job` 记 `cancelled`、
