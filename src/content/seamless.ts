@@ -28,9 +28,12 @@ const BLOCK_EXT = '.html';
 const TRIGGER_PX = 900;
 /** 追加前的最小间隔，避免连续触发 */
 const MIN_GAP_MS = 700;
-/** 自动加载页数的兜底默认值（真实上限来自 settings.enhance.seamlessPages） */
+/**
+ * 自动加载页数的兜底值（真实上限来自 settings.enhance.seamlessPages）。
+ * 注意语义：设置项是**总页数**（含当前页），内部的 `cap` 是「还能再追加几页」，
+ * 换算关系 cap = 总页数 - 1，对外观测点 `heSeamlessCap` 一律报总页数。
+ */
 const DEFAULT_CAP = 10;
-
 interface ListState {
   tag: string;
   language: string;
@@ -331,8 +334,10 @@ function onMoreClick(e: MouseEvent): void {
   const btn = (e.target as Element | null)?.closest?.('.he-more-btn');
   if (!btn || (btn as HTMLButtonElement).disabled) return;
   e.preventDefault();
-  // 手动补一页：上限 +1，之后滚动仍按新上限自动加载
+  // 手动补一页：上限 +1，之后滚动仍按新上限自动加载。
+  // cap 是「还能再追加几页」，对外暴露的 heSeamlessCap 是总页数，所以要 +1。
   cap = loadedPages + 1;
+  document.documentElement.dataset.heSeamlessCap = String(cap + 1);
   lastFailed = false;
   void loadNext(true);
 }
@@ -408,7 +413,8 @@ async function loadNext(manual = false): Promise<void> {
     if (fresh.length === 0) {
       // 整页都是重复（站点分页有重叠），记下来避免反复请求同一页
       loadedPages++;
-      document.documentElement.dataset.heSeamless = 'dup';
+      document.documentElement.dataset.heSeamless = loadedPages >= cap ? 'cap' : 'dup';
+      renderMore(state.page);
       return;
     }
     const htmls = await Promise.all(fresh.map((id) => fetchBlock(domain, id).catch(() => '')));
@@ -426,7 +432,9 @@ async function loadNext(manual = false): Promise<void> {
     loadedPages++;
     lastPage = nextPage;
     lastFailed = false;
-    document.documentElement.dataset.heSeamless = `page:${nextPage}`;
+    // 到达上限就直接记成 cap：此时页面已经到底，再 scrollTo 同一位置不会产生 scroll 事件，
+    // 若仍写 page:N，要等下一次真实滚动才会进 cap 分支，界面与调试态会一直悬着。
+    document.documentElement.dataset.heSeamless = loadedPages >= cap ? 'cap' : `page:${nextPage}`;
     document.documentElement.dataset.heSeamlessAdded = String(
       Number(document.documentElement.dataset.heSeamlessAdded ?? '0') + cards.length
     );
@@ -472,7 +480,8 @@ export function initSeamless(): void {
 /**
  * 开启/关闭无缝加载，并更新自动加载页数。
  * @param on    总开关（settings.enhance.seamless）
- * @param pages 自动追加的页数（settings.enhance.seamlessPages，1-50）
+ * @param pages 自动加载的**总页数**（settings.enhance.seamlessPages，1-50）。
+ *              注意是总页数不是额外页数：设 10 = 当前页 + 自动追加 9 页 = 一共 10 页。
  */
 export function setSeamless(on: boolean, pages = DEFAULT_CAP): void {
   enabled = on;
@@ -487,14 +496,17 @@ export function setSeamless(on: boolean, pages = DEFAULT_CAP): void {
 
   // 面板里改了页数要当场上限，不用刷新页面。
   const wanted = Math.max(1, Math.min(50, Math.round(pages) || DEFAULT_CAP));
+  // 内部 cap 记的是「最多再追加几页」，所以要减掉已经显示的第 1 页；
+  // 对外暴露的 heSeamlessCap 是总页数（cap + 1），跟设置项语义一致。
+  const capOf = (total: number): number => Math.max(0, total - 1);
   // 只在「设置值真的变了」时把 cap 拉回设置值。
   // 不能用 loadedPages < cap 之类的关系去推 —— 用户点过末页按钮后 cap 已大于设置值，
   // runAll() 每次都被 MutationObserver 触发，那种写法会把手动追加的上限吞回去。
   if (wanted !== appliedCap) {
     appliedCap = wanted;
-    cap = wanted;
+    cap = capOf(wanted);
   }
-  document.documentElement.dataset.heSeamlessCap = String(cap);
+  document.documentElement.dataset.heSeamlessCap = String(cap + 1);
 
   // runAll() 会被 MutationObserver 反复调用，而追加卡片本身又会触发它 ——
   // 所以不能无条件重置计数，否则刚追加一页就被清零、一直从第 2 页重抓。
@@ -504,11 +516,11 @@ export function setSeamless(on: boolean, pages = DEFAULT_CAP): void {
     const state = parseListState(location.href);
     loadedPages = 0;
     lastFailed = false;
-    cap = wanted;
+    cap = capOf(wanted);
     appliedCap = wanted;
     lastPage = state?.page ?? 1;
     document.documentElement.dataset.heSeamless = 'on';
-    document.documentElement.dataset.heSeamlessCap = String(cap);
+    document.documentElement.dataset.heSeamlessCap = String(cap + 1);
     // 换页后页码条是站点新画的，快照作废
     pagerSnapshot = null;
     pagerHtml = '';

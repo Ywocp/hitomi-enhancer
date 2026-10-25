@@ -790,7 +790,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
             />
           </div>
           <div class="hint">
-            当前页之外再自动抓几页（1–50，默认 10）。到达上限后列表末尾会出现「加载下一页」按钮，
+            自动加载到第几页为止（1–50，默认 10，含当前这一页）。到达上限后列表末尾会出现「加载下一页」按钮，
             点一次多加载一页，不受这里限制。
           </div>
 

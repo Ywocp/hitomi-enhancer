@@ -106,7 +106,8 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 ### 翻页与无缝加载
 - 非搜索页分页条插入跳页输入框
 - **无缝加载**（默认开，取代旧的「滚轮快滑翻页」）：滚到距底部 900px 时自动抓下一页并**追加**到列表末尾，
-  不重排整页、不跳转、URL 不变。自动追加的页数由 **`enhance.seamlessPages`**（1–50，默认 10）决定，
+  不重排整页、不跳转、URL 不变。**`enhance.seamlessPages`（1–50，默认 10）是「一共加载到第几页」** ——
+  设 10 = 第 1 页 + 自动追加 9 页 = 看到 10 页（250 张卡），设 2 = 只追加 1 页。
   到上限就停手，并在列表末尾放一个「加载下一页（第 N 页）」按钮，点一次多加载一页、上限自增，
   不受设置限制；到达末页时按钮变灰显示「已经是最后一页」。
   各种停手原因写 `dataset.heSeamless`（`end` / `cap` / `dup` / `error` / `page:N`）便于排查
@@ -220,6 +221,8 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 ### 配置备份
 - 「配置」页可导出/导入 JSON（含全部设置），也支持一键恢复默认
 - 导入兼容旧版 0.1.x 的配置结构，会自动迁移
+- 云同步（WebDAV / OneDrive / Google Drive / 百度网盘）**尚未实现**，设计见
+  [`需求-云同步-v0.6.0.md`](需求-云同步-v0.6.0.md)（含四家鉴权差异、冲突裁决规则与开工前必须现场验证的 8 件事）
 
 ## 开发
 
@@ -308,7 +311,7 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 **无缝加载追加的卡片带预览图**、**老配置 `filter.blacklist` 一次性迁到 `highlight.blocked`**、
 **页面标签栏按类别分组（标签/画师/系列…）**、**页面标签栏只列未归类的标签**、
 **网页标签原生拖进三栏（`text/uri-list` 解析）**、
-**无缝加载按 `enhance.seamlessPages` 封顶**、**末页「加载下一页」按钮（含页码与总量、点一次上限 +1）**、
+**无缝加载按 `enhance.seamlessPages`（总页数）封顶**、**末页「加载下一页」按钮（含页码与总量、点一次上限 +1）**、
 **底部页码条同步到实际页码且关闭后可还原**、分卷算法。
 
 广告拦截开着与关着都必须 **57/57**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
@@ -473,6 +476,9 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
     到了也只会静默停住。现在上限来自 `enhance.seamlessPages`，到顶后列表末尾出 `.he-more` 按钮手动 +1 页；
     `setSeamless()` 只在**设置值变化**时才把 `cap` 拉回配置值（`wanted !== appliedCap`），
     否则 `runAll()` 被 MutationObserver 反复触发会把用户手动点出来的上限吞回去。
+    另外**设置项是总页数、内部 `cap` 是「还能追加几页」，两者差 1**：设 10 曾经真的加载出 11 页
+    （首页 + 追加 10），把用户绕进去了；现在一律按总页数换算 `cap = 总页数 - 1`，
+    对外观测点 `heSeamlessCap` 也报总页数，界面文案写「加载到第几页为止（含当前这一页）」。
 56. **底部页码条要复刻站点算法**。`paging.js:insert_paging()` 的顺序是
     「1 / … / n-2 / n-1 / **n（纯文本，当前页标记）** / n+1 / n+2 / … / last」，`...` 的位置也固定；
     只重写 `<ul>` 的 `innerHTML`（容器不清空，跳页输入框 `input.he-jump` 才不会被冲掉），
@@ -480,6 +486,9 @@ node tools/tmp-dl-selftest.mjs   # 下载器纯逻辑自测（续传过滤 / 分
 57. **`document.visibilityState === 'hidden'` 时定时器几乎不触发**。表现是「滚到底毫无反应」，
     排查时容易误判成无缝加载坏了。`Page.bringToFront` 不够，窗口最小化时仍 `hidden`；
     必须 `Browser.getWindowForTarget` + `Browser.setWindowBounds({windowState:'normal'})` 把窗口恢复出来。
+58. **到达上限要立即把状态写成 `cap`**。`loadNext()` 追加完最后一页时页面已经到底，
+    此时再 `scrollTo` 同一位置不会产生 `scroll` 事件，若仍写 `page:N`，状态要等下一次真实滚动才会翻成 `cap`，
+    界面与调试态一直悬着（verify 也因此连续 SKIP）。
 
 ## 调试工具
 
