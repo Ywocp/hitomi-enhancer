@@ -770,7 +770,16 @@ function runAll(): void {
     setSeamless(settings.enhance.seamless, settings.enhance.seamlessPages);
     hookReadOnline(settings.enhance.readerOverlay);
 
-    void applyTranslations(document, settings.translate);
+    void applyTranslations(document, settings.translate).then(() => {
+      // 自动翻译标签表是异步读出来的（`loadAuto()` 在首轮 runAll 之后才落地），
+      // 上面算 pageTags 时它可能还是空的 → chip 会停在原始 slug 上。
+      // 翻译流程跑完后再补一次文案，词库没收录的标签也能显示机翻译名。
+      pageTags = pageTags.map((t) => ({
+        ...t,
+        label: tagLabelOf(t.slug, t.kind, settings.translate),
+      }));
+      if (isDesktop() ? settings.ui.sidebarOpen : drawerOpen) paint();
+    });
 
     if ((isDesktop() ? settings.ui.sidebarOpen : drawerOpen)) paint();
     maybeAutoNext();

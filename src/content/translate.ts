@@ -160,16 +160,23 @@ function dictFor(s: Settings['translate']): EhtagCache | null {
 /**
  * 面板「页面标签栏」用的纯查表：给一个标签 slug（裸名）返回展示文本。
  *
- * 只查离线词库，不发起任何网络请求 —— 面板每轮渲染都要给几十上百个 chip 配文字，
- * 走在线机翻会把面板拖死。词库没装 / 未命中 / 目标语言不是 zh-Hans → 原样返回 slug。
- * 需要 await 一次 `loadDict()` 已由模块加载时发起，这里直接读内存里的 `dict`。
+ * 只查本地数据（离线词库 + 自动翻译标签表），不发起任何网络请求 ——
+ * 面板每轮渲染都要给几十上百个 chip 配文字，走在线机翻会把面板拖死。
+ * 词库没装 / 未命中 / 目标语言不是 zh-Hans → 再看自动翻译表 → 都没有则原样返回 slug。
+ *
+ * 顺序与页面上完全一致（词库优先、机翻次之）：面板 chip 的文案必须和页面上
+ * 那个标签的文案一样，否则用户点 chip 会觉得点错了东西。
  */
 export function tagLabelOf(slug: string, kind: string, s: Settings['translate']): string {
   const local = dictFor(s);
-  if (!local) return slug;
-  // kind 与词库 namespace 不总是一致（series → parody），交给 ehtag 内部按 href 语义处理
-  const ns = kind === 'series' ? 'parody' : kind;
-  return ehtagLookup(local, slug, ns) ?? slug;
+  if (local) {
+    // kind 与词库 namespace 不总是一致（series → parody），交给 ehtag 内部按 href 语义处理
+    const ns = kind === 'series' ? 'parody' : kind;
+    const hit = ehtagLookup(local, slug, ns);
+    if (hit) return hit;
+  }
+  // 词库没收录 → 用页面侧已经机翻并缓存下来的同一份译文（有性别符号也不影响，slug 里没有）
+  return autoTags[autoKey(slug, s.target)] ?? slug;
 }
 
 async function fetchTranslations(texts: string[], s: Settings['translate']): Promise<void> {

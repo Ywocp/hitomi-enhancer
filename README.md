@@ -151,8 +151,14 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 - 一个标签只会属于一栏：加入新栏时会先从其他两栏摘掉（`setTagIn`）
 - 存的是裸标签名（如 `yuri`），与筛选表达式通用，可混用 `a & b | c`
 - 老配置的 `filter.blacklist` 在升级后首次加载时**一次性**并入 `highlight.blocked` 并清空（`highlightBlockedMigrated`）
-- 页面标签栏数据来自 `collectPageTags()`：只收 `.relatedtags / .artist-list / .series-list / #related-content` 内的标签链接，
-  `series/*` 的 namespace 归一到 `parody` 再查词库，词库未命中就显示原始 slug
+- 页面标签栏数据来自 `collectPageTags()`，**与上色共用同一份作用域常量 `TAG_SCOPE`**
+  （`.relatedtags / .artist-list / .series-list / #related-content / .gallery-info ul.tags / .gallery-info ul.comma-list`）——
+  两边分家过一次，结果是「页面上色了、面板里没有」。详情页主信息表的 `ul` class 是 `tags` / `comma-list`
+  而不是 `relatedtags`，且不在 `#related-content` 里，所以必须单列；用 `ul.tags` / `ul.comma-list` 限定
+  天然排掉同表的 `#type`（类型）与 `#language`（语言）两行导航链接
+- `series/*` 的 namespace 归一到 `parody` 再查词库；chip 文案**先查离线词库、再查自动翻译表**（`tagLabelOf`），
+  顺序与页面上完全一致，两边都未命中原样显示 slug。自动翻译表是异步读出来的，所以 `runAll()` 在
+  `applyTranslations()` 完成后会重算一次 `pageTags` 的 `label` 并重绘面板，否则 chip 会停在原始 slug 上
 
 ### 在线阅读
 - 接管画廊页「在线阅读」，用扩展自己的图片 URL 起全屏浮层，不跳 `/reader/`
@@ -349,7 +355,7 @@ node tools/e2e-sync.mjs            # 云同步编排端到端（首次连接 / �
 **页面标签栏按类别分组（标签/画师/系列…）**、**页面标签栏只列未归类的标签**、
 **网页标签原生拖进三栏（`text/uri-list` 解析）**、
 **页面标签栏默认只铺「标签」类、展开后才出画师/系列**、
-**详情页 `td.relatedtags` 里的标签也能高亮（作用域按容器划）**、
+**详情页标签也能高亮（主信息表 Tags/系列行 + `td.relatedtags`，作用域按容器划）**、
 **标签折叠只对真被藏起来的标签出「展开」、开关打开时自动摊开**、
 **无缝加载按 `enhance.seamlessPages`（总页数）封顶**、**末页「加载下一页」按钮（含页码与总量、点一次上限 +1）**、
 **底部页码条同步到实际页码且关闭后可还原**、分卷算法、
@@ -534,6 +540,23 @@ node tools/e2e-sync.mjs            # 云同步编排端到端（首次连接 / �
 58. **到达上限要立即把状态写成 `cap`**。`loadNext()` 追加完最后一页时页面已经到底，
     此时再 `scrollTo` 同一位置不会产生 `scroll` 事件，若仍写 `page:N`，状态要等下一次真实滚动才会翻成 `cap`，
     界面与调试态一直悬着（verify 也因此连续 SKIP）。
+59. **高亮上色与面板标签栏必须共用一份作用域常量**。详情页标签分两处：`#related-content` 下的
+    `td.relatedtags`（相关作品）与 `DIV.gallery-info` 主信息表的 `ul.tags`（Tags 行）/ `ul.comma-list`（系列行）。
+    后者既没有 `relatedtags` 这个 class、也不在 `#related-content` 里 —— 早前按 `.gallery-content` 划前缀时
+    整片被排除，用户看到的就是「详情页标签不高亮」；只写 `.relatedtags` 又会漏掉主信息表。
+    现在统一用 `TAG_SCOPE_CONTAINERS` 拼出 `TAG_SCOPE`，`applyHighlight()` 与 `collectPageTags()` 都吃它。
+    用 `ul.tags` / `ul.comma-list` 限定还能天然排掉同表的 `#type` / `#language` 两行导航链接。
+60. **「详情页标签不高亮」有两次是假警报**。一次是面板默认停在「筛选」页签（`tab='filter'`），
+    要点「高亮」才看得到页面标签栏；一次是 `highlight` 三栏本来就是空的（`.he-fav` 自然是 0）。
+    排查这类问题先确认「三栏有内容」和「当前页签对」，别直接改选择器。
+61. **`dataset.heDict` 不能数本轮命中数**。已经译过的标签在循环开头 `if (a.dataset.heTr) continue` 会被跳过，
+    第二轮起 `dictHits` 恒为 0，把上一轮的 `hit:556` 覆盖成 `hit:0`。必须循环结束后**从 DOM 现状重数**
+    （`a.dataset.heTr === 'dict'` / `'auto'`），观测点才是稳定的。
+62. **改完 content 脚本要 `chrome.runtime.reload()` 再 `Page.reload`**。只 `Page.reload` 时旧的内容脚本
+    还在内存里跑，你会对着旧代码排查半天（表现为「改了完全没生效、观测点还是老样子」）。
+63. **面板 chip 的文案要跟页面一致**。`tagLabelOf()` 的顺序必须是「离线词库 → 自动翻译表 → 原始 slug」，
+    与 `translateTags()` 的查表顺序一致；且自动翻译表是 `loadAuto()` 异步读出来的，
+    `runAll()` 要在 `applyTranslations()` 完成后重算一次 `pageTags.label` 并重绘，否则 chip 停在原始 slug 上。
 
 ## 调试工具
 

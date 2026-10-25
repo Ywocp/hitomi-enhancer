@@ -232,15 +232,31 @@ export function markPicking(mode: Settings['highlight']['picking']): void {
 
 const HL_CLASS = ['he-fav', 'he-dis', 'he-blk'];
 
+/**
+ * 标签锚点的作用域选择器（高亮着色与「页面标签栏」统计共用一份，避免两边漂移）。
+ *
+ * 为什么按「容器」而不按 `.gallery-content` 划：
+ *  - 列表页标签在卡片内 `.relatedtags`；
+ *  - 详情页「相关作品」是 `TABLE.dj-desc > TD.relatedtags`（在 `.dj-content` 之下）；
+ *  - 详情页「主信息表」`DIV.gallery-info > TABLE > TR > TD` 里的标签**不在**
+ *    `#related-content` 里（实测 `giInsideRc:false`），而且 `ul` 的 class 是
+ *    `tags` / `comma-list` 而不是 `relatedtags`。
+ * 以前圈 `.gallery-content` 前缀时详情页整片标签被排除；只写 `.relatedtags` 时
+ * 主信息表的 Tags 行与系列行又被漏掉 —— 这就是「详情页标签不高亮」的真正原因。
+ *
+ * 用 `ul.tags` / `ul.comma-list` 限定，天然排掉同表里的 `#type`（类型）与
+ * `#language`（语言）两行 —— 那两个是导航链接，不该按喜好上色。
+ */
+const TAG_SCOPE_CONTAINERS =
+  '.relatedtags, .artist-list, .series-list, #related-content, .gallery-info ul.tags, .gallery-info ul.comma-list';
+
+const TAG_SCOPE = TAG_SCOPE_CONTAINERS.split(', ')
+  .map((c) => `${c} a`)
+  .join(', ');
+
 export function applyHighlight(root: ParentNode, s: Settings['highlight']): void {
   pickSettings = s;
-  // 作用域按「标签容器」划，不按 `.gallery-content`：列表页的标签在卡片内
-  // `.relatedtags`，详情页那套是 `TABLE.dj-desc > TD.relatedtags`（在 `.dj-content`
-  // 之下），两边唯一的共同祖先就是容器本身。以前圈 `.gallery-content` 前缀，
-  // 详情页整片标签都被排除在外 —— 这正是「列表页有高亮、详情页没有」的原因。
-  const nodes = root.querySelectorAll<HTMLAnchorElement>(
-    '.relatedtags a, .artist-list a, .series-list a, #related-content a'
-  );
+  const nodes = root.querySelectorAll<HTMLAnchorElement>(TAG_SCOPE);
 
   // 拾取模式的视觉提示每轮都要重挂（MutationObserver 会重建卡片）
   markPicking(s.picking ?? 'off');
@@ -288,8 +304,9 @@ export function collectPageTags(root: ParentNode = document): Array<{ slug: stri
     const kind = m[1].toLowerCase();
     const name = decode(m[2]);
     if (!name) return;
-    // 只收真正展示标签的容器，避免把顶栏导航 / 分页链接也算进来
-    if (!a.closest('.relatedtags, .artist-list, .series-list, #related-content')) return;
+    // 只收真正展示标签的容器，避免把顶栏导航 / 分页链接也算进来。
+    // 与 applyHighlight 共用 TAG_SCOPE：否则会出现「页面上色了、面板里没有」的错位。
+    if (!a.closest(TAG_SCOPE_CONTAINERS)) return;
     const cur = out.get(name);
     if (cur) cur.count += 1;
     else out.set(name, { slug: name, kind, count: 1 });
