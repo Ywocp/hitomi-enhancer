@@ -2,6 +2,9 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
+> 当前版本 **v0.6.2**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
+
 ## 安装
 
 1. 打开 `edge://extensions/`（Chrome 用 `chrome://extensions/`）
@@ -241,7 +244,8 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
     + 三个标签栏（喜好 / 厌恶 / 屏蔽）+ 自动翻译的标签译文。
   - **不同步什么**：总开关 `enabled`、整个 `download.*`（并发数这类是机器相关的）、
     `adblock.subsUpdatedAt`、词库缓存 `ehtag:dict`、翻译缓存 `translateCache`、
-    `dl:history` / `dl:job:*` / `downloadProgress`、以及四个一次性迁移标记。
+    `dl:history` / `dl:job:*` / `downloadProgress`、以及三个一次性迁移标记
+    （`readerScrollMigrated` / `readerFitMigrated` / `highlightBlockedMigrated`）。
   - **删除要留墓碑**：删掉一条标签会在云端写 `l:'none'`，否则别的设备同步回来又给你复活。
     自动翻译被词库收录后同样写 `v:''` 墓碑并删除本机译文。
   - **冲突**：逐条时间戳 LWW（后写胜），同毫秒用设备 id 字典序决胜，保证各设备算出同一结果。
@@ -320,10 +324,14 @@ manifest 不申请该权限。工具栏图标**没有** `default_popup`，所以
 
 ## 验证
 
+> **接手开发先看 [`交接文档.md`](交接文档.md)** —— 里面有当前版本基线、代码地图、起测试浏览器的完整参数、
+> 三个必踩的环境坑、下一步待办。
+
 ```bash
 # 前置：启动带调试端口的 Edge 并加载 dist（见上）
-npm run verify
-node tools/selftest-download.mjs         # 下载器纯逻辑（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
+npm run verify                     # 66 项 CDP 断言
+npm test                           # 194 项 node 测试（下载 / 同步纯逻辑 / 后端 / 同步 E2E）
+node tools/selftest-download.mjs   # 下载器纯逻辑（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
 node tools/selftest-sync.mjs       # 云同步纯逻辑（白名单 / 合并 / 墓碑 / 时钟校正 / 机翻剪枝）
 node tools/selftest-provider.mjs   # WebDAV + 百度两个后端（锁 / 原子写 / errno 映射）
 node tools/e2e-sync.mjs            # 云同步编排端到端（首次连接 / 冲突 / 回声 / 闹钟）
