@@ -34,6 +34,14 @@ export interface AppProps {
    * 词库/机翻表只有 content 侧持有，所以由那边注入这个查询函数。
    */
   labelTag: (slug: string) => string;
+  /**
+   * 任意 slug → 该标签在 hitomi 上的画廊列表路径（`/tag/…` / `/artist/…` / `/series/…`）。
+   *
+   * 为什么不在这里自己拼字符串：站点的命名空间是硬性的，裸名 slug 拼 `/tag/` 会 0 结果
+   * （实测 `/tag/ahegao-all.html` 空、`/tag/sigma-all.html` 空 —— 前者是 female:、后者是 artist）。
+   * 归一要用离线词库反查命名空间，词库只有 content 侧持有，所以同样由那边注入。
+   */
+  tagPath: (slug: string) => string;
   progress: DownloadProgress | null;
   mode: 'embedded' | 'drawer';
   position?: { top: number; left: number };
@@ -735,10 +743,14 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                 ) : (
                   <div class="chips">
                     {list.map((slug) => (
-                      <button
+                      <div
                         key={slug}
                         class={`chip on ${L.cls}`}
-                        title={`${slug} · 点击移除`}
+                        title={
+                          s.highlight.chipOpen
+                            ? `${slug} · 点主体打开它的画廊列表，点 × 移除`
+                            : `${slug} · 点击移除`
+                        }
                         draggable
                         onDragStart={() => {
                           dragTag = { from: L.key, slug };
@@ -747,11 +759,41 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                           dragTag = null;
                           setDropZone(null);
                         }}
-                        onClick={() => removeTag(L.key, slug)}
+                        onClick={() => {
+                          if (!s.highlight.chipOpen) removeTag(L.key, slug);
+                        }}
                       >
-                        {labelOf(slug)}
-                        <em>×</em>
-                      </button>
+                        {s.highlight.chipOpen ? (
+                          <>
+                            {/* 主体：幂等动作（打开画廊列表），误触也只是多开一个标签页 */}
+                            <a
+                              class="chip-main"
+                              href={props.tagPath(slug)}
+                              target="_blank"
+                              rel="noopener"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {labelOf(slug)}
+                            </a>
+                            {/* 尾部 ×：不可撤销的移除，收到小目标上防误删 */}
+                            <button
+                              class="chip-x"
+                              title="从本栏移除"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                removeTag(L.key, slug);
+                              }}
+                            >
+                              ×
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {labelOf(slug)}
+                            <em>×</em>
+                          </>
+                        )}
+                      </div>
                     ))}
                   </div>
                 )}
@@ -759,6 +801,16 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               </div>
             );
           })}
+
+          <div class="row between">
+            <span class="lbl">点标签打开它的画廊列表</span>
+            <Toggle checked={s.highlight.chipOpen} onChange={(v) => patchHighlight('chipOpen', v)} />
+          </div>
+          <div class="hint">
+            {s.highlight.chipOpen
+              ? '已开启：点 chip 主体在新标签页打开该标签的画廊列表，点尾部 × 才从本栏移除。'
+              : '关闭时点一下 chip 就从本栏移除（默认行为）。开启后移除改由尾部 × 负责，避免误删。'}
+          </div>
 
           <div class="hint err">
             优先级：屏蔽 &gt; 厌恶 &gt; 喜好。同一标签同时在「厌恶」与「屏蔽」时按屏蔽处理（作品被隐藏）。
@@ -781,9 +833,13 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
           <div class="hint">按需请求作品元数据（懒加载，滚动到可见才取），每页最多额外 25 个请求。</div>
 
           <div class="row between">
-            <span class="lbl">预览图新标签打开</span>
-            <Toggle checked={s.enhance.previewNewTab} onChange={(v) => patchEnhance('previewNewTab', v)} />
+            <span class="lbl">列表点画廊在新标签页打开</span>
+            <Toggle
+              checked={s.enhance.openGalleryInNewTab}
+              onChange={(v) => patchEnhance('openGalleryInNewTab', v)}
+            />
           </div>
+          <div class="hint">封面和标题都算。打开后左键点卡片里的作品链接会新开一个标签页，不再顶掉当前列表。</div>
 
           <div class="row between">
             <span class="lbl">非搜索页显示选页器</span>

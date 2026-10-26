@@ -30,6 +30,8 @@ const BUILDS = [
     extra: ['--format=iife', '--loader:.css=text', '--jsx=automatic', '--jsx-import-source=preact'],
   },
   { entry: 'src/page/probe.ts', out: 'dist/probe.js', extra: ['--format=iife'] },
+  // document_start 的抢跑拦截（阅读入口），必须早于页面脚本
+  { entry: 'src/content/guard.ts', out: 'dist/guard.js', extra: ['--format=iife'] },
   { entry: 'src/worker/index.ts', out: 'dist/worker.js', extra: ['--format=iife'] },
   { entry: 'src/background/index.ts', out: 'dist/background.js', extra: ['--format=esm'] },
   {

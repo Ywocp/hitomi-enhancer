@@ -124,11 +124,29 @@ export interface Settings {
      * 拾取期间点标签不跳转（面板可随时切走）。
      */
     picking: 'off' | 'favorite' | 'disliked' | 'blocked';
+    /**
+     * 三栏 chip 的点击语义。
+     *
+     * false（默认）：整枚 chip 点一下就从这一栏移除 —— 沿用 v0.5.0 以来的习惯。
+     * true：chip 主体点一下在新标签页打开该标签的画廊列表，尾部「×」才是移除。
+     *
+     * 为什么默认关：移除是不可撤销的破坏性动作，老用户的手感已经形成；
+     * 而「打开画廊列表」是幂等动作（不喜欢关掉标签页即可），所以新的点击语义只给显式打开的人，
+     * 同时把移除收到小目标上，本身就是防误触。
+     */
+    chipOpen: boolean;
   };
   enhance: {
     expandTags: boolean;
     showPages: boolean;
-    previewNewTab: boolean;
+    /**
+     * 列表页「点画廊」是否在新标签页打开 —— 封面与标题都算。
+     *
+     * 与已删除的 previewNewTab 的关系：那个只管封面一个 <a>，标题那个 <a> 自己不带 class
+     * （lillie 挂在父级 h1 上），选择器一直没命中过，等于半残。这里统一成一个开关覆盖两处，
+     * 不再保留两个语义重叠的选项。
+     */
+    openGalleryInNewTab: boolean;
     pageJump: boolean;
     /** 无缝加载：滚到列表底部自动抓下一页并追加卡片，取代旧的滚轮快滑翻页 */
     seamless: boolean;
@@ -218,11 +236,11 @@ export const DEFAULT_SETTINGS: Settings = {
     blacklist: [],
     autoNext: false,
   },
-  highlight: { favorite: [], disliked: [], blocked: [], picking: 'off' },
+  highlight: { favorite: [], disliked: [], blocked: [], picking: 'off', chipOpen: false },
   enhance: {
     expandTags: true,
     showPages: true,
-    previewNewTab: false,
+    openGalleryInNewTab: false,
     pageJump: true,
     seamless: true,
     seamlessPages: 10,

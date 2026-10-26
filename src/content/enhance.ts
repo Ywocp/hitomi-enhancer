@@ -97,10 +97,30 @@ export function applyTagFold(root: ParentNode, on: boolean): void {
   });
 }
 
-export function applyPreviewNewTab(root: ParentNode, on: boolean): void {
-  root.querySelectorAll<HTMLAnchorElement>('.gallery-content a.lillie').forEach((a) => {
-    if (on) a.target = '_blank';
-    else a.removeAttribute('target');
+/**
+ * 列表页「点画廊」在新标签页打开（封面 + 标题）。
+ *
+ * 选择器必须写成两处精确匹配，不能用 `a[href$=".html"]`：
+ *  - 封面是 `.gallery-content > div > a.lillie`（class 在 <a> 自己身上）；
+ *  - 标题的 <a> **class 是空串**，`lillie` 挂在父级 `h1` 上 ——
+ *    这就是旧 `applyPreviewNewTab`（`.gallery-content a.lillie`）一直没能改到标题的原因。
+ *  - 而卡片里的标签链接形如 `/tag/male%3Aanal-all.html`、`/type/doujinshi-all.html`
+ *    同样以 .html 结尾，一把抓会把它们也改成新标签打开。
+ *
+ * 无缝加载追加的卡片不用单独接线：追加会触发 MutationObserver → runAll() → applyEnhance()。
+ */
+const GALLERY_LINK = '.gallery-content > div > a.lillie, .gallery-content > div > h1.lillie > a';
+
+export function applyOpenGalleryInNewTab(root: ParentNode, on: boolean): void {
+  root.querySelectorAll<HTMLAnchorElement>(GALLERY_LINK).forEach((a) => {
+    if (on) {
+      a.target = '_blank';
+      // noopener：新标签拿不到 window.opener，避免站点脚本把它导航走
+      a.rel = 'noopener';
+    } else {
+      a.removeAttribute('target');
+      a.removeAttribute('rel');
+    }
   });
 }
 
@@ -165,7 +185,7 @@ let flushing = false;
 async function flush(): Promise<void> {
   if (flushing || queue.length === 0) return;
   flushing = true;
-  const batch = queue.splice(0, 20);
+  const batch = queue.splice(0, 30);
   const ids = [...new Set(batch.map((b) => b.id))];
 
   try {
@@ -178,6 +198,9 @@ async function flush(): Promise<void> {
       if (n && n > 0) {
         pageCache.set(id, n);
         setBadge(card, n);
+        if (firstBadgeAt > 0 && !document.documentElement.dataset.hePagesMs) {
+          document.documentElement.dataset.hePagesMs = String(Math.round(performance.now() - firstBadgeAt));
+        }
       }
     }
   } catch {
@@ -209,6 +232,9 @@ export function resetPages(): void {
   queue = [];
 }
 
+/** 首个徽章落地的耗时会写进 dataset.hePagesMs，回归与人工排查都看它 */
+let firstBadgeAt = 0;
+
 export function observePages(root: ParentNode, on: boolean): void {
   if (!on) {
     observer?.disconnect();
@@ -227,13 +253,32 @@ export function observePages(root: ParentNode, on: boolean): void {
           }
         }
       },
-      { rootMargin: '400px' }
+      // 400px 只提前约半屏，视口外的卡片要等用户滚到附近才发请求 ——
+      // 实测「不滚动时 25 张卡只有 4 张有徽章」，用户看到的「页数显示有延迟」就是这个。
+      // 放宽到 1200px 先覆盖上下各一屏多。
+      { rootMargin: '1200px' }
     );
   }
 
-  root.querySelectorAll<HTMLElement>('.gallery-content > *').forEach((card) => {
-    if (card.querySelector('a[href$=".html"]')) observer!.observe(card);
-  });
+  const cards = [...root.querySelectorAll<HTMLElement>('.gallery-content > *')].filter((card) =>
+    card.querySelector('a[href$=".html"]')
+  );
+  cards.forEach((card) => observer!.observe(card));
+
+  // 再补一轮「整页预取」：首屏通常只有 25 张卡，与其等 IntersectionObserver 逐个入队，
+  // 不如一次全发出去。请求是 3KB 级的画廊元数据，分批跑，视口内的自然先回。
+  // 无缝加载追加的卡片会触发 MutationObserver → runAll()，同样会走到这里。
+  //
+  // **详情页必须跳过**：详情页的 `#related-content` 本身也带 `.gallery-content`，
+  // 里面是几十张「相关作品」卡片。一次性预取会把阅读器预热（`warmGallery` 的前几页图片）
+  // 挤在后面，用户点封面进浮层反而更慢 —— 徽章在详情页也没人看。
+  const onDetail = !!document.querySelector('#gallery-brand');
+  if (!onDetail) {
+    // 计时基准取「卡片第一次出现」的时刻，而不是 observePages 第一次被调用：
+    // 首轮 runAll() 在 document_end 就跑，那时列表还是空的，拿它当基准会把这 1–2 秒空白算进去。
+    if (cards.length > 0 && firstBadgeAt === 0) firstBadgeAt = performance.now();
+    cards.forEach((card) => enqueue(card));
+  }
 }
 
 /** 详情页标题旁标出总页数（对齐 430203 的 (36) 做法） */
@@ -252,7 +297,7 @@ export function applyDetailPages(root: ParentNode, gallery: GalleryData | null):
 export function applyEnhance(root: ParentNode, s: Settings['enhance']): void {
   // 关掉开关也要调一次：上一轮自动摊开的标签得收回去
   applyTagFold(root, s.expandTags);
-  applyPreviewNewTab(root, s.previewNewTab);
+  applyOpenGalleryInNewTab(root, s.openGalleryInNewTab);
   applyPageJump(root, s.pageJump);
   observePages(root, s.showPages);
 }

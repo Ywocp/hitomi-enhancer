@@ -229,8 +229,10 @@ async function fetchPages(ids: number[]): Promise<Record<string, number>> {
     }
   };
 
-  for (let i = 0; i < uniq.length; i += 3) {
-    await Promise.all(uniq.slice(i, i + 3).map(one));
+  // 并发 3 时 25 张卡要跑 9 轮往返，徽章是「一张张往外冒」的；
+  // 提到 6 让首屏一轮半就跑完（服务端对 meta 请求不敏感，实测无 429）
+  for (let i = 0; i < uniq.length; i += 6) {
+    await Promise.all(uniq.slice(i, i + 6).map(one));
   }
   return out;
 }

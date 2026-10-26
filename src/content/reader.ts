@@ -14,6 +14,7 @@
  */
 import { DEFAULT_SETTINGS, type GalleryData, type Settings } from '../shared/types';
 import { clamp, loadSettings } from '../shared/settings';
+import { READER_ENTRY_SELECTOR, entryStartIndex } from '../shared/reader-entry';
 import { hasWarm } from './preload';
 
 const ROOT_CLASS = 'he-reader';
@@ -918,60 +919,117 @@ export function isReaderOpen(): boolean {
 
 // ---------- 接管站点「在线阅读」入口 ----------
 
-/** 站点上所有「进阅读」的入口。
- *  - `a[href*="/reader/"]` / `#read-online-button`：站点自己的在线阅读按钮
- *  - `.cover a`：封面大图。原站这个 <a> **没有 href**，所以按 href 选根本抓不到，
- *    点封面才会「没反应」——这是本项目新增的接管点
- *  - `#gallery-brand > a`：标题链接（上游 userscript 也接管这个）
- *  - 缩略图列表：点第 N 张缩略图直接从第 N 页开始
- */
-const ENTRY_SELECTOR = [
-  'a[href*="/reader/"]',
-  '#read-online-button',
-  '.cover a',
-  '#gallery-brand > a',
-  '.gallery-preview a',
-  '.thumbnail-list a',
-  '.thumbnail-container a',
-].join(', ');
+/** 入口选择器与页码推算都放在 shared：`guard.ts` 在 document_start 就要用同一份，
+ *  但不能为了一个常量 import 整个阅读器。 */
+const ENTRY_SELECTOR = READER_ENTRY_SELECTOR;
 
-/** 缩略图在第几张 → 作为阅读起始页。
- *  只有「列表里的缩略图」才带页码；封面、Read Online 按钮、标题链接一律从第 1 页开始
- *  （它们所在的容器里还混着别的元素，按兄弟序号算会错位）。 */
-function entryStartIndex(a: Element): number {
-  const list = a.closest('ul, ol');
-  if (!list) return 0;
-  const holder = a.closest('li') ?? a;
-  if (holder.parentElement !== list) return 0;
-  const idx = Array.from(list.children).indexOf(holder);
-  return idx > 0 ? idx : 0;
+/**
+ * 接管站点「在线阅读」入口。必须用 document 捕获阶段，
+ * 否则站点的冒泡阶段处理函数会先执行并直接改 location。
+ *
+ * v0.6.4 改成「先拦再问」：
+ *  - 命中入口就**无条件** preventDefault + stopPropagation —— 哪怕 gallery 还没到。
+ *    以前这里拿不到 gallery 就 `return`，站点原生跳转照走，于是「有时加载到原生阅读」。
+ *  - 拿不到数据就去 `requestGallery(1500)` 要一次（会 postMessage 让探针立刻重发）；
+ *    1500ms 还没拿到才退回原生跳转 —— 宁可跳原生，也不能让点击静默失效。
+ */
+let docHooked = false;
+/** main() 注入的取数函数（避免这里 import 整个 index.tsx 造成循环依赖） */
+let galleryGetter: (() => Promise<GalleryData | null>) | null = null;
+
+export function setGalleryGetter(fn: () => Promise<GalleryData | null>): void {
+  galleryGetter = fn;
 }
 
-/** 接管站点「在线阅读」入口。必须用 document 捕获阶段，
- *  否则站点的冒泡阶段处理函数会先执行并直接改 location。 */
-let docHooked = false;
+/** 已经有一次 pending 的点击在等数据时的去重标记，避免连点堆出多个定时器 */
+let pendingClick = false;
+
+async function handleEntryClick(a: HTMLAnchorElement): Promise<void> {
+  if (pendingClick) return;
+  pendingClick = true;
+  try {
+    let g: GalleryData | null | undefined = (window as unknown as { __heGallery?: GalleryData }).__heGallery;
+    if (!g || g.files.length === 0) {
+      if (galleryGetter) {
+        g = await galleryGetter();
+      } else {
+        // guard 存下的 pending 点击可能在 setGalleryGetter 之前就到这里（两者都在模块顶层执行，
+        // 顺序稍一错开就会拿到 null，然后直接退回原生 —— 那正是「有时加载到原生阅读」）。
+        // 这里等一小会儿，给主脚本把取数函数接上。
+        g = await new Promise<GalleryData | null>((resolve) => {
+          const started = Date.now();
+          const timer = window.setInterval(() => {
+            const now = (window as unknown as { __heGallery?: GalleryData }).__heGallery;
+            if (now && now.files.length > 0) {
+              window.clearInterval(timer);
+              resolve(now);
+            } else if (galleryGetter) {
+              window.clearInterval(timer);
+              resolve(null);
+              void galleryGetter().then(resolve);
+            } else if (Date.now() - started > 1500) {
+              window.clearInterval(timer);
+              resolve(null);
+            }
+          }, 50);
+        });
+      }
+    }
+    if (g && g.files.length > 0) {
+      openReader(g, entryStartIndex(a));
+      return;
+    }
+    // 数据真的拿不到：退回站点原生阅读页，绝不静默吞掉这次点击
+    const href = a.getAttribute('href');
+    if (href) location.href = href;
+  } finally {
+    pendingClick = false;
+  }
+}
 
 function onDocClick(e: MouseEvent): void {
   if (!enabledReader) return;
+  // 只处理左键主点击；中键 / Ctrl+click 交给浏览器开新标签
+  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   const target = e.target as Element | null;
-  const a = target?.closest?.(ENTRY_SELECTOR);
+  const a = target?.closest?.(ENTRY_SELECTOR) as HTMLAnchorElement | null;
   if (!a) return;
-  const g = (window as unknown as { __heGallery?: GalleryData }).__heGallery;
-  if (!g || g.files.length === 0) return;
+  // 先拦下来：这一步不能有条件，否则站点会在冒泡阶段把 location 改掉
   e.preventDefault();
   e.stopPropagation();
   e.stopImmediatePropagation();
-  openReader(g, entryStartIndex(a));
+  void handleEntryClick(a);
 }
 
 let enabledReader = false;
 
-/** 探针是否已经把画廊数据送过来了。
- *  没拿到时点入口只会走到站点自己的 reader 页（onDocClick 里 g 为空会提前返回、不 preventDefault），
- *  所以这个窗口内不能把入口标成「已接管」——否则用户点了就是一次意外跳转。 */
+/** 探针是否已经把画廊数据送过来了（只用于观测标记，不再决定是否拦截） */
 function hasGallery(): boolean {
   const g = (window as unknown as { __heGallery?: GalleryData }).__heGallery;
   return !!g && g.files.length > 0;
+}
+
+/**
+ * 主脚本就绪后正式接管。
+ *
+ * 与 `guard.ts`（document_start 注入）的交接：guard 在主脚本还不存在时先无条件拦下一次点击、
+ * 把节点存进 `window.__heReaderGuard.pending`。这里接管时先置 `mainReady`（guard 立刻退场），
+ * 再把那次 pending 的点击补上 —— 否则用户点了没反应，比跳原生还糟。
+ */
+export function primeReaderHook(): void {
+  enabledReader = DEFAULT_SETTINGS.enhance.readerOverlay;
+  const guard = (window as unknown as { __heReaderGuard?: { mainReady?: boolean; pending?: { el: HTMLAnchorElement } } })
+    .__heReaderGuard;
+  if (guard) {
+    guard.mainReady = true;
+    const pending = guard.pending;
+    guard.pending = undefined;
+    if (pending?.el) void handleEntryClick(pending.el);
+  }
+  if (docHooked) return;
+  document.addEventListener('click', onDocClick, true);
+  docHooked = true;
+  void refreshCfg();
 }
 
 export function hookReadOnline(on: boolean): void {
@@ -983,12 +1041,14 @@ export function hookReadOnline(on: boolean): void {
     void refreshCfg();
   }
   if (!on && root) closeReader();
-  // 标记只用于自动化断言与鼠标指针样式，便于确认接管开关已生效。
-  // 必须等 gallery 到位才标：探针在慢网/广告拦截下可能晚到几百毫秒，
-  // 提前标记会让这段时间内的点击直接跳转到站点 reader（回归里表现为阅读器断言偶发失败）。
+  // 标记只用于自动化断言与鼠标指针样式：
+  //  - `data-he-reader-hooked` = 接管生效且数据已就位
+  //  - `data-he-reader-pending` = 接管生效但数据还在路上（CSS 给 progress 光标）
   const ready = on && hasGallery();
   for (const a of document.querySelectorAll<HTMLAnchorElement>(ENTRY_SELECTOR)) {
     if (ready) a.dataset.heReaderHooked = '1';
     else delete a.dataset.heReaderHooked;
+    if (on && !ready) a.dataset.heReaderPending = '1';
+    else delete a.dataset.heReaderPending;
   }
 }

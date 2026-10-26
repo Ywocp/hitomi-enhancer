@@ -1,5 +1,6 @@
 import { AUTO_TAG_KEY, EHTAG_KEY, type EhtagCache, type Settings } from '../shared/types';
 import { ehtagLookup, namespaceFromHref } from '../shared/ehtag';
+import { tagUrl } from '../shared/tagurl';
 
 /** 站点 UI 文案（内置，不走网络） */
 const UI_DICT: Record<string, string> = {
@@ -177,6 +178,19 @@ export function tagLabelOf(slug: string, kind: string, s: Settings['translate'])
   }
   // 词库没收录 → 用页面侧已经机翻并缓存下来的同一份译文（有性别符号也不影响，slug 里没有）
   return autoTags[autoKey(slug, s.target)] ?? slug;
+}
+
+/**
+ * 面板三栏 chip 的跳转目标：slug → 该标签在 hitomi 上的画廊列表路径。
+ *
+ * 命名空间归一交给 `tagUrl`（裸名拼 /tag/ 会 0 结果，实测 ahegao 属 female、sigma 属 artist），
+ * 归一要靠词库反查，所以这个函数必须和 `tagLabelOf` 一样留在 content 侧、由面板回调进来。
+ * 词库是「用户偏好」而不是「翻译结果」，所以**不受 translate.target 限制** ——
+ * 即使用户把目标语言切成英文、或用机翻，命名空间归一照样要用词库。
+ */
+export function tagPathOf(slug: string, s: Settings['translate']): string {
+  if (!s.offlineDict) return tagUrl(slug, null);
+  return tagUrl(slug, dict?.map ?? null);
 }
 
 async function fetchTranslations(texts: string[], s: Settings['translate']): Promise<void> {

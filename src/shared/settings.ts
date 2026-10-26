@@ -62,6 +62,7 @@ export function normalizeSettings(raw: unknown): Settings {
   merged.enhance.seamless = merged.enhance.seamless !== false;
   merged.enhance.seamlessPages = clamp(Number(merged.enhance.seamlessPages) || 10, 1, 50);
   if (!['off', 'favorite', 'disliked', 'blocked'].includes(merged.highlight.picking)) merged.highlight.picking = 'off';
+  merged.highlight.chipOpen = merged.highlight.chipOpen === true;
   // 三个标签列表都必须是去重后的字符串数组（导入的 JSON 可能带脏数据）
   for (const k of ['favorite', 'disliked', 'blocked'] as const) {
     const list = merged.highlight[k];

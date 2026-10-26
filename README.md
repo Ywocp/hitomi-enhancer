@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.6.3**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.6.4**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -47,6 +47,20 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
   **只有真被站点藏起来的标签才会出标记** —— 站点偶尔会给个 `...` 却没实际隐藏内容，
   旧代码只看省略号就建按钮，于是「标签不到 10 个也出现展开」
 - 列表标题自动换行，长标题不再被截断
+- **列表页「点画廊」在新标签页打开（v0.6.4）**：面板「增强」页一个开关，封面与标题都生效。
+  标题那个 `<a>` 自己**不带 class**（`lillie` 挂在父级 `h1` 上），所以旧 `previewNewTab` 的选择器
+  `.gallery-content a.lillie` 从来没命中过标题；新选择器是精确的两处
+  `.gallery-content > div > a.lillie, .gallery-content > div > h1.lillie > a`，
+  不能用 `a[href$=".html"]`（卡片里的 `/tag/…-all.html` / `/type/…-all.html` 也符合）
+- **阅读入口抢跑拦截（v0.6.4）**：站点 85ms 就把「在线阅读」按钮塞进 DOM，而主脚本是 `document_end`
+  注入、还要先 `await loadSettings()`（实测约 200ms）—— 这段窗口里点按钮就是一次原生 `/reader/` 跳转，
+  用户看到的是「有时会加载到原生阅读」。现在多注入一条 `guard.js`（`document_start`）先无条件拦下
+  并记住目标，主脚本就绪后接管那次点击；主脚本自己也是「先拦再问」：拿不到画廊数据就等 1.5s，
+  仍然没有才 `location.href` 退回原生，**绝不静默吞掉点击**
+- **页数徽章不再一张张往外冒（v0.6.4）**：旧实现 `rootMargin` 只有 400px 且逐张懒加载，
+  实测「不滚动时 25 张卡只有 4 张有徽章」。现在 `rootMargin` 放到 1200px，并且首屏整页一次性入队
+  （详情页跳过 —— 那里的 `.gallery-content` 是「相关作品」，会把阅读器预热挤下去），
+  SW 侧并发 3→6、内容侧每批 20→30。首张徽章耗时写进 `dataset.hePagesMs`
 - **封面渲染一律交回站点**：原站用 `.dj-img1` + `.dj-img2` 两个绝对定位元素叠出「书页错位」效果，
   扩展早期给它加过 `display:flex` 做垂直居中，结果重新布局了绝对定位子元素、封面被顶起并跨卡片溢出。
   现在扩展不写任何改布局的 `.dj-img*` 规则，**只做几何加固**（v0.6.3）：钉死「卡片是定位祖先、
@@ -343,8 +357,8 @@ manifest 不申请该权限。工具栏图标**没有** `default_popup`，所以
 
 ```bash
 # 前置：启动带调试端口的 Edge 并加载 dist（见上）
-npm run verify                     # 66 项 CDP 断言
-npm test                           # 206 项 node 测试（下载 / 同步纯逻辑 / 后端 / 同步 E2E / 标签译名+origin）
+npm run verify                     # 69 项 CDP 断言
+npm test                           # 212 项 node 测试（下载 / 同步纯逻辑 / 后端 / 同步 E2E / 标签译名+origin+tagUrl）
 node tools/selftest-download.mjs   # 下载器纯逻辑（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
 node tools/selftest-sync.mjs       # 云同步纯逻辑（白名单 / 合并 / 墓碑 / 时钟校正 / 机翻剪枝）
 node tools/selftest-provider.mjs   # WebDAV + 百度两个后端（锁 / 原子写 / errno 映射）
@@ -390,7 +404,7 @@ node tools/selftest-label.mjs      # 标签译名查表（面板 kind=tag / 裸�
 **v0.6.3：manifest 的 `optional_host_permissions` 同时含 http 与 https（自建 WebDAV 常是 http）**。
 
 云同步的三套 node 测试合计 **106 项**（57 + 24 + 25）；标签译名与 origin 解析再 **12 项**（`tools/selftest-label.mjs`），
-所以 `npm test` 现在是 **206 项**（88 + 57 + 24 + 25 + 12）。
+所以 `npm test` 现在是 **212 项**（88 + 57 + 24 + 25 + 18）。
 
 广告拦截开着与关着都必须 **66/66**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
 改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
@@ -598,7 +612,21 @@ node tools/selftest-label.mjs      # 标签译名查表（面板 kind=tag / 裸�
     「保存配置 / 测试连接 / 连接并首次同步」都必须在**用户手势内**调 `chrome.permissions.request`，
     并把授权状态显示出来（v0.6.3 的 `src/shared/origin.ts` + options 里的「访问权限」一行）。
     `origins` 只吃 match pattern：必须写成 `origin + '/*'`，多一个路径段整条失效。
-67. **列表卡封面只要定位链被改就炸**。站点靠「`.dj-img-cont` 是 300×220 绝对定位盒 + `.dj-img1/2/back`
+68. **「点了阅读入口跳原生页」有两个独立原因**（v0.6.4）：一是捕获监听挂得太晚 —— 主脚本
+    `document_end` 注入后还要 `await loadSettings()`（实测 ~200ms），而站点 85ms 就把按钮塞进 DOM；
+    二是旧 `onDocClick` 拿不到 gallery 就直接 `return`（不 preventDefault），站点原生跳转照走。
+    修法必须两条都治：`guard.js` 走 `document_start` 先无条件拦下、主脚本「先拦再问」。
+    **拦截不能有条件** —— 拿到数据再决定开浮层还是退回原生，中途绝不能放行。
+69. **`.gallery-content a.lillie` 命不中列表标题**。封面的 `<a>` 自己带 `lillie`，标题的 `<a>`
+    class 是空串（`lillie` 在父级 `<h1>` 上）。要覆盖两处就得写两段精确选择器；
+    `a[href$=".html"]` 会把 `/tag/…-all.html` 这类标签链接一起改掉，不能用。
+70. **详情页的 `.gallery-content` 是「相关作品」**，不是列表。任何「对整页卡片做事」的新逻辑
+    （页数预取这类）都要先判 `#gallery-brand` 是否存在，否则会把详情页真正该做的事（阅读器预热）挤掉。
+71. **slug 拼 `/tag/` 前必须查命名空间**。实测：`/tag/ahegao-all.html` 0 张（实为 `female:ahegao`）、
+    `/tag/sigma-all.html` 0 张（实为 `artist`）、`/tag/other%3Afull%20color-all.html` 0 张（实为裸名）。
+    站点只认 `female:` 和 `male:` 两个前缀（alltags 页 423 个 /tag/ 链接里只有 male:31 + female:34），
+    `mixed`/`other` 一律走裸名；`parody` 走 `/series/`。归一数据用现成的离线词库反查，零新增请求。
+72. **列表卡封面只要定位链被改就炸**。站点靠「`.dj-img-cont` 是 300×220 绝对定位盒 + `.dj-img1/2/back`
     绝对定位锚在上面」叠出书页效果；任何一环被外部样式改成 `static`/`auto`，封面就按图片原始尺寸铺开
     并压住标题与信息表（用户截图的错位就是这个形态）。`PAGE_CSS` 里那三条加固就是钉死这条链，
     **但绝不能加 `overflow:hidden`** —— 站点有 `.dj-img-cont:has(.dj-img2:hover) > .dj-img1{right:-100px}`

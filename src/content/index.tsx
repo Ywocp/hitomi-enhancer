@@ -3,9 +3,9 @@ import { App } from '../panel/App';
 import css from '../panel/panel.css';
 import { applyFilter, applyHighlight, checkCardLayout, collectPageTags, injectPageCss, installTagPicker } from './filter';
 import { applyEnhance, applyDetailPages, resetPages } from './enhance';
-import { applyTranslations, tagLabelOf } from './translate';
+import { applyTranslations, tagLabelOf, tagPathOf } from './translate';
 import { setSeamless } from './seamless';
-import { hookReadOnline } from './reader';
+import { hookReadOnline, primeReaderHook, setGalleryGetter } from './reader';
 import { warmGallery } from './preload';
 import { cleanAds, markAdblockState } from './ads';
 import { loadSettings, normalizeSettings, saveSettings } from '../shared/settings';
@@ -228,6 +228,7 @@ function paint(): void {
       gallery={gallery}
       pageTags={pageTags}
       labelTag={(slug) => tagLabelOf(slug, 'tag', settings.translate)}
+      tagPath={(slug) => tagPathOf(slug, settings.translate)}
       progress={progress}
       mode={desktop ? 'embedded' : 'drawer'}
       position={anchorPos}
@@ -955,5 +956,16 @@ async function main(): Promise<void> {
     true
   );
 }
+
+// 阅读入口的拦截必须在**第一次 await 之前**就挂上。
+// 内容脚本是 document_end 注入，而站点在 85ms 就把「在线阅读」按钮塞进 DOM、
+// `loadSettings()` 又要等一次 chrome.storage.local.get（实测 200ms 上下）——
+// 这 200ms 里旧代码一条监听都没有，点下去就是一次原生 reader 跳转，
+// 用户看到的就是「有时会加载到原生阅读」。这里先按默认配置注册 capture 监听，
+// 等 settings 到位后 runAll() 里的 hookReadOnline() 再用真实配置覆盖。
+// 顺序要紧：取数函数必须先接上，否则 primeReaderHook() 里消费 guard 留下的那次 pending 点击时
+// 会拿到 null 而直接退回原生 reader（这正是「有时加载到原生阅读」的第二条路径）。
+setGalleryGetter(() => requestGallery(1500));
+primeReaderHook();
 
 void main();
