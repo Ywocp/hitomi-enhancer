@@ -27,6 +27,38 @@ const ZOOM_STEP = 0.1;
 const WHEEL_GAP = 380;
 /** 缓存的 Image 对象上限，防止预加载把内存吃满 */
 const PRELOAD_CACHE_MAX = 40;
+/**
+ * 单页加载失败后的自动重试。
+ *
+ * 为什么需要：hitomi 的图床是 CDN 池，某一次请求会随机落到一个暂时不可用的节点，
+ * 表现就是「图片加载失败」但刷新又能出。以前只在占位上写「点击重试」，用户得手动点。
+ * 最多重试 MAX_RETRIES 次，间隔按 BASE 递增（1.2s / 2.4s），避免把坏节点打得更坏。
+ */
+const MAX_RETRIES = 2;
+const RETRY_BASE_MS = 1200;
+/** 每页已经重试过的次数（key 用「图片 url」，换页 / 重开浮层都从 0 算） */
+const retryCount = new Map<string, number>();
+/** 挂起的重试定时器（key 同上，用来在关闭浮层 / 手动重试时取消） */
+const retryTimers = new Map<string, number>();
+
+function clearRetry(url: string): void {
+  const t = retryTimers.get(url);
+  if (t) window.clearTimeout(t);
+  retryTimers.delete(url);
+}
+
+/** 关浮层 / 换作品时清空，避免旧页的定时器打到新 DOM 上 */
+function resetRetries(): void {
+  for (const t of retryTimers.values()) window.clearTimeout(t);
+  retryTimers.clear();
+  retryCount.clear();
+}
+
+/** 带重试计数的 URL：命中 CDN 缓存的同时绕开「这次失败的那一份」 */
+function retryUrl(url: string, attempt: number): string {
+  if (attempt <= 0) return url;
+  return url + (url.includes('?') ? '&' : '?') + `he_retry=${attempt}`;
+}
 
 type ReaderCfg = Settings['reader'];
 type PagedState = 'none' | 'loading' | 'error';
@@ -223,6 +255,26 @@ function bindImage(el: HTMLImageElement): void {
     if (!root || el.dataset.want !== String(index)) return;
     // 藏起破图元素，只显示文字占位
     el.style.visibility = 'hidden';
+    const url = images[index] ?? '';
+    const tried = retryCount.get(url) ?? 0;
+    if (url && tried < MAX_RETRIES) {
+      // 分页模式同理：CDN 池换节点，隔一会儿重新要一次
+      retryCount.set(url, tried + 1);
+      const delay = RETRY_BASE_MS * (tried + 1);
+      setState('loading');
+      clearRetry(url);
+      retryTimers.set(
+        url,
+        window.setTimeout(() => {
+          retryTimers.delete(url);
+          if (!root || url !== images[index]) return;
+          el.dataset.want = '';
+          el.dataset.want = String(index);
+          el.src = retryUrl(url, tried + 1);
+        }, delay)
+      );
+      return;
+    }
     setState('error');
   });
 }
@@ -408,10 +460,35 @@ function loadScrollPage(fig: HTMLElement): void {
     }
   });
   im.addEventListener('error', () => {
+    im.remove();
+    const tried = retryCount.get(url) ?? 0;
+    if (tried < MAX_RETRIES) {
+      // 自动重试：图床是 CDN 池，失败多是一次性节点问题，换一份 URL 再要一次就行
+      retryCount.set(url, tried + 1);
+      const delay = RETRY_BASE_MS * (tried + 1);
+      fig.dataset.state = 'loading';
+      fig.classList.remove('err');
+      let p = fig.querySelector<HTMLElement>('.he-reader-ph');
+      if (!p) {
+        p = document.createElement('span');
+        p.className = 'he-reader-ph';
+        fig.appendChild(p);
+      }
+      p.textContent = `第 ${i + 1} 页加载失败，${Math.round(delay / 100) / 10}s 后自动重试（${tried + 1}/${MAX_RETRIES}）`;
+      clearRetry(url);
+      retryTimers.set(
+        url,
+        window.setTimeout(() => {
+          retryTimers.delete(url);
+          fig.dataset.state = '';
+          loadScrollPage(fig);
+        }, delay)
+      );
+      return;
+    }
     fig.dataset.state = 'error';
     fig.classList.add('err');
-    // 破图元素直接摘掉，只留文字占位，避免出现浏览器默认的碎裂图标
-    im.remove();
+    // 破图元素已经在上方摘掉，这里只留文字占位，避免出现浏览器默认的碎裂图标
     let p = fig.querySelector<HTMLElement>('.he-reader-ph');
     if (!p) {
       p = document.createElement('span');
@@ -421,7 +498,8 @@ function loadScrollPage(fig: HTMLElement): void {
     p.textContent = `第 ${i + 1} 页加载失败 · 点击重试`;
   });
 
-  im.src = url;
+  const attempt = retryCount.get(url) ?? 0;
+  im.src = retryUrl(url, attempt);
   fig.insertBefore(im, fig.firstChild);
 }
 
@@ -622,11 +700,15 @@ function renderPaged(): void {
 
 function retryCurrent(): void {
   if (!img) return;
+  const url = images[index] ?? '';
+  // 手动点重试等于「再给一次完整机会」：清零计数并从无参数 URL 重新要
+  retryCount.delete(url);
+  clearRetry(url);
   img.removeAttribute('src');
   img.dataset.want = '';
   setState('loading');
   img.dataset.want = String(index);
-  img.src = images[index];
+  img.src = url;
 }
 
 // ---------- 预加载 ----------
@@ -801,6 +883,7 @@ export function closeReader(): void {
   }
   preloaded.clear();
   livePages.length = 0;
+  resetRetries();
 
   root?.remove();
   root = null;
@@ -827,6 +910,8 @@ export function openReader(g: GalleryData, startAt = 0): void {
   images = list;
   title = g.title;
   index = clamp(startAt, 0, list.length - 1);
+  // 换作品：上一部作品的重试计数不该带到这一部上
+  resetRetries();
 
   const el = ensureRoot();
   el.classList.add('on');

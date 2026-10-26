@@ -169,8 +169,34 @@ function adoptSiteFont(shadow: ShadowRoot): void {
 
 // ---------- 侧栏 ----------
 
+/**
+ * 同一页面里是否已经有「另一个实例」注入的侧栏。
+ *
+ * 为什么会发生：解压加载的扩展在没有 `key` 字段时，Chromium 用「绝对路径的哈希」当扩展 ID。
+ * 于是 `release/hitomi-enhancer-0.6.3` 与 `-0.6.4` 是两个不同 ID 的扩展，两份 content script
+ * 同时跑，页面上出现两个侧栏、两个顶栏按钮，点的还是不同的那一份 —— 用户看到的就是
+ * 「新旧两个版本同时加载」。manifest 里已经加了固定的 `key`（ID 恒为
+ * `bmgllbgdcpldpfiodneegaldgbfbaacb`），但用户机器上可能还残留着旧的那一份，
+ * 所以运行期也要拦住：检测到别人的侧栏就不再重复注入，并在 dataset 里留痕。
+ */
+function foreignSidebar(): HTMLElement | null {
+  for (const el of document.querySelectorAll<HTMLElement>(`#${SIDEBAR_ID}`)) {
+    if (el !== sidebarEl) return el;
+  }
+  return null;
+}
+
 function ensureSidebar(): void {
   if (sidebarEl?.isConnected && mountEl) return;
+
+  // 旧版本已经注入了同 id 的宿主：它的 Shadow DOM 是闭合给别人的，我们插进去只会变成
+  // 第二个 aside，叠在一起谁也点不准。这里直接让位，只留一个标记给面板/排查用。
+  const dup = foreignSidebar();
+  if (dup) {
+    document.documentElement.dataset.heDup = 'sidebar';
+    console.warn('[hitomi-enhancer] 检测到同一页面还有另一份本扩展在运行（多半是旧版本没卸掉）');
+    return;
+  }
 
   sidebarEl = document.createElement('aside');
   sidebarEl.id = SIDEBAR_ID;
@@ -308,16 +334,24 @@ function injectButton(): void {
 
   if (mobile && !drop) return;
   if (!mobile && !navUl) return;
+  // 侧栏被让位了就不要再插按钮：一个「点了没面板」的按钮比没有更糟
+  if (document.documentElement.dataset.heDup === 'sidebar') return;
 
   const existing = document.getElementById(BTN_ID);
   if (existing) {
     const placedRight = mobile ? existing.previousElementSibling === drop : existing.parentElement === navUl;
-    if (placedRight) return;
+    if (placedRight) {
+      // 位置对但仍可能是另一份扩展插的（重复加载时先到的那份已经占住 id）
+      if (existing.dataset.heMine !== '1') document.documentElement.dataset.heDup = 'button';
+      return;
+    }
     existing.remove();
   }
 
   const li = document.createElement('li');
   li.id = BTN_ID;
+  // 标记归属：重复加载时靠它分辨「这枚按钮是谁插的」
+  li.dataset.heMine = '1';
 
   const a = document.createElement('a');
   a.textContent = isZhSite() ? '增强' : 'enhance';

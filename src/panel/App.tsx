@@ -417,6 +417,22 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   const toggleIn = (list: string[], key: string) =>
     list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
 
+  /**
+   * 打开云同步设置页。
+   *
+   * 不能直接调 `chrome.runtime.openOptionsPage()`：content script 在 ISOLATED world 里拿到的
+   * chrome.runtime 是**裁剪过的**（实测只有 getURL / sendMessage / onMessage，没有
+   * openOptionsPage / reload），点了完全没反应也没报错。转发给 SW 执行。
+   */
+  const openOptions = async (): Promise<void> => {
+    const r = (await chrome.runtime
+      .sendMessage({ type: 'hitomi-enhancer:open-options' })
+      .catch((e: unknown) => ({ ok: false, error: String(e) }))) as { ok?: boolean; error?: string };
+    if (r?.ok) return;
+    // SW 也没开成（极少见）：退化成直接导航，至少让用户看到设置页
+    window.open(chrome.runtime.getURL('options.html'), '_blank', 'noopener');
+  };
+
   const [addTarget, setAddTarget] = useState<HlList | null>(null);
   const [addQuery, setAddQuery] = useState('');
   const [showAllPage, setShowAllPage] = useState(false);
@@ -1214,7 +1230,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
           <div class="sec">云同步</div>
           <div class="row between">
             <span class="lbl">多设备同步</span>
-            <button class="btn" onClick={() => void chrome.runtime.openOptionsPage()}>
+            <button class="btn" onClick={() => void openOptions()}>
               打开设置页
             </button>
           </div>

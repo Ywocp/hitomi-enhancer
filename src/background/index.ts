@@ -368,6 +368,26 @@ if (alarmsApi?.onAlarm) {
   });
 }
 
+// ---------- 设置页入口 ----------
+
+/**
+ * 打开 options.html。
+ *
+ * 两条路都走：先 `openOptionsPage()`（复用已开的那一页），失败或没反应再
+ * `tabs.create` 硬开一个。`openOptionsPage` 在解压加载的扩展里偶尔静默失败
+ * （没有窗口上下文时），只靠它会表现成「按钮点了没反应」。
+ */
+async function openOptions(): Promise<string> {
+  const url = chrome.runtime.getURL('options.html');
+  try {
+    await chrome.runtime.openOptionsPage();
+    return 'options';
+  } catch {
+    await chrome.tabs.create({ url });
+    return 'tab';
+  }
+}
+
 // ---------- 消息 ----------
 
 chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, sendResponse) => {
@@ -375,6 +395,24 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
     case `${CHANNEL}:window-id`:
       sendResponse({ windowId: sender.tab?.windowId ?? null });
       return false;
+
+    /**
+     * 打开云同步设置页。
+     *
+     * 为什么不让面板直接 `chrome.runtime.openOptionsPage()`：content script 运行在
+     * ISOLATED world，**拿到的 chrome.runtime 是裁剪过的**（实测只有 getURL/sendMessage/
+     * onMessage 这些，没有 openOptionsPage / reload）。面板按钮点了没反应就是这个原因。
+     * 消息转发到 SW 再调，那边是完整 API。
+     *
+     * 兜底：SW 的 openOptionsPage 在「扩展刚装好 / 无窗口上下文」时可能不弹窗也不报错，
+     * 所以再补一条 `chrome.tabs.create`（需要 tabs 权限吗？不需要 —— create 只用 url 就够）。
+     */
+    case `${CHANNEL}:open-options`:
+      void openOptions().then(
+        (detail) => sendResponse({ ok: true, detail }),
+        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
 
     case `${CHANNEL}:start-download`:
       // 广播即达 content 注入的 worker iframe，SW 无需转发

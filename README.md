@@ -2,10 +2,16 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.6.4**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.6.5**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
+
+> **升级前先卸掉旧版本**（v0.6.5 之前装的）。v0.6.4 及更早的 `dist/` 没有 `key` 字段，
+> 扩展 ID 是「安装目录绝对路径的哈希」算出来的 —— 换个版本目录就会变成另一个 ID 的扩展，
+> 于是新旧两份同时加载、页面上两个侧栏。从 v0.6.5 起 `manifest.json` 里写了固定 `key`，
+> ID 恒为 `bmgllbgdcpldpfiodneegaldgbfbaacb`，同一个目录换包即覆盖升级。
+> 已经在跑两个的：到 `edge://extensions/` 把旧的那条删掉（保留指向最新 release 目录的那条）。
 
 1. 打开 `edge://extensions/`（Chrome 用 `chrome://extensions/`）
 2. 打开左下角「**开发人员模式**」
@@ -52,6 +58,10 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
   `.gallery-content a.lillie` 从来没命中过标题；新选择器是精确的两处
   `.gallery-content > div > a.lillie, .gallery-content > div > h1.lillie > a`，
   不能用 `a[href$=".html"]`（卡片里的 `/tag/…-all.html` / `/type/…-all.html` 也符合）
+- **图片加载失败自动重试（v0.6.5）**：hitomi 的图床是 CDN 池，单次请求偶发落到坏节点就破图，
+  以前只写「点击重试」要人手动点。现在每页最多自动重试 2 次（间隔 1.2s / 2.4s，URL 追加
+  `he_retry=N` 绕开这次失败的那一份缓存），占位文字会倒计时；两次都失败才回到「点击重试」。
+  手动点重试会把计数清零，等于再给一次完整机会
 - **阅读入口抢跑拦截（v0.6.4）**：站点 85ms 就把「在线阅读」按钮塞进 DOM，而主脚本是 `document_end`
   注入、还要先 `await loadSettings()`（实测约 200ms）—— 这段窗口里点按钮就是一次原生 `/reader/` 跳转，
   用户看到的是「有时会加载到原生阅读」。现在多注入一条 `guard.js`（`document_start`）先无条件拦下
@@ -401,12 +411,15 @@ node tools/selftest-label.mjs      # 标签译名查表（面板 kind=tag / 裸�
 **`SyncError` 用 `name` 判定（跨 bundle 的 `instanceof` 会失效）**、**无备份时 `sync-backup` 返回空而不是报错**、
 **v0.6.3：列表面板 chip 显示译名（三栏走的不是 pageTags，而是 content 注入的 `labelTag`）**、
 **v0.6.3：封面几何加固三条 CSS 在干净环境里是零影响的（实测逐字段一致）**、
-**v0.6.3：manifest 的 `optional_host_permissions` 同时含 http 与 https（自建 WebDAV 常是 http）**。
+**v0.6.3：manifest 的 `optional_host_permissions` 同时含 http 与 https（自建 WebDAV 常是 http）**、
+**v0.6.5：面板「打开设置页」走 SW 转发（content 的 chrome.runtime 是裁剪过的，没有 openOptionsPage）**、
+**v0.6.5：manifest 带固定 `key`，扩展 ID 恒为 `bmgllbgdcpldpfiodneegaldgbfbaacb`**、
+**v0.6.5：同页出现别人的侧栏时不重复注入（`dataset.heDup`）**。
 
 云同步的三套 node 测试合计 **106 项**（57 + 24 + 25）；标签译名与 origin 解析再 **12 项**（`tools/selftest-label.mjs`），
 所以 `npm test` 现在是 **212 项**（88 + 57 + 24 + 25 + 18）。
 
-广告拦截开着与关着都必须 **66/66**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
+广告拦截开着与关着都必须 **69/69**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
 改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
 
 想看响应式布局的逐宽度几何，跑 `node tools/layout-probe.mjs`（默认量 1920→500 共 13 个宽度，
@@ -626,7 +639,20 @@ node tools/selftest-label.mjs      # 标签译名查表（面板 kind=tag / 裸�
     `/tag/sigma-all.html` 0 张（实为 `artist`）、`/tag/other%3Afull%20color-all.html` 0 张（实为裸名）。
     站点只认 `female:` 和 `male:` 两个前缀（alltags 页 423 个 /tag/ 链接里只有 male:31 + female:34），
     `mixed`/`other` 一律走裸名；`parody` 走 `/series/`。归一数据用现成的离线词库反查，零新增请求。
-72. **列表卡封面只要定位链被改就炸**。站点靠「`.dj-img-cont` 是 300×220 绝对定位盒 + `.dj-img1/2/back`
+73. **content script 拿到的 `chrome.runtime` 是裁剪过的**（v0.6.5）。实测 ISOLATED world 里
+    `Object.keys(chrome.runtime)` 只有 `getURL / sendMessage / onMessage / id / connect`，
+    **没有 `openOptionsPage`、也没有 `reload`** —— 面板按钮直接调它会 `TypeError: not a function`，
+    而且这个错误被 Preact 的事件处理器吞掉，用户只看到「点了没反应」。凡是这类扩展级 API，
+    一律 `sendMessage` 转给 SW 执行（SW 里是完整 API）。
+74. **解压加载的扩展，ID 默认是「安装目录绝对路径」的哈希**（v0.6.5）。所以
+    `release/hitomi-enhancer-0.6.4` 与 `-0.6.5` 是两个不同 ID 的扩展，两份 content script 同时跑、
+    页面上两个侧栏。在 `manifest.json` 写死 `key`（= `.keys/*.pem` 的公钥 base64）即可把 ID 固定，
+    换目录/换版本都是同一个扩展。运行期再加一道保险：`ensureSidebar` 发现同 id 宿主不是自己插的就让位，
+    并写 `dataset.heDup`。
+75. **图床失败要自动重试，不能只给「点击重试」**（v0.6.5）。hitomi 用 CDN 池，单次请求偶发落到
+    坏节点就破图，刷新又能出。重试 URL 追加 `he_retry=N` 是为了绕开那一份失败的缓存条目；
+    间隔递增（1.2s / 2.4s）避免把坏节点打得更坏；手动点重试要清零计数，否则用户点了也没用。
+76. **列表卡封面只要定位链被改就炸**。站点靠「`.dj-img-cont` 是 300×220 绝对定位盒 + `.dj-img1/2/back`
     绝对定位锚在上面」叠出书页效果；任何一环被外部样式改成 `static`/`auto`，封面就按图片原始尺寸铺开
     并压住标题与信息表（用户截图的错位就是这个形态）。`PAGE_CSS` 里那三条加固就是钉死这条链，
     **但绝不能加 `overflow:hidden`** —— 站点有 `.dj-img-cont:has(.dj-img2:hover) > .dj-img1{right:-100px}`
