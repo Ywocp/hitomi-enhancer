@@ -248,7 +248,10 @@ const HL_CLASS = ['he-fav', 'he-dis', 'he-blk'];
  * `#language`（语言）两行 —— 那两个是导航链接，不该按喜好上色。
  */
 const TAG_SCOPE_CONTAINERS =
-  '.relatedtags, .artist-list, .series-list, #related-content, .gallery-info ul.tags, .gallery-info ul.comma-list';
+  '.relatedtags, .artist-list, .series-list, #related-content, ' +
+  '.gallery-info ul.tags, .gallery-info ul.comma-list, ' +
+  // 角色行（ul#characters）也是 ul.tags，已被上一条覆盖；这里补列表页扩展插进来的角色行
+  '.dj-desc .he-chars';
 
 const TAG_SCOPE = TAG_SCOPE_CONTAINERS.split(', ')
   .map((c) => `${c} a`)

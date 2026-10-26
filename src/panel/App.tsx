@@ -42,6 +42,13 @@ export interface AppProps {
    * 归一要用离线词库反查命名空间，词库只有 content 侧持有，所以同样由那边注入。
    */
   tagPath: (slug: string) => string;
+  /**
+   * 任意 slug → 它属于哪一类（tag / artist / series / character / group / circle / type / language）。
+   *
+   * 三栏里存的是历史累积的裸 slug，面板自己没法判断「`reimu hakurei` 是角色还是标签」——
+   * 这需要词库里的命名空间信息，只有 content 侧有。分组、以及分组后默认只铺「标签」组，都靠它。
+   */
+  kindOf: (slug: string) => string;
   progress: DownloadProgress | null;
   mode: 'embedded' | 'drawer';
   position?: { top: number; left: number };
@@ -443,6 +450,29 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   /** 三栏 chip 的文案：走 content 侧的词库 + 机翻查询，本页没有的标签也能出译名 */
   const labelOf = (slug: string): string => props.labelTag(slug);
 
+  /**
+   * 三栏里的 slug 按类别分组（与「页面标签栏」同一套顺序与中文名）。
+   *
+   * 为什么要分组：三栏是历史累积的，一个用了半年的喜好栏里 tag / artist / character 全混着，
+   * 想找「某个画师」只能靠肉眼扫几百个 chip。分组之后还能默认只铺「标签」组 ——
+   * 画师名往往又长又重复，全铺出来会把真要挑的标签淹掉（与页面标签栏同一条判据）。
+   */
+  const groupByKind = (slugs: string[]): { kind: string; slugs: string[] }[] => {
+    const buckets = new Map<string, string[]>();
+    for (const slug of slugs) {
+      const k = props.kindOf(slug) || 'tag';
+      const arr = buckets.get(k);
+      if (arr) arr.push(slug);
+      else buckets.set(k, [slug]);
+    }
+    return [...buckets.entries()]
+      .sort((a, b) => kindRank(a[0]) - kindRank(b[0]) || b[1].length - a[1].length)
+      .map(([kind, s]) => ({ kind, slugs: s }));
+  };
+
+  /** 三栏各自「是否展开非标签组」（key = 栏名） */
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+
   /** 已进三栏的标签不再出现在「页面标签」栏里（那一栏只放还没归类的） */
   const pickedSlugs = new Set<string>([
     ...s.highlight.favorite,
@@ -758,13 +788,21 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                   <div class="hint">还没有标签。点「拾取」再点网页标签，或用「＋」从页面标签栏里选。</div>
                 ) : (
                   <div class="chips">
-                    {list.map((slug) => (
+                    {(openGroups[L.key] ? groupByKind(list) : groupByKind(list).filter((g) => g.kind === 'tag'))
+                      .map((g) => (
+                        <div key={g.kind} class="chipgroup">
+                          <div class="taggroup-hd">
+                            {TAG_KIND_LABEL[g.kind] ?? g.kind}
+                            <em>{g.slugs.length}</em>
+                          </div>
+                          <div class="chips">
+                            {g.slugs.map((slug) => (
                       <div
                         key={slug}
                         class={`chip on ${L.cls}`}
                         title={
                           s.highlight.chipOpen
-                            ? `${slug} · 点主体打开它的画廊列表，点 × 移除`
+                            ? `${slug} · 右键（手机长按）打开它的画廊列表，点 × 移除`
                             : `${slug} · 点击移除`
                         }
                         draggable
@@ -777,6 +815,41 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                         }}
                         onClick={() => {
                           if (!s.highlight.chipOpen) removeTag(L.key, slug);
+                        }}
+                        onContextMenu={(e) => {
+                          // 桌面右键 = 打开该标签的画廊列表。只在 chipOpen 打开时生效，
+                          // 否则右键会与「左键移除」的语义打架（用户不知道右键干了什么）。
+                          if (!s.highlight.chipOpen) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          window.open(props.tagPath(slug), '_blank', 'noopener');
+                        }}
+                        onTouchStart={(e) => {
+                          // 手机端没有右键：长按 500ms 等价于桌面右键。
+                          // 期间手指移动超过 10px（在滚动列表）或提前抬手都取消，避免误触。
+                          if (!s.highlight.chipOpen) return;
+                          const t = e.touches[0];
+                          if (!t) return;
+                          const x0 = t.clientX;
+                          const y0 = t.clientY;
+                          const el = e.currentTarget as HTMLElement;
+                          const cancel = () => {
+                            window.clearTimeout(timer);
+                            el.removeEventListener('touchmove', move);
+                            el.removeEventListener('touchend', cancel);
+                            el.removeEventListener('touchcancel', cancel);
+                          };
+                          const move = (ev: TouchEvent) => {
+                            const tt = ev.touches[0];
+                            if (!tt || Math.abs(tt.clientX - x0) > 10 || Math.abs(tt.clientY - y0) > 10) cancel();
+                          };
+                          const timer = window.setTimeout(() => {
+                            cancel();
+                            window.open(props.tagPath(slug), '_blank', 'noopener');
+                          }, 500);
+                          el.addEventListener('touchmove', move, { passive: true });
+                          el.addEventListener('touchend', cancel);
+                          el.addEventListener('touchcancel', cancel);
                         }}
                       >
                         {s.highlight.chipOpen ? (
@@ -810,7 +883,20 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                           </>
                         )}
                       </div>
-                    ))}
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    {!openGroups[L.key] && list.some((sl) => (props.kindOf(sl) || 'tag') !== 'tag') ? (
+                      <button class="more" onClick={() => setOpenGroups((m) => ({ ...m, [L.key]: true }))}>
+                        展开全部 {list.length} 个（含画师/角色等）
+                      </button>
+                    ) : null}
+                    {openGroups[L.key] && list.some((sl) => (props.kindOf(sl) || 'tag') !== 'tag') ? (
+                      <button class="more" onClick={() => setOpenGroups((m) => ({ ...m, [L.key]: false }))}>
+                        收起非标签组
+                      </button>
+                    ) : null}
                   </div>
                 )}
                 <div class="hint">{L.note}；支持 <code>a &amp; b</code> 与 <code>a | b</code>。</div>
@@ -824,7 +910,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
           </div>
           <div class="hint">
             {s.highlight.chipOpen
-              ? '已开启：点 chip 主体在新标签页打开该标签的画廊列表，点尾部 × 才从本栏移除。'
+              ? '已开启：右键 chip（手机长按）在新标签页打开该标签的画廊列表；点尾部 × 才从本栏移除。'
               : '关闭时点一下 chip 就从本栏移除（默认行为）。开启后移除改由尾部 × 负责，避免误删。'}
           </div>
 

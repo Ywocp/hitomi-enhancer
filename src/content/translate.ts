@@ -1,6 +1,6 @@
 import { AUTO_TAG_KEY, EHTAG_KEY, type EhtagCache, type Settings } from '../shared/types';
 import { ehtagLookup, namespaceFromHref } from '../shared/ehtag';
-import { tagUrl } from '../shared/tagurl';
+import { kindOfTag, tagUrl } from '../shared/tagurl';
 
 /** 站点 UI 文案（内置，不走网络） */
 const UI_DICT: Record<string, string> = {
@@ -193,6 +193,12 @@ export function tagPathOf(slug: string, s: Settings['translate']): string {
   return tagUrl(slug, dict?.map ?? null);
 }
 
+/** 面板三栏分组用：slug → 类别。与 tagPathOf 共用同一份词库反查。 */
+export function tagKindOf(slug: string, s: Settings['translate']): string {
+  if (!s.offlineDict) return kindOfTag(slug, null);
+  return kindOfTag(slug, dict?.map ?? null);
+}
+
 async function fetchTranslations(texts: string[], s: Settings['translate']): Promise<void> {
   const missing = [...new Set(texts)].filter((t) => !cache[cacheKey(t, s.target)]);
   if (missing.length === 0) return;
@@ -261,8 +267,20 @@ export function translateUi(on: boolean): void {
 
 // ---------- 标签 ----------
 
+/**
+ * 详情页 / 列表页里「算标签」的链接。
+ *
+ * 以前这里写死 `/tag/`，于是 `/character/…`、`/artist/…`、`/group/…`、`/series/…`
+ * 一条都进不来 —— 实测详情页「角色」行（`ul#characters`）里的
+ * `/character/reimu%20hakurei-all.html` 从来没被翻译过，就是这么漏的。
+ * 现在按「路径段」而不是「单个 kind」圈定，与 filter.ts 的 SLUG_RE 覆盖同一批命名空间。
+ */
 const TAG_SELECTOR =
-  '.relatedtags a, .artist-list a, .series-list a, #tags a, .gallery-info a[href*="/tag/"]';
+  '.relatedtags a, .artist-list a, .series-list a, #tags a, ' +
+  '.gallery-info a[href*="/tag/"], .gallery-info a[href*="/character/"], ' +
+  '.gallery-info a[href*="/artist/"], .gallery-info a[href*="/group/"], ' +
+  '.gallery-info a[href*="/series/"], .gallery-info a[href*="/circle/"], ' +
+  '.dj-desc .he-chars a';
 
 /**
  * 面板点「更新词库」后 background 会写 `ehtag:dict`，这里同步内存副本，

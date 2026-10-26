@@ -213,8 +213,18 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 // ---------- 页数 ----------
 
-async function fetchPages(ids: number[]): Promise<Record<string, number>> {
+/** 列表页要补的「角色」行数据 */
+export interface CharRow {
+  name: string;
+  url: string;
+}
+
+async function fetchPages(
+  ids: number[],
+  withChars = false
+): Promise<{ pages: Record<string, number>; chars?: Record<string, CharRow[]> }> {
   const out: Record<string, number> = {};
+  const chars: Record<string, CharRow[]> = {};
   const uniq = [...new Set(ids)].slice(0, 30);
 
   const one = async (id: number) => {
@@ -224,6 +234,16 @@ async function fetchPages(ids: number[]): Promise<Record<string, number>> {
       const text = await res.text();
       const json = JSON.parse(text.replace(/^\s*var\s+galleryinfo\s*=\s*/, '').replace(/;\s*$/, ''));
       if (Array.isArray(json?.files)) out[String(id)] = json.files.length;
+      // 站点在列表页**不渲染角色行**（实测 galleryblock/<id>.html 只有 Series/Type/Language/Tags 四行），
+      // 但同一份 galleries/<id>.js 里就带 characters —— 顺手带回去，不多一次请求。
+      if (withChars && Array.isArray(json?.characters)) {
+        chars[String(id)] = json.characters
+          .map((c: { character?: string; url?: string }) => ({
+            name: String(c?.character ?? '').trim(),
+            url: String(c?.url ?? '').trim(),
+          }))
+          .filter((c: CharRow) => c.name && c.url);
+      }
     } catch {
       /* 单个失败忽略 */
     }
@@ -234,7 +254,7 @@ async function fetchPages(ids: number[]): Promise<Record<string, number>> {
   for (let i = 0; i < uniq.length; i += 6) {
     await Promise.all(uniq.slice(i, i + 6).map(one));
   }
-  return out;
+  return withChars ? { pages: out, chars } : { pages: out };
 }
 
 // ---------- EhTagTranslation 离线词库 ----------
@@ -500,7 +520,8 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
       return false;
 
     case `${CHANNEL}:fetch-pages`:
-      void fetchPages((msg.ids as number[]) ?? []).then((pages) => sendResponse({ pages }));
+      // withChars：列表页要补「角色」行（站点自己不渲染），content 侧按开关传
+      void fetchPages((msg.ids as number[]) ?? [], msg.withChars === true).then((r) => sendResponse(r));
       return true;
 
     // 面板「更新词库」：拉发布库 → 解析 → 写 chrome.storage.local[EHTAG_KEY]

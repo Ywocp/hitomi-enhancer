@@ -329,6 +329,28 @@ input:focus {
   color: #d6dde8;
 }
 
+/* 三栏内部的分组块：与「页面标签栏」的 .taggroups 视觉一致 */
+.chipgroup {
+  width: 100%;
+  margin-bottom: 6px;
+}
+
+.chipgroup > .taggroup-hd {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 3px;
+  color: #6b7a90;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.chipgroup > .taggroup-hd > em {
+  font-style: normal;
+  font-weight: 400;
+  opacity: 0.7;
+}
+
 /* chip 双热区（highlight.chipOpen 打开时才有这两块）：
    主体是 <a>（打开该标签的画廊列表），尾部 × 是 <button>（从本栏移除）。
    把不可撤销的移除收进小目标，本身就是防误触的做法。 */

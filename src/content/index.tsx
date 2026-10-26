@@ -2,8 +2,8 @@ import { render } from 'preact';
 import { App } from '../panel/App';
 import css from '../panel/panel.css';
 import { applyFilter, applyHighlight, checkCardLayout, collectPageTags, injectPageCss, installTagPicker } from './filter';
-import { applyEnhance, applyDetailPages, resetPages } from './enhance';
-import { applyTranslations, tagLabelOf, tagPathOf } from './translate';
+import { applyEnhance, applyDetailPages, resetPages, setCharsRefresh } from './enhance';
+import { applyTranslations, tagKindOf, tagLabelOf, tagPathOf } from './translate';
 import { setSeamless } from './seamless';
 import { hookReadOnline, primeReaderHook, setGalleryGetter } from './reader';
 import { warmGallery } from './preload';
@@ -255,6 +255,7 @@ function paint(): void {
       pageTags={pageTags}
       labelTag={(slug) => tagLabelOf(slug, 'tag', settings.translate)}
       tagPath={(slug) => tagPathOf(slug, settings.translate)}
+      kindOf={(slug) => tagKindOf(slug, settings.translate)}
       progress={progress}
       mode={desktop ? 'embedded' : 'drawer'}
       position={anchorPos}
@@ -1001,5 +1002,20 @@ async function main(): Promise<void> {
 // 会拿到 null 而直接退回原生 reader（这正是「有时加载到原生阅读」的第二条路径）。
 setGalleryGetter(() => requestGallery(1500));
 primeReaderHook();
+
+/**
+ * 列表页的「角色」行是异步插进来的（站点自己不渲染，靠 galleries/<id>.js 里的 characters）。
+ * 插完必须补一次上色 + 翻译，否则新链接既没颜色也是英文原文。
+ */
+setCharsRefresh(() => {
+  try {
+    applyHighlight(document, settings.highlight);
+    void applyTranslations(document, settings.translate).then(() => {
+      if (isDesktop() ? settings.ui.sidebarOpen : drawerOpen) paint();
+    });
+  } catch (e) {
+    console.warn('[hitomi-enhancer] 角色行补色失败', e);
+  }
+});
 
 void main();

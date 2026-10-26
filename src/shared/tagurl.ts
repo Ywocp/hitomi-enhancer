@@ -38,6 +38,42 @@ const NS_PATH: Record<string, string> = {
 /** 同一个裸名在多个命名空间下都存在时的裁决顺序：性别标签最常见，其次作品/角色/画师。 */
 const NS_ORDER = ['female', 'male', 'mixed', 'other', 'language', 'type', 'parody', 'character', 'artist', 'group'];
 
+/**
+ * 词库命名空间 → 面板 kind 名。
+ *
+ * 关键：**female / male / mixed / other / language / type 全部归到 `tag`**。
+ * 面板的「标签」这一类本来就包含性别标签与语言/类型 —— 它们在站点上都挂在 `/tag/` 下
+ * （`/tag/female%3Aahegao-all.html`）。不归过来的话，用户最常加的 `female:*` 会被判成
+ * 未知类别，从「默认只铺标签组」的视图里消失（实测就是这条把「点页面标签加入喜好」断言打挂的）。
+ */
+function normalizeKind(ns: string): string {
+  if (ns === 'parody' || ns === 'series') return 'series';
+  if (ns === 'circle' || ns === 'group') return 'group';
+  if (ns === 'artist' || ns === 'character') return ns;
+  // female / male / mixed / other / language / type / cosplayer / location / reclass / rows
+  return 'tag';
+}
+
+/**
+ * slug → 它属于哪一类（给面板三栏分组用）。
+ *
+ * 与 `tagUrl` 共用同一份命名空间归一：能拼出 `/artist/…` 的 slug，分组时就该落在「画师」里。
+ * 返回的面板 kind 名与 `collectPageTags` 同口径：tag / artist / series / character /
+ * group / type / language。
+ */
+export function kindOfTag(slug: string, map: Record<string, string> | null): string {
+  const raw = (slug ?? '').trim();
+  if (!raw) return 'tag';
+  const parts = splitNs(raw);
+  if (parts) return normalizeKind(parts.ns);
+  if (map) {
+    for (const cand of NS_ORDER) {
+      if (map[`${cand}:${raw.toLowerCase()}`] !== undefined) return normalizeKind(cand);
+    }
+  }
+  return 'tag';
+}
+
 /** `female:wormhole` → `{ ns: 'female', name: 'wormhole' }`；无命名空间时返回 null */
 function splitNs(slug: string): { ns: string; name: string } | null {
   const i = slug.indexOf(':');

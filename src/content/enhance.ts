@@ -178,9 +178,70 @@ function setBadge(card: HTMLElement, pages: number): void {
 
 const pageCache = new Map<number, number>();
 const requested = new Set<number>();
+/** 要不要顺带补「角色」行（跟 showPages 走：同一份请求、同一套懒加载，不新增设置项） */
+let wantChars = false;
 let observer: IntersectionObserver | null = null;
 let queue: { id: number; card: HTMLElement }[] = [];
 let flushing = false;
+
+/** 站点在列表页不渲染角色行，这里按 galleries/<id>.js 里的 characters 补一行 */
+interface CharRow {
+  name: string;
+  url: string;
+}
+
+/** 已经补过角色行的卡片（重复 runAll 时不再插第二行） */
+const charsDone = new WeakSet<HTMLElement>();
+
+/**
+ * 往卡片的 `.dj-desc` 表末尾插「角色」行。
+ *
+ * 站点自己在列表页**只渲染 Series / Type / Language / Tags 四行**（实测
+ * `galleryblock/<id>.html`），而 `galleries/<id>.js` 里是有 `characters` 的 ——
+ * 数据本来就在手边（页数那次请求顺带带回来），只是站点没画。
+ *
+ * 插完必须重跑上色与翻译：新插入的 `<a>` 不会自己带上 `he-fav` / `data-he-tr`。
+ */
+function injectCharRow(card: HTMLElement, chars: CharRow[]): void {
+  if (chars.length === 0 || charsDone.has(card)) return;
+  const table = card.querySelector<HTMLTableElement>('.dj-desc');
+  const tbody = table?.querySelector('tbody') ?? table;
+  if (!tbody) return;
+  charsDone.add(card);
+
+  const tr = document.createElement('tr');
+  tr.className = 'he-chars-row';
+  const th = document.createElement('td');
+  th.textContent = '角色';
+  const td = document.createElement('td');
+  td.className = 'he-chars';
+  const ul = document.createElement('ul');
+  for (const c of chars) {
+    const li = document.createElement('li');
+    const a = document.createElement('a');
+    a.href = c.url;
+    a.textContent = c.name;
+    li.appendChild(a);
+    ul.appendChild(li);
+  }
+  td.appendChild(ul);
+  tr.appendChild(th);
+  tr.appendChild(td);
+  tbody.appendChild(tr);
+  charsNeedRefresh = true;
+}
+
+/**
+ * 这一轮插了新行 → 让调用方补一次上色/翻译。
+ * 不在 flush 里直接跑：那时可能还在 applyEnhance 的循环里，重入会把 DOM 搅乱。
+ */
+let charsNeedRefresh = false;
+
+export function takeCharsDirty(): boolean {
+  const v = charsNeedRefresh;
+  charsNeedRefresh = false;
+  return v;
+}
 
 async function flush(): Promise<void> {
   if (flushing || queue.length === 0) return;
@@ -189,10 +250,14 @@ async function flush(): Promise<void> {
   const ids = [...new Set(batch.map((b) => b.id))];
 
   try {
-    const res = (await chrome.runtime.sendMessage({ type: 'hitomi-enhancer:fetch-pages', ids })) as
-      | { pages?: Record<string, number> }
-      | undefined;
+    // withChars：让 SW 把 galleries/<id>.js 里的 characters 一起带回来（同一个响应，不多请求）
+    const res = (await chrome.runtime.sendMessage({
+      type: 'hitomi-enhancer:fetch-pages',
+      ids,
+      withChars: wantChars,
+    })) as { pages?: Record<string, number>; chars?: Record<string, CharRow[]> } | undefined;
     const pages = res?.pages ?? {};
+    const chars = res?.chars ?? {};
     for (const { id, card } of batch) {
       const n = pages[String(id)];
       if (n && n > 0) {
@@ -202,6 +267,8 @@ async function flush(): Promise<void> {
           document.documentElement.dataset.hePagesMs = String(Math.round(performance.now() - firstBadgeAt));
         }
       }
+      const cs = chars[String(id)];
+      if (cs && cs.length > 0) injectCharRow(card, cs);
     }
   } catch {
     // 网络失败不重试，保留未标注状态
@@ -236,6 +303,7 @@ export function resetPages(): void {
 let firstBadgeAt = 0;
 
 export function observePages(root: ParentNode, on: boolean): void {
+  wantChars = on;
   if (!on) {
     observer?.disconnect();
     observer = null;
@@ -278,7 +346,34 @@ export function observePages(root: ParentNode, on: boolean): void {
     // 首轮 runAll() 在 document_end 就跑，那时列表还是空的，拿它当基准会把这 1–2 秒空白算进去。
     if (cards.length > 0 && firstBadgeAt === 0) firstBadgeAt = performance.now();
     cards.forEach((card) => enqueue(card));
+    if (wantChars) watchChars();
   }
+}
+
+/**
+ * 角色行是异步插进来的（要等 fetch-pages 回来）。插完之后新链接必须补上色与翻译，
+ * 否则用户看到的是英文原文 —— 这里用一个轻量 MutationObserver 盯着 `.he-chars-row`，
+ * 插一个就通知一次，比在 flush 里直接重入 applyHighlight/translateTags 安全。
+ */
+let charsObserver: MutationObserver | null = null;
+let charsRefreshTimer = 0;
+
+function watchChars(): void {
+  if (charsObserver) return;
+  charsObserver = new MutationObserver(() => {
+    if (charsRefreshTimer) return;
+    charsRefreshTimer = window.setTimeout(() => {
+      charsRefreshTimer = 0;
+      if (takeCharsDirty()) onCharsInjected?.();
+    }, 120);
+  });
+  charsObserver.observe(document.body, { childList: true, subtree: true });
+}
+
+/** 由 index.tsx 注入：插完角色行后补跑上色 + 翻译 */
+let onCharsInjected: (() => void) | null = null;
+export function setCharsRefresh(fn: () => void): void {
+  onCharsInjected = fn;
 }
 
 /** 详情页标题旁标出总页数（对齐 430203 的 (36) 做法） */
