@@ -360,6 +360,9 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
   document.documentElement.dataset.heAutoTags = `hit:${autoFinal}`;
 
   if (todo.length === 0) return;
+  // 词库没收录这批标签 → 顺手让 SW 去 GitHub 问一次有没有新版（60 分钟限流一次）。
+  // 不等它的结果：这一轮该机翻就机翻，词库拿回来会写 storage 触发 onChanged 再重译。
+  void chrome.runtime.sendMessage({ type: 'hitomi-enhancer:dict-ensure' }).catch(() => undefined);
   await fetchTranslations(
     todo.map((t) => t.text),
     s

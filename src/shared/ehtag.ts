@@ -21,7 +21,7 @@
  *     所以必须有裸名兜底，否则词库基本用不上。
  */
 
-import type { EhtagCache } from './types';
+import type { DictPayload, EhtagCache } from './types';
 
 /** 词库里的单条词条（只取用得到的字段） */
 interface EhtagEntry {
@@ -38,6 +38,8 @@ interface EhtagNamespaceBlock {
 interface EhtagDatabase {
   version?: number;
   data?: EhtagNamespaceBlock[] | null;
+  /** 上游仓库 head，只取 sha 用来判断词库版本 */
+  head?: { sha?: string; message?: string } | null;
 }
 
 /**
@@ -156,6 +158,32 @@ function betterBare(
   return a.ns.localeCompare(b.ns) <= 0 ? a : b;
 }
 
+/**
+ * 紧凑传输形状 → EhtagCache。
+ *
+ * 捆绑词库（`public/dict.json`）与云端同步下来的那份都是这个形状，
+ * 两边共用同一套校验，避免「本地能读、云端读崩」。
+ */
+export function fromDictPayload(raw: unknown, fallbackAt: number): EhtagCache | null {
+  const p = raw as Partial<DictPayload> | null | undefined;
+  const map = p?.m;
+  if (!map || typeof map !== 'object') return null;
+  const count = Number(p?.c) || Object.keys(map).length;
+  // 条数太少说明文件坏了（正常 3.9 万条）；宁可当没有，也不要拿半份词库顶替
+  if (count < 1000) return null;
+  return {
+    updatedAt: Number(p?.u) || fallbackAt,
+    count,
+    map: map as Record<string, string>,
+    head: typeof p?.h === 'string' && p.h ? p.h : undefined,
+  };
+}
+
+/** EhtagCache → 紧凑传输形状 */
+export function toDictPayload(cache: EhtagCache): DictPayload {
+  return { u: cache.updatedAt, c: cache.count, m: cache.map, ...(cache.head ? { h: cache.head } : {}) };
+}
+
 /** 解析发布库 JSON → EhtagCache（updatedAt 由调用方给，用拉取完成时间当版本戳） */
 export function parseEhtagDatabase(raw: unknown, updatedAt: number): EhtagCache {
   const db = raw as EhtagDatabase | null;
@@ -195,7 +223,9 @@ export function parseEhtagDatabase(raw: unknown, updatedAt: number): EhtagCache 
 
   for (const [key, win] of bare) map[key] = win.name;
 
-  return { updatedAt, count, map };
+  // 上游 commit sha 用来判「是不是同一版」：单比时间戳会让两台设备来回推同一份词库
+  const head = typeof db?.head?.sha === 'string' ? db.head.sha.slice(0, 12) : undefined;
+  return { updatedAt, count, map, ...(head ? { head } : {}) };
 }
 
 /**

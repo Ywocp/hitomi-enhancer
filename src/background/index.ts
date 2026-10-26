@@ -1,6 +1,6 @@
 import type { DownloadFile } from '../shared/types';
 import { ADBLOCK_SUBS_KEY, DEFAULT_SETTINGS, EHTAG_KEY, type EhtagCache } from '../shared/types';
-import { parseEhtagDatabase } from '../shared/ehtag';
+import { fromDictPayload, parseEhtagDatabase, toDictPayload } from '../shared/ehtag';
 import { buildAdRules, adRuleIds, MAX_SUB_DOMAINS, parseSubscription } from '../shared/ads';
 import { normalizeSettings } from '../shared/settings';
 import {
@@ -259,6 +259,22 @@ const EHTAG_SOURCES = [
 /** 并发点击「更新词库」时复用同一个请求，避免重复拉 4MB */
 let dictInflight: Promise<EhtagCache> | null = null;
 
+/**
+ * 读扩展自带的捆绑词库（`dist/dict.json`，由 `tools/build-bundled-dict.mjs` 生成）。
+ *
+ * 用户要求「扩展默认带词库」：首装开箱可用、断网可用，不必等一次 4 MB 的下载。
+ * 它只在这一步用一次，写入 storage 之后所有读取路径照旧走 storage。
+ */
+async function loadBundledDict(): Promise<EhtagCache | null> {
+  try {
+    const res = await fetch(chrome.runtime.getURL('dict.json'), { cache: 'no-store' });
+    if (!res.ok) return null;
+    return fromDictPayload(await res.json(), Date.now());
+  } catch {
+    return null;
+  }
+}
+
 async function downloadDict(): Promise<EhtagCache> {
   const errors: string[] = [];
   for (const url of EHTAG_SOURCES) {
@@ -270,6 +286,8 @@ async function downloadDict(): Promise<EhtagCache> {
       }
       const text = await res.text();
       const cache = parseEhtagDatabase(JSON.parse(text), Date.now());
+      // 写入 storage 会触发 content 的 storage.onChanged：那边会重载词库、
+      // 剪掉被词库覆盖的机翻条目、并重跑一轮翻译 —— 所以这里不需要额外通知。
       await chrome.storage.local.set({ [EHTAG_KEY]: cache });
       return cache;
     } catch (e) {
@@ -312,6 +330,43 @@ async function readDictCache(): Promise<EhtagCache | undefined> {
   return cfg[EHTAG_KEY] as EhtagCache | undefined;
 }
 
+/**
+ * 缺词补拉：遇到词库没收录的标签时，立刻去 GitHub 问一次有没有新版。
+ *
+ * 和 24h TTL 的关系：TTL 管「定期检查」，这里管「缺词时的即时检查」，共用同一个
+ * `updateDict()`，不会重复下载。限流 60 分钟 —— 缺词是常态（新作品随时出现），
+ * 不限流就变成每次翻页都去拉 4 MB。
+ *
+ * **fire-and-forget**：调用方（content）不等它，这一轮该机翻就机翻。
+ * 词库拿回来了会写 storage → 触发 onChanged → 那边再重译一遍。
+ */
+const ENSURE_GAP_MS = 60 * 60 * 1000;
+let lastEnsureAt = 0;
+let ensureInflight: Promise<void> | null = null;
+
+async function ensureDict(): Promise<void> {
+  const now = Date.now();
+  if (now - lastEnsureAt < ENSURE_GAP_MS) return;
+  if (ensureInflight) return ensureInflight;
+  lastEnsureAt = now;
+  ensureInflight = (async () => {
+    try {
+      const before = await readDictCache();
+      const cache = await updateDict();
+      // 内容没变就别写 storage：写入会触发所有标签页重译，没必要抖一下
+      if (before && before.head && cache.head && before.head === cache.head) return;
+      await chrome.storage.local.remove(DICT_ERROR_KEY);
+    } catch (e) {
+      await chrome.storage.local.set({
+        [DICT_ERROR_KEY]: { message: e instanceof Error ? e.message : String(e), at: Date.now() } as DictError,
+      });
+    } finally {
+      ensureInflight = null;
+    }
+  })();
+  return ensureInflight;
+}
+
 async function maybeAutoRefreshDict(): Promise<void> {
   if (dictChecked) return;
   dictChecked = true;
@@ -321,10 +376,22 @@ async function maybeAutoRefreshDict(): Promise<void> {
       chrome.storage.local.get(DICT_ERROR_KEY),
     ]);
     const now = Date.now();
-    const updatedAt = cache?.updatedAt ?? 0;
     const hasDict = !!cache && (cache.count ?? 0) > 0;
-    // 已是最新（含刚装好就拉到的情况）
-    if (hasDict && now - updatedAt < DICT_TTL_MS) return;
+
+    // 首装 / 词库丢了：先用扩展自带的捆绑词库把地基填上。
+    // 这一步是纯本地的，不能让用户对着「词库未安装」等一次 4 MB 下载。
+    if (!hasDict) {
+      const bundled = await loadBundledDict();
+      // 写完不 return：让下面的 TTL 判断跑一遍。捆绑词库的 updatedAt 是**构建时间**，
+      // 离现在已经超过 24h 的话就该去拉一次新的 —— 但不必每次都拉，那是首装的 4 MB 浪费。
+      if (bundled) await chrome.storage.local.set({ [EHTAG_KEY]: bundled });
+    }
+
+    // 捆绑词库也算「已安装」，所以走到这里的 hasDict 一定是旧的 cache 值；
+    // 重新读一次，把刚写进去的捆绑词库纳入 TTL 判断（否则首装必拉一次 4 MB，
+    // 但捆绑词库已经够用，没必要在用户不知情时占 4 MB 流量）。
+    const nowDict = hasDict ? cache! : await readDictCache();
+    if (nowDict && now - nowDict.updatedAt < DICT_TTL_MS) return;
     const lastErr = errCfg[DICT_ERROR_KEY] as DictError | undefined;
     if (lastErr && now - lastErr.at < DICT_RETRY_MS) return;
 
@@ -412,6 +479,14 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
         (detail) => sendResponse({ ok: true, detail }),
         (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
       );
+      return true;
+
+    /**
+     * 缺词补拉。content 侧翻到词库没收录的标签时发过来，fire-and-forget：
+     * 那边不等结果，这一轮该机翻就机翻；词库拿回来会写 storage 触发重译。
+     */
+    case `${CHANNEL}:dict-ensure`:
+      void ensureDict().finally(() => sendResponse({ ok: true }));
       return true;
 
     case `${CHANNEL}:start-download`:

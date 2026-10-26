@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.6.5**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.6.6**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -292,6 +292,11 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
     `TypeError: Failed to fetch`，而浏览器不会主动弹窗。设置页 WebDAV 那一段会显示「访问权限」
     当前状态，未授权时旁边有「重新授权」按钮。`origins` 只吃 match pattern，必须是 `origin + '/*'`
     （`src/shared/origin.ts` 的 `originPatternOf`）。
+  - **词库也参与同步**（v0.6.6）：词库是 2.76 MB 的只读快照，塞进 `sync.json` 会让
+    「改个开关」变成 3 MB 上传，所以单独放 `<dir>/dict.json`。判定规则是比 `updatedAt`，
+    **同时间但 head 不同也算不同**（两台设备分别拉过同一个 commit 时时间戳不同、内容却一样，
+    只比时间会来回推）。云端没有 / 坏了 → 由本地推上去当权威；本地没有 → 直接采纳云端。
+    词库同步失败只记 `lastError`，**不影响设置与标签的同步结论**。
   - **百度网盘（实验性）**：`refresh_token` 是**一次性**的，刷新后必须原子写回本机，写失败即掉线；
     上传域名必须按接口动态取；路径固定 `/apps/<应用名>/`。上传权限要在开放平台单独申请并完成实名
     与应用上线审核，没开通时接口返回 `31024` —— 这就是它标「实验性」的原因。
@@ -356,7 +361,21 @@ manifest 不申请该权限。工具栏图标**没有** `default_popup`，所以
 删规则时按**满额 id 段**删（`adRuleIds()` 固定返回 100–103 与 200–239），因为订阅条数会随清单变化，
 按当前条数删会留下残条；`removeRuleIds` 对不存在的 id 是无操作。
 
-离线词库由 SW 拉取：URL 是 `github.com/EhTagTranslation/Database/releases/latest/download/db.text.json`，
+**扩展自带一份词库**（`dist/dict.json`，39,113 条 / 82,791 key / 2.76 MB，由
+`npm run dict:build` 从上游发布库预生成）：首装开箱可用、断网可用，不必等一次 4 MB 下载。
+实测首屏标签由词库直出（`dataset.heDict = hit:215`），完全没有联网。
+
+翻译回退顺序（用户明确要求）：
+
+```
+本地词库命中 → 用它
+   ↓ 未收录
+发一次 dict-ensure 让 SW 去 GitHub 问有没有新版（60 分钟限流一次，不等结果）
+   ↓ 新版里也没有
+在线机翻 → 结果存进 tagAuto（可同步、词库更新后会被自动剪掉）
+```
+
+在线词库仍由 SW 拉取：URL 是 `github.com/EhTagTranslation/Database/releases/latest/download/db.text.json`，
 会 302 到 `release-assets.githubusercontent.com`，所以 manifest 的 `host_permissions`
 同时申请了 `github.com`、`release-assets.githubusercontent.com`、`objects.githubusercontent.com`。
 
@@ -368,12 +387,13 @@ manifest 不申请该权限。工具栏图标**没有** `default_popup`，所以
 ```bash
 # 前置：启动带调试端口的 Edge 并加载 dist（见上）
 npm run verify                     # 69 项 CDP 断言
-npm test                           # 212 项 node 测试（下载 / 同步纯逻辑 / 后端 / 同步 E2E / 标签译名+origin+tagUrl）
+npm test                           # 219 项 node 测试（下载 / 同步纯逻辑 / 后端 / 同步 E2E / 译名+origin+tagUrl+词库格式）
 node tools/selftest-download.mjs   # 下载器纯逻辑（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
 node tools/selftest-sync.mjs       # 云同步纯逻辑（白名单 / 合并 / 墓碑 / 时钟校正 / 机翻剪枝）
 node tools/selftest-provider.mjs   # WebDAV + 百度两个后端（锁 / 原子写 / errno 映射）
 node tools/e2e-sync.mjs            # 云同步编排端到端（首次连接 / 冲突 / 回声 / 闹钟）
-node tools/selftest-label.mjs      # 标签译名查表（面板 kind=tag / 裸名 / 大小写）+ WebDAV origin 解析
+node tools/selftest-label.mjs      # 标签译名查表（面板 kind=tag / 裸名 / 大小写）+ WebDAV origin 解析 + 词库打包格式往返
+npm run dict:build                 # 从上游 db.text.json 重新生成 public/dict.json（捆绑词库）
 ```
 
 `tools/selftest-download.mjs` 目前 **88 项**：`planResume` / `splitEntries` / `buildJobs` / `fallbackGalleryId` /
@@ -417,7 +437,7 @@ node tools/selftest-label.mjs      # 标签译名查表（面板 kind=tag / 裸�
 **v0.6.5：同页出现别人的侧栏时不重复注入（`dataset.heDup`）**。
 
 云同步的三套 node 测试合计 **106 项**（57 + 24 + 25）；标签译名与 origin 解析再 **12 项**（`tools/selftest-label.mjs`），
-所以 `npm test` 现在是 **212 项**（88 + 57 + 24 + 25 + 18）。
+所以 `npm test` 现在是 **219 项**（88 + 57 + 27 + 25 + 22）。
 
 广告拦截开着与关着都必须 **69/69**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
 改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
@@ -652,7 +672,18 @@ node tools/selftest-label.mjs      # 标签译名查表（面板 kind=tag / 裸�
 75. **图床失败要自动重试，不能只给「点击重试」**（v0.6.5）。hitomi 用 CDN 池，单次请求偶发落到
     坏节点就破图，刷新又能出。重试 URL 追加 `he_retry=N` 是为了绕开那一份失败的缓存条目；
     间隔递增（1.2s / 2.4s）避免把坏节点打得更坏；手动点重试要清零计数，否则用户点了也没用。
-76. **列表卡封面只要定位链被改就炸**。站点靠「`.dj-img-cont` 是 300×220 绝对定位盒 + `.dj-img1/2/back`
+77. **词库要捆绑，但不要「捆绑了就不更新」**（v0.6.6）。`public/dict.json` 里的 `updatedAt`
+    是**构建时间**，首装写入 storage 后如果直接 `return`，用户会永远停在那一版。正确做法是
+    写完继续走 TTL 判断：`updatedAt` 超过 24h 就去拉新版，没超过就先用着。
+78. **别把 2.76 MB 的词库塞进 `sync.json`**。那个文件每次定时同步都会整体推，混进去之后
+    「改个开关」也会变成 3 MB 上传。词库放同目录的独立 `dict.json`，只在版本真的变了时才写。
+    判定版本不能只比 `updatedAt` —— 两台设备分别拉过同一个 commit 时时间戳不同、内容一样，
+    只比时间会来回推；所以解析时要保留上游 `head.sha` 前 12 位。
+79. **缺词补拉必须限流且不阻塞**。新作品随时出现，「词库没收录」是常态；不限流就是每次翻页
+    都去拉 4 MB。而机翻是「可用的译文」、词库是「更好的译文」，不能为了更好的让人等 ——
+    所以 `dict-ensure` 是 fire-and-forget，这一轮该机翻就机翻，词库回来了再靠
+    `storage.onChanged` 重译一遍。
+80. **列表卡封面只要定位链被改就炸**。站点靠「`.dj-img-cont` 是 300×220 绝对定位盒 + `.dj-img1/2/back`
     绝对定位锚在上面」叠出书页效果；任何一环被外部样式改成 `static`/`auto`，封面就按图片原始尺寸铺开
     并压住标题与信息表（用户截图的错位就是这个形态）。`PAGE_CSS` 里那三条加固就是钉死这条链，
     **但绝不能加 `overflow:hidden`** —— 站点有 `.dj-img-cont:has(.dj-img2:hover) > .dj-img1{right:-100px}`

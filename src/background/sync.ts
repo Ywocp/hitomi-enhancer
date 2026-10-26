@@ -14,6 +14,7 @@
  *    不挡住就会立刻又标成 pending、来回抖动。
  */
 import { AUTO_TAG_KEY, EHTAG_KEY, type EhtagCache, type Settings } from '../shared/types';
+import { fromDictPayload, toDictPayload } from '../shared/ehtag';
 import { loadSettings, normalizeSettings } from '../shared/settings';
 import {
   SYNC_META_KEY,
@@ -429,7 +430,57 @@ async function runSync(
     }
     return { ok: false, error: '云端一直被其它设备改写，请稍后再试' };
   } finally {
+    // 词库是附属资源：它失败不能把主流程（设置/标签）的结论改掉，所以放在
+    // 主流程之外、且自己吞异常。放 finally 是为了「即便上面推设置失败，
+    // 词库该同步的还是同步」—— 它们之间没有依赖。
+    await syncDict(provider).catch(() => undefined);
     if (unlockFn) await unlockFn().catch(() => undefined);
+  }
+}
+
+/**
+ * 词库同步（可选能力，后端不实现就整段跳过）。
+ *
+ * 判定规则：比 `updatedAt`；**同版本但 head 不同**才视为内容不同（两台设备分别拉过
+ * 同一个 commit 时时间戳不同、内容却一样，只比时间会来回推）。
+ *
+ * 三条铁律：
+ *  - 词库失败不影响主流程（调用方 catch 掉了）；
+ *  - 云端没有 / 坏了 → 由本地推上去当权威；
+ *  - 本地没有 → 直接采纳云端（没有「合并」语义，词库是只读快照）。
+ */
+async function syncDict(provider: RemoteProvider): Promise<void> {
+  if (!provider.pullDict || !provider.pushDict) return;
+
+  const cfg = await chrome.storage.local.get(EHTAG_KEY);
+  const local = cfg[EHTAG_KEY] as EhtagCache | undefined;
+
+  const cloudPayload = await provider.pullDict();
+  const cloud = cloudPayload ? fromDictPayload(cloudPayload, 0) : null;
+
+  if (!local || (local.count ?? 0) === 0) {
+    if (cloud) {
+      quietUntil = Date.now() + QUIET_MS;
+      await chrome.storage.local.set({ [EHTAG_KEY]: cloud });
+    }
+    return;
+  }
+
+  // 云端缺失 / 坏掉 → 本地当权威推上去
+  if (!cloud) {
+    await provider.pushDict(toDictPayload(local));
+    return;
+  }
+
+  const sameHead = !!local.head && !!cloud.head && local.head === cloud.head;
+  if (sameHead) return; // 同一版，什么都不做
+  if ((cloud.updatedAt ?? 0) > (local.updatedAt ?? 0)) {
+    quietUntil = Date.now() + QUIET_MS;
+    await chrome.storage.local.set({ [EHTAG_KEY]: cloud });
+    return;
+  }
+  if ((local.updatedAt ?? 0) > (cloud.updatedAt ?? 0)) {
+    await provider.pushDict(toDictPayload(local));
   }
 }
 

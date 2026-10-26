@@ -14,7 +14,9 @@
  * `If-Match` 只在后端真的回了 ETag 时才用（很多 WebDAV 实现不返回或每次变）。
  */
 import { isSyncDoc, type SyncDoc } from '../sync';
+import type { DictPayload } from '../types';
 import {
+  DICT_FILE_NAME,
   SYNC_DIR_NAME,
   SYNC_FILE_NAME,
   SyncError,
@@ -99,6 +101,7 @@ export function createWebdavProvider(cfg: WebdavConfig): RemoteProvider {
   const dirUrl = () => joinUrl(cfg.baseUrl, SYNC_DIR_NAME);
   const fileUrl = () => joinUrl(cfg.baseUrl, SYNC_DIR_NAME, SYNC_FILE_NAME);
   const lockUrl = () => joinUrl(cfg.baseUrl, SYNC_DIR_NAME, '.lock');
+  const dictUrl = () => joinUrl(cfg.baseUrl, SYNC_DIR_NAME, DICT_FILE_NAME);
 
   async function ensureDir(): Promise<void> {
     const res = await davFetch(cfg, dirUrl(), { method: 'MKCOL' });
@@ -256,6 +259,39 @@ export function createWebdavProvider(cfg: WebdavConfig): RemoteProvider {
 
     lock: acquireLock,
     unlock: releaseLock,
+
+    /**
+     * 拉云端词库。**不做完整性校验**——2.76 MB 的 JSON 走一遍 parse 要 170ms，
+     * 校验交给消费方（`fromDictPayload` 有条数下限兜底），那边拿到 null 就当没有。
+     */
+    async pullDict(): Promise<DictPayload | null> {
+      const res = await davFetch(cfg, dictUrl(), { method: 'GET' });
+      if (res.status === 404) return null;
+      expect(res, [200], '下载 dict.json');
+      const text = await res.text();
+      try {
+        const obj = JSON.parse(text) as DictPayload;
+        return obj && typeof obj === 'object' && obj.m ? obj : null;
+      } catch {
+        // 云端那份坏了：当没有，别让词库把整轮同步拖挂
+        return null;
+      }
+    },
+
+    /**
+     * 推云端词库。**不做 MOVE 原子替换**：词库是只读快照，覆盖到一半也只会得到
+     * 一份坏文件，下一次 pull 会当它不存在、由本地重新推 —— 代价远小于多一次往返。
+     */
+    async pushDict(dict: DictPayload): Promise<void> {
+      await ensureDir();
+      const body = JSON.stringify(dict);
+      const res = await davFetch(cfg, dictUrl(), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+      expect(res, [200, 201, 204], '写入 dict.json');
+    },
   };
 
   async function headLengthOf(url: string): Promise<number | null> {

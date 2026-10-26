@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hitomi 增强",
-  "version": "0.6.5",
+  "version": "0.6.6",
   "description": "页内常驻侧栏、筛选高亮、ZIP 批量下载与翻译",
   "minimum_chrome_version": "114",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtpouzYdryAXJInX8yHRz7tYFi6eEEQT0ysJFZAI1sKSkbId6XC1PRsr9ouTXHnqMKl9ptTdnY7g6tzW7VoBO6XoCljqngfhuJ2sALlu4cE9OTSBnoPoq70U0CzLfdYYPKz4K4Ga2rcW5zOIebUtso/pDNlLkz7Fq4A8i11fMBpy7hg5eZM63opUX+rVvbDr29qjbYwwZIFUEPcSRplcdmySf9Bc6UVPyeQKSK3F0a/9MxfuS6JsqdQEEKpCFOTcpI2lJ/vY9ELSUBXfDs+FyUHD+EqZcKwo2ru6vW6cpMVdom47Lay++pR3gOT4ygt5jhKJ6X4H4MoquWNM+dxmlLwIDAQAB",

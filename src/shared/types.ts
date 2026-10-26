@@ -299,6 +299,30 @@ export interface EhtagCache {
   count: number;
   /** key 为小写全 slug（female:apron）或裸名（apron），value 为中文名 */
   map: Record<string, string>;
+  /**
+   * 上游仓库的 commit sha 前 12 位（可选）。
+   *
+   * 用来判断「云端那份词库到底是不是同一版」：单看 updatedAt 只能比时间，
+   * 而两台设备各自拉过同一个 commit 时时间戳不同、内容却完全一样，容易来回推。
+   */
+  head?: string;
+}
+
+/**
+ * 捆绑词库 / 云端词库的传输形状（紧凑键名）。
+ *
+ * 为什么不直接存 EhtagCache：这个结构要经网络与 crx 传输，字段名长一倍就是 1 MB 的差别；
+ * 而且紧凑键名能让人一眼看出「这是打包产物，不是手写数据」。
+ */
+export interface DictPayload {
+  /** updatedAt */
+  u: number;
+  /** count */
+  c: number;
+  /** map */
+  m: Record<string, string>;
+  /** head（上游 commit sha 前 12 位） */
+  h?: string;
 }
 
 export interface DownloadProgress {

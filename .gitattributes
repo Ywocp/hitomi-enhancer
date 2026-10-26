@@ -4,3 +4,6 @@
 *.webp binary
 *.avif binary
 *.zip binary
+# 捆绑词库：单行 2.76MB JSON，别让 eol 转换去碰它（改了就是整文件 diff）
+dict.json -text
+dist/dict.json -text

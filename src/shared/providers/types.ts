@@ -7,6 +7,7 @@
  * 约定：所有方法失败都要抛 `SyncError`（带 `code`），编排层据此决定是重试、
  * 报错还是暂停同步——不要抛裸字符串，否则没法区分「锁被占」和「密码错了」。
  */
+import type { DictPayload } from '../types';
 import type { SyncDoc } from '../sync';
 
 export type ProviderId = 'webdav' | 'baidu';
@@ -66,7 +67,21 @@ export interface RemoteProvider {
   lock?(device: string): Promise<void>;
   /** 放锁（尽力而为，失败不抛） */
   unlock?(): Promise<void>;
+
+  /**
+   * 拉云端词库（可选能力）。
+   *
+   * 为什么单独一个文件、不塞进 sync.json：词库是 2.76 MB 的只读数据，而 sync.json
+   * 每次「改个开关」都要整体推。混在一起会让日常同步变成 3 MB 级上传。
+   * 单独放 `<dir>/dict.json`，只在词库版本真的变了时才写一次。
+   */
+  pullDict?(): Promise<DictPayload | null>;
+  /** 推云端词库（可选能力）。只有本地版本比云端新时才调用。 */
+  pushDict?(dict: DictPayload): Promise<void>;
 }
+
+/** 云端词库文件名（与 sync.json 同目录） */
+export const DICT_FILE_NAME = 'dict.json';
 
 export const SYNC_FILE_NAME = 'sync.json';
 export const SYNC_DIR_NAME = 'hitomi-enhancer';

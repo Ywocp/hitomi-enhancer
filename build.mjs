@@ -7,7 +7,7 @@
  * （content 63185B / probe 963B / worker 8619B / background 2148B，与旧版 JS API 完全对齐）。
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -71,11 +71,27 @@ await copyFile(join(root, 'public/worker.html'), join(root, 'dist/worker.html'))
 await copyFile(join(root, 'public/options.html'), join(root, 'dist/options.html'));
 await copyFile(join(root, 'src/options/options.css'), join(root, 'dist/options.css'));
 
+/**
+ * 捆绑词库（`public/dict.json`）。
+ *
+ * 用户要求「扩展默认带词库」：这份文件让首装开箱可用、断网可用，不必等一次 4 MB 下载。
+ * 它由 `tools/build-bundled-dict.mjs` 从上游 db.text.json 预生成 —— **不在这里现算**，
+ * 因为 4 MB 的源文件不该成为构建依赖（换台机器 clone 下来就没有）。
+ * 文件不存在时跳过，运行期照旧联网拉取。
+ */
+let dictNote = '（未捆绑，运行期联网拉取）';
+try {
+  await copyFile(join(root, 'public/dict.json'), join(root, 'dist/dict.json'));
+  dictNote = `${((await stat(join(root, 'dist/dict.json'))).size / 1024 / 1024).toFixed(2)}MB`;
+} catch {
+  await rm(join(root, 'dist/dict.json'), { force: true });
+}
+
 const size = async (p) => `${((await stat(join(root, p))).size / 1024).toFixed(1)}KB`;
 if (!watch) {
   console.log(
     `[build] content ${await size('dist/content.js')}  probe ${await size('dist/probe.js')}  ` +
       `worker ${await size('dist/worker.js')}  background ${await size('dist/background.js')}  ` +
-      `options ${await size('dist/options.js')}`
+      `options ${await size('dist/options.js')}  dict ${dictNote}`
   );
 }
