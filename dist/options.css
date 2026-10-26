@@ -93,6 +93,21 @@ h1 {
   outline-offset: -1px;
 }
 
+.row > .v {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.row > .v.perm.granted {
+  color: var(--he-ok);
+}
+
+.row > .v.perm.missing {
+  color: var(--he-warn);
+}
+
 .hint {
   margin: -4px 0 12px 142px;
   color: var(--he-sub);

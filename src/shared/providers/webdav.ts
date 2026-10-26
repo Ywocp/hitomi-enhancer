@@ -69,7 +69,17 @@ async function davFetch(cfg: WebdavConfig, url: string, init: RequestInit = {}):
       headers: { Authorization: authHeader(cfg), ...(init.headers ?? {}) },
     });
   } catch (e) {
-    throw new SyncError('NETWORK', e instanceof Error ? e.message : String(e));
+    // 走到这里几乎只有两种可能，而浏览器给的原因一律是那句没信息量的 "Failed to fetch"：
+    //  1. 扩展没拿到该站点的 host 权限（manifest 里只有 optional_host_permissions，
+    //     必须用户点「保存配置」时授权，否则跨域请求直接被拒）→ 让他回设置页重新授权；
+    //  2. 地址/证书/网络真的到不了。
+    // 原文案直接把 "Failed to fetch" 抛给用户，他只会以为程序坏了，所以在这里补上可操作的话。
+    const raw = e instanceof Error ? e.message : String(e);
+    throw new SyncError(
+      'NETWORK',
+      `连不上 ${url}（${raw}）。先在设置页点「保存配置」重新授权该地址；` +
+        '坚果云要用「应用密码」而不是登录密码，自建服务器请确认地址可达、证书有效。',
+    );
   }
 }
 

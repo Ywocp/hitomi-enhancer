@@ -348,6 +348,23 @@ export const PAGE_CSS = `
    但站点的 .dj-img1 是 position:absolute 的层叠封面（.dj-img2 做书页错位效果），
    改成 flex 会重新布局其绝对定位子元素，导致封面被顶起、跨卡片溢出。
    封面渲染一律交回站点自己负责，扩展不再干预。 */
+/* ---------- 列表卡封面几何加固（v0.6.3） ----------
+   为什么加这一段：用户环境里出现过「封面铺开约 694px、跨 3 张卡、后面卡片的标题色带
+   整体右移 460px」的错位（截图取证见 需求-三缺陷修复-v0.6.3.md）。扩展自身在干净
+   profile 下 22 个宽度 + 无缝加载 200 张卡都复现不出来，判读是外部样式把封面的定位
+   上下文打掉了 —— 站点的封面集群全靠「.dj-img-cont 是 300×220 的绝对定位盒、
+   .dj-img1/2/back 绝对定位锚在它上面」这一条链条，任何一环被改成 static/auto，
+   封面就会按图片原始尺寸铺开并压住 h1 与信息表。
+
+   所以这里只钉「定位方式 + 容器宽高 + 取消浮动」三件事：
+   - 不钉 left/right/top 的具体值 —— 站点用它们做层叠错位，写死会破坏视觉效果；
+   - 绝不加 overflow:hidden —— 站点有 .dj-img-cont:has(.dj-img2:hover) > .dj-img1{right:-100px}
+     的悬停滑出效果，裁掉就不是原站行为了。
+   实测（干净环境）：加这三条前后，前 3 张卡的 h1 位置/卡片高度/封面包围盒逐字段一致，
+   即不改变正常渲染；人为把封面改成 static / 把容器改成 auto 的四种破坏都能被还原。 */
+.gallery-content > div{position:relative !important}
+.gallery-content .dj-img-cont{position:absolute !important;width:300px !important;height:220px !important;float:none !important;display:block !important}
+.gallery-content .dj-img1,.gallery-content .cg-img1,.gallery-content .anime-img1,.gallery-content .imageset-img1,.gallery-content .dj-img2,.gallery-content .cg-img2,.gallery-content .imageset-img2,.gallery-content .anime-img2,.gallery-content .dj-img-back{position:absolute !important;display:block !important;float:none !important}
 /* 阅读页：图片宽度自适应并居中，修掉站点 calc(100% - 41px) 造成的横向裁切 */
 #comicImages img{max-width:100%;height:auto;display:block;margin:0 auto}
 /* ---------- 在线阅读浮层 ---------- */
@@ -377,4 +394,47 @@ export function injectPageCss(): void {
   style.id = 'hitomi-enhancer-css';
   style.textContent = PAGE_CSS;
   document.head.appendChild(style);
+}
+
+/** 判定「标题被挤走」的阈值：h1 盒左边界比卡片左边界多出这么多像素就算异常 */
+const LAYOUT_TOLERANCE_PX = 40;
+
+/**
+ * 布局自检（v0.6.3 加的）。
+ *
+ * 为什么需要：列表页出现过「封面铺开、标题色带被推到右边」的错位，但扩展自身在干净
+ * profile 下复现不出来 —— 真凶是环境里的别的东西。用户不会开 F12，发现问题时也只能
+ * 说「排版乱了」，没法定位。这里在每轮 runAll 后量一次前几张卡，把诊断写进
+ * documentElement.dataset.heLayoutWarn（只在 F12 可见，不打扰界面），用户下次一句话
+ * 反馈就能拿到具体数字。
+ *
+ * 只量前 3 张：错位一旦发生是全局性的（同一套样式影响所有卡），量更多没有额外信息，
+ * 反而在 200 张卡的无缝列表里白跑循环。
+ */
+export function checkCardLayout(): void {
+  try {
+    const html = document.documentElement;
+    const cards = [...document.querySelectorAll<HTMLElement>(CARD_SELECTOR)].slice(0, 3);
+    if (cards.length === 0) {
+      delete html.dataset.heLayoutWarn;
+      return;
+    }
+    const warns: string[] = [];
+    cards.forEach((card, i) => {
+      const h1 = card.querySelector<HTMLElement>('h1.lillie');
+      if (!h1) return;
+      const cardRect = card.getBoundingClientRect();
+      const h1Rect = h1.getBoundingClientRect();
+      const offset = Math.round(h1Rect.left - cardRect.left);
+      // h1 正常是整卡宽、与卡片左边界齐平（padding-left 只是内缩文字，盒子本身不缩）
+      if (offset > LAYOUT_TOLERANCE_PX) warns.push(`#${i} h1偏移${offset}px`);
+      // 站点只有 .dj-img-cont 这一个封面包（cg/anime/imageset 复用它，靠子元素的类区分形态）
+      const conts = card.querySelectorAll('.dj-img-cont').length;
+      if (conts > 1) warns.push(`#${i} 封面容器${conts}个`);
+    });
+    if (warns.length > 0) html.dataset.heLayoutWarn = warns.join(' | ');
+    else delete html.dataset.heLayoutWarn;
+  } catch {
+    /* 观测点失败不影响主流程 */
+  }
 }

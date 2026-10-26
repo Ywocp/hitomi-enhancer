@@ -1,7 +1,7 @@
 {
   "name": "hitomi-enhancer",
   "private": true,
-  "version": "0.6.2",
+  "version": "0.6.3",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
@@ -12,7 +12,8 @@
     "test:sync": "node tools/selftest-sync.mjs",
     "test:provider": "node tools/selftest-provider.mjs",
     "test:e2e": "node tools/e2e-sync.mjs",
-    "test": "npm run test:download && npm run test:sync && npm run test:provider && npm run test:e2e"
+    "test:label": "node tools/selftest-label.mjs",
+    "test": "npm run test:download && npm run test:sync && npm run test:provider && npm run test:e2e && npm run test:label"
   },
   "dependencies": {
     "preact": "^10.24.3"

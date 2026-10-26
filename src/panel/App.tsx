@@ -26,6 +26,14 @@ export interface AppProps {
   gallery: GalleryData | null;
   /** 当前页面上出现的所有标签（已带译名），高亮页的「页面标签」栏数据源 */
   pageTags: PageTag[];
+  /**
+   * 任意 slug → 译名。
+   *
+   * 为什么不能复用 pageTags：三栏里存的是用户历史累积的标签，绝大多数本页根本没出现，
+   * 在 pageTags 里 find 必然 miss，chip 就停在英文 slug 上（v0.6.2 的现象）。
+   * 词库/机翻表只有 content 侧持有，所以由那边注入这个查询函数。
+   */
+  labelTag: (slug: string) => string;
   progress: DownloadProgress | null;
   mode: 'embedded' | 'drawer';
   position?: { top: number; left: number };
@@ -406,9 +414,10 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   const [showAllPage, setShowAllPage] = useState(false);
   const [dropZone, setDropZone] = useState<HlList | 'page' | null>(null);
 
-  /** slug → 页面标签栏里的译名（面板不自己查词库，content 侧算好传进来） */
+  /** 页面标签栏的数据源：只含本页出现的标签（三栏 chip 不用它，见 props.labelTag） */
   const allPageTags = props.pageTags;
-  const labelOf = (slug: string): string => allPageTags.find((t) => t.slug === slug)?.label ?? slug;
+  /** 三栏 chip 的文案：走 content 侧的词库 + 机翻查询，本页没有的标签也能出译名 */
+  const labelOf = (slug: string): string => props.labelTag(slug);
 
   /** 已进三栏的标签不再出现在「页面标签」栏里（那一栏只放还没归类的） */
   const pickedSlugs = new Set<string>([

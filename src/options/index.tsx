@@ -12,6 +12,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { CHANNEL } from '../shared/types';
 import type { ConflictSummary } from '../shared/sync';
 import type { ProviderId } from '../shared/providers/types';
+import { originFromBaseUrl, originPatternOf } from '../shared/origin';
 
 interface Status {
   provider: ProviderId | 'off';
@@ -62,6 +63,13 @@ export function App() {
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err' | 'info'; text: string }>({ kind: 'info', text: '' });
   const [busy, setBusy] = useState('');
   const [conflict, setConflict] = useState<ConflictSummary | null>(null);
+  /**
+   * 该 WebDAV 地址的 host 权限是否已授予。
+   *
+   * 为什么设置页要盯着这个：扩展只有 optional_host_permissions，没授权时跨域 fetch 一律
+   * 报 "Failed to fetch"，而浏览器不会自己弹窗 —— 用户只会看到「同步失败」。
+   */
+  const [perm, setPerm] = useState<'unknown' | 'granted' | 'missing'>('unknown');
 
   async function refresh() {
     const r = await send<Reply>('sync-status');
@@ -87,10 +95,55 @@ export function App() {
 
   const hasPass = password === '__KEEP__';
   const hasSecret = secretKey === '__KEEP__';
+  const origin = originFromBaseUrl(baseUrl);
+
+  // 地址一改就重新查一次授权状态（输入法每敲一个字符都会触发，所以只查不问）
+  useEffect(() => {
+    if (provider !== 'webdav' || !origin) {
+      setPerm('unknown');
+      return;
+    }
+    let alive = true;
+    void chrome.permissions.contains({ origins: [origin + '/*'] }).then((got) => {
+      if (alive) setPerm(got ? 'granted' : 'missing');
+    });
+    return () => {
+      alive = false;
+    };
+  }, [provider, origin]);
+
+  /**
+   * 申请该地址的 host 权限。
+   *
+   * 必须在用户手势的调用栈里执行（点击 → 同步走到 permissions.request），
+   * 所以 save()/test() 一开始就调用它，不能等 await send(...) 回来再申请。
+   * 返回 false 表示用户拒绝或地址解析不了 —— 此时同步必然连不上，直接中止并提示。
+   */
+  async function requestHost(what: string): Promise<boolean> {
+    if (provider !== 'webdav') return true;
+    const pattern = originPatternOf(baseUrl);
+    if (!pattern) {
+      setMsg({ kind: 'err', text: `WebDAV 地址填得不对，无法解析出站点：${baseUrl || '（空）'}` });
+      return false;
+    }
+    const granted = await chrome.permissions.request({ origins: [pattern] });
+    setPerm(granted ? 'granted' : 'missing');
+    if (!granted) {
+      setMsg({
+        kind: 'err',
+        text: `未授予访问 ${origin} 的权限，${what}无法工作。点「重新授权」再试一次。`,
+      });
+    }
+    return granted;
+  }
 
   async function save() {
     setBusy('save');
     setMsg({ kind: 'info', text: '' });
+    if (!(await requestHost('保存配置'))) {
+      setBusy('');
+      return;
+    }
     const input: Record<string, unknown> = { provider };
     if (provider === 'webdav') {
       input.webdav = {
@@ -112,6 +165,7 @@ export function App() {
   }
 
   async function test() {
+    if (!(await requestHost('测试连接'))) return;
     setBusy('test');
     const r = await send<Reply & { detail: string }>('sync-test');
     setBusy('');
@@ -119,6 +173,7 @@ export function App() {
   }
 
   async function first(policy?: 'merge' | 'local' | 'remote') {
+    if (!(await requestHost('连接云端'))) return;
     setBusy('first');
     setMsg({ kind: 'info', text: '正在与云端比对…' });
     const r = await send<Reply>('sync-first', policy ? { policy } : {});
@@ -259,6 +314,25 @@ export function App() {
               <input id="base" type="url" value={baseUrl} onInput={(e) => setBaseUrl((e.target as HTMLInputElement).value)} placeholder="https://dav.jianguoyun.com/dav/hitomi" />
             </div>
             <p class="hint">坚果云填「https://dav.jianguoyun.com/dav/」，密码用「应用密码」而不是登录密码。</p>
+            {/* 权限状态必须显式摆出来：没授权时扩展的跨域 fetch 一律失败，
+                浏览器又不会主动弹窗，用户只会看到一句「同步失败」无从下手。 */}
+            {origin ? (
+              <div class="row">
+                <label>访问权限</label>
+                <span class={`v perm ${perm}`}>
+                  {perm === 'granted'
+                    ? `已授权访问 ${origin}`
+                    : perm === 'missing'
+                      ? `尚未授权访问 ${origin}，保存配置时会向你申请`
+                      : '检查中…'}
+                </span>
+                {perm === 'missing' ? (
+                  <button class="primary" disabled={!!busy} onClick={() => void requestHost('同步')}>
+                    重新授权
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             <div class="row">
               <label for="user">用户名</label>
               <input id="user" type="text" value={username} onInput={(e) => setUsername((e.target as HTMLInputElement).value)} />

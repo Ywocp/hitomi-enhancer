@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import { App } from '../panel/App';
 import css from '../panel/panel.css';
-import { applyFilter, applyHighlight, collectPageTags, injectPageCss, installTagPicker } from './filter';
+import { applyFilter, applyHighlight, checkCardLayout, collectPageTags, injectPageCss, installTagPicker } from './filter';
 import { applyEnhance, applyDetailPages, resetPages } from './enhance';
 import { applyTranslations, tagLabelOf } from './translate';
 import { setSeamless } from './seamless';
@@ -227,6 +227,7 @@ function paint(): void {
       stats={stats}
       gallery={gallery}
       pageTags={pageTags}
+      labelTag={(slug) => tagLabelOf(slug, 'tag', settings.translate)}
       progress={progress}
       mode={desktop ? 'embedded' : 'drawer'}
       position={anchorPos}
@@ -780,6 +781,9 @@ function runAll(): void {
       }));
       if (isDesktop() ? settings.ui.sidebarOpen : drawerOpen) paint();
     });
+
+    // 布局自检：放在所有 DOM 改动之后，量到的才是最终几何
+    checkCardLayout();
 
     if ((isDesktop() ? settings.ui.sidebarOpen : drawerOpen)) paint();
     maybeAutoNext();

@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.6.2**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.6.3**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -49,7 +49,11 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 - 列表标题自动换行，长标题不再被截断
 - **封面渲染一律交回站点**：原站用 `.dj-img1` + `.dj-img2` 两个绝对定位元素叠出「书页错位」效果，
   扩展早期给它加过 `display:flex` 做垂直居中，结果重新布局了绝对定位子元素、封面被顶起并跨卡片溢出。
-  现在扩展不写任何 `.dj-img*` 规则
+  现在扩展不写任何改布局的 `.dj-img*` 规则，**只做几何加固**（v0.6.3）：钉死「卡片是定位祖先、
+  `.dj-img-cont` 是 300×220 绝对定位盒、三个封面层是绝对定位」这三件事，不锁 left/right/top、
+  也不加 `overflow:hidden`（站点有悬停滑出效果）。目的是外部样式把这套定位链打掉时，封面不会
+  按原始尺寸铺开压住标题与信息表。跑起来之后可以用 `document.documentElement.dataset.heLayoutWarn`
+  看自检结果（有异常才有值）
 
 ### 广告拦截
 - 用 `declarativeNetRequest` **整域拦截** hitomi.la 页面上的一切第三方请求：条件是
@@ -150,6 +154,9 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
   `dataTransfer` 里自带 `text/uri-list`；面板按站点 URL 结构解析出 slug（content 侧不接管 `dragstart`，只给 CSS 提示）
 - 栏内 chip 之间可拖动换栏，拖回「页面标签」栏等于移除（仅桌面；触屏用「拾取」或「＋」）
 - 点已保存的 chip 即移除；chip 显示**译名**（离线词库），`title` 悬停显示原始 slug
+- **三栏 chip 的译名不看「本页有没有这个标签」**（v0.6.3）：三栏存的是历史累积的 slug，本页大多没出现，
+  早前从 `pageTags` 里找必然 miss、chip 就停在英文 slug。现在面板通过 `labelTag` 回调让 content 侧
+  直接查词库（`tagLabelOf`），本页没有的标签、以及 `full color` / `3d` 这类裸名标签都能出中文
 - 「拾取」按钮文案固定为「拾取」（开启后靠**按钮反白**表示状态，不改文字）；面板底部丢弃了原先的「点网页标签…」文案
 - 一个标签只会属于一栏：加入新栏时会先从其他两栏摘掉（`setTagIn`）
 - 存的是裸标签名（如 `yuri`），与筛选表达式通用，可混用 `a & b | c`
@@ -255,6 +262,12 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
     写盘流程是 `.lock` 抢锁 → `PUT sync.json.temp` → `PROPFIND` 校验字节数 → 滚动 3 份 `.bak` →
     `MOVE` 原子替换 → 再 `PROPFIND` 回读校验（**不信 2xx**）。服务端要求 301/302 跳转时直接报错，
     因为 `http→https` 跳转会把 `PUT` 降级成 `GET`，写不进去还不报错。
+  - **必须先授权该站点，否则一定失败**（v0.6.3）：manifest 用的是 `optional_host_permissions`
+    （`https://*/*` + `http://*/*`），用户填的 WebDAV 主机不在固定清单里。点「保存配置 / 测试连接 /
+    连接并首次同步」时会在用户手势内调 `chrome.permissions.request`；没授权时跨域 `fetch` 只会返回
+    `TypeError: Failed to fetch`，而浏览器不会主动弹窗。设置页 WebDAV 那一段会显示「访问权限」
+    当前状态，未授权时旁边有「重新授权」按钮。`origins` 只吃 match pattern，必须是 `origin + '/*'`
+    （`src/shared/origin.ts` 的 `originPatternOf`）。
   - **百度网盘（实验性）**：`refresh_token` 是**一次性**的，刷新后必须原子写回本机，写失败即掉线；
     上传域名必须按接口动态取；路径固定 `/apps/<应用名>/`。上传权限要在开放平台单独申请并完成实名
     与应用上线审核，没开通时接口返回 `31024` —— 这就是它标「实验性」的原因。
@@ -295,7 +308,8 @@ npm run watch       # 监听模式（仍需在扩展页手动刷新）
 | `src/shared/types.ts` | — | 设置契约、`DEFAULT_SETTINGS`、`DEFAULT_AD_SUBSCRIPTIONS`、消息类型、`EHTAG_KEY` / `ADBLOCK_SUBS_KEY` / `AUTO_TAG_KEY` / `DL_JOB_PREFIX` / `DL_HISTORY_KEY` |
 | `src/shared/settings.ts` | — | `normalizeSettings` 深合并 + clamp + 0.1.x 配置迁移 + 订阅 URL 校验 |
 | `src/shared/sync.ts` | — | **云同步纯逻辑**（零 chrome API，可直接 node 测）：`SyncDoc` 契约、`flattenSettings` / `diffTags` / `reconcileMeta`、LWW 合并 `mergeDocs`、墓碑、`pruneAutoTagsByDict`（词库收录后剪掉机翻）、`correctClock`；`SYNC_SETTING_PATHS` 是跨设备叶子的白名单 |
-| `src/shared/providers/webdav.ts` | — | WebDAV 后端：`.lock` 抢锁、`PUT .temp` → `PROPFIND` 校验 → `MOVE` 原子替换 → 回读校验、3 份 `.bak` 轮转、`redirect:'manual'`（跳转会把 PUT 降级成 GET）、Basic Auth 中文凭据走 UTF-8 |
+| `src/shared/providers/webdav.ts` | — | WebDAV 后端：`.lock` 抢锁、`PUT .temp` → `PROPFIND` 校验 → `MOVE` 原子替换 → 回读校验、3 份 `.bak` 轮转、`redirect:'manual'`（跳转会把 PUT 降级成 GET）、Basic Auth 中文凭据走 UTF-8；v0.6.3 起 `NETWORK` 错误文案改成可操作提示（重新授权 / 应用密码 / 地址可达） |
+| `src/shared/origin.ts` | — | v0.6.3 新增，零 chrome API：`originFromBaseUrl`（从用户填的 baseUrl 取 origin，裸域名补 https）与 `originPatternOf`（拼 `origin + '/*'` 给 `chrome.permissions.request`）；设置页与 `tools/selftest-label.mjs` 共用 |
 | `src/shared/providers/baidu.ts` | — | 百度网盘后端（实验性）：`refresh_token` 一次性且必须原子写回、上传域名动态获取、`/apps/<应用名>/` 路径约束、`errno` 映射（31024 = 没申请上传权限） |
 | `src/shared/providers/types.ts` | — | `RemoteProvider` 接口 + `SyncError`（用 `name` 判定，跨 bundle 的 `instanceof` 会失效） |
 | `src/background/index.ts` | SW | 轻量编排：DNR 规则兜底、**广告规则同步（含订阅拉取 + 24h TTL 缓存）**、**工具栏图标总开关**、windowId、页数批量查询、**离线词库下载与缓存**、**云同步 9 个消息入口** |
@@ -330,11 +344,12 @@ manifest 不申请该权限。工具栏图标**没有** `default_popup`，所以
 ```bash
 # 前置：启动带调试端口的 Edge 并加载 dist（见上）
 npm run verify                     # 66 项 CDP 断言
-npm test                           # 194 项 node 测试（下载 / 同步纯逻辑 / 后端 / 同步 E2E）
+npm test                           # 206 项 node 测试（下载 / 同步纯逻辑 / 后端 / 同步 E2E / 标签译名+origin）
 node tools/selftest-download.mjs   # 下载器纯逻辑（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
 node tools/selftest-sync.mjs       # 云同步纯逻辑（白名单 / 合并 / 墓碑 / 时钟校正 / 机翻剪枝）
 node tools/selftest-provider.mjs   # WebDAV + 百度两个后端（锁 / 原子写 / errno 映射）
 node tools/e2e-sync.mjs            # 云同步编排端到端（首次连接 / 冲突 / 回声 / 闹钟）
+node tools/selftest-label.mjs      # 标签译名查表（面板 kind=tag / 裸名 / 大小写）+ WebDAV origin 解析
 ```
 
 `tools/selftest-download.mjs` 目前 **88 项**：`planResume` / `splitEntries` / `buildJobs` / `fallbackGalleryId` /
@@ -369,9 +384,13 @@ node tools/e2e-sync.mjs            # 云同步编排端到端（首次连接 / �
 **底部页码条同步到实际页码且关闭后可还原**、分卷算法、
 **云同步：授权页三个文件都已打包**、**manifest 有 identity/alarms 与 options_ui 且 `action` 不带 popup**、
 **`sync:meta` 独立成键不污染 `Settings`**、**同步白名单不含设备级字段**、
-**`SyncError` 用 `name` 判定（跨 bundle 的 `instanceof` 会失效）**、**无备份时 `sync-backup` 返回空而不是报错**。
+**`SyncError` 用 `name` 判定（跨 bundle 的 `instanceof` 会失效）**、**无备份时 `sync-backup` 返回空而不是报错**、
+**v0.6.3：列表面板 chip 显示译名（三栏走的不是 pageTags，而是 content 注入的 `labelTag`）**、
+**v0.6.3：封面几何加固三条 CSS 在干净环境里是零影响的（实测逐字段一致）**、
+**v0.6.3：manifest 的 `optional_host_permissions` 同时含 http 与 https（自建 WebDAV 常是 http）**。
 
-云同步的三套 node 测试合计 **106 项**（57 + 24 + 25）。
+云同步的三套 node 测试合计 **106 项**（57 + 24 + 25）；标签译名与 origin 解析再 **12 项**（`tools/selftest-label.mjs`），
+所以 `npm test` 现在是 **206 项**（88 + 57 + 24 + 25 + 12）。
 
 广告拦截开着与关着都必须 **66/66**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
 改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
@@ -565,6 +584,25 @@ node tools/e2e-sync.mjs            # 云同步编排端到端（首次连接 / �
 63. **面板 chip 的文案要跟页面一致**。`tagLabelOf()` 的顺序必须是「离线词库 → 自动翻译表 → 原始 slug」，
     与 `translateTags()` 的查表顺序一致；且自动翻译表是 `loadAuto()` 异步读出来的，
     `runAll()` 要在 `applyTranslations()` 完成后重算一次 `pageTags.label` 并重绘，否则 chip 停在原始 slug 上。
+64. **三栏 chip 的译名不能从 `pageTags` 里找**（v0.6.3 修的坑）。`pageTags` 只是「本页出现过的标签」，
+    而三栏存的是用户历史累积的标签 —— 本页没有的那些 `find` 必然 miss，chip 就原样显示英文 slug
+    （用户报的「标签页没有全部翻译」就是这个，不是词库缺词）。现在 `AppProps` 多了 `labelTag`，
+    由 content 侧闭包注入 `tagLabelOf`，任意 slug 都能查词库（含裸名第二跳）。
+65. **面板传 `kind='tag'` 会先查 `tag:<slug>`** —— 面板拿不到 href，只能猜一个 kind。
+    词库 map 里同时有 `female:wormhole`（全 slug）和 `wormhole`（裸名）两种 key，
+    所以 `tag:female:wormhole` miss 之后能靠裸 key `female:wormhole` 命中；这条路径有 12 项自测兜着
+    （`tools/selftest-label.mjs`），改查表顺序时先跑它。
+66. **扩展的跨域 fetch 必须自己有 host 权限**。manifest 里只有 `optional_host_permissions`（https + http），
+    没授权时 `fetch('https://任意站点/')` 一律 `TypeError: Failed to fetch`，浏览器不会自动弹窗。
+    WebDAV 服务端基本不给 CORS 头，所以「测试连接失败」十有八九是权限没申请 —— 设置页的
+    「保存配置 / 测试连接 / 连接并首次同步」都必须在**用户手势内**调 `chrome.permissions.request`，
+    并把授权状态显示出来（v0.6.3 的 `src/shared/origin.ts` + options 里的「访问权限」一行）。
+    `origins` 只吃 match pattern：必须写成 `origin + '/*'`，多一个路径段整条失效。
+67. **列表卡封面只要定位链被改就炸**。站点靠「`.dj-img-cont` 是 300×220 绝对定位盒 + `.dj-img1/2/back`
+    绝对定位锚在上面」叠出书页效果；任何一环被外部样式改成 `static`/`auto`，封面就按图片原始尺寸铺开
+    并压住标题与信息表（用户截图的错位就是这个形态）。`PAGE_CSS` 里那三条加固就是钉死这条链，
+    **但绝不能加 `overflow:hidden`** —— 站点有 `.dj-img-cont:has(.dj-img2:hover) > .dj-img1{right:-100px}`
+    的悬停滑出，裁掉就不是原站行为了。诊断用 `documentElement.dataset.heLayoutWarn`。
 
 ## 调试工具
 
@@ -590,3 +628,15 @@ msedge --remote-debugging-port=9333 \
   --no-first-run --disable-gpu about:blank
 # 或者启动后用 tools/cdp.mjs load-ext 载入 dist/
 ```
+
+> **Edge 156 起 `--load-extension` 已失效**（带它启动后扩展列表为空，与 Chrome 137+ 同）。
+> 实测可行的组合是再补两个开关：
+> `--enable-unsafe-extension-debugging --disable-features=DisableLoadExtensionCommandLineSwitch`。
+> 加上之后 `node tools/cdp.mjs sw` 才能看到本扩展的 `background.js`。
+> 若还是空的，用 `node tools/cdp.mjs load-ext "D:\...\dist"`（返回 `{"ok":true,"id":"apfdbip..."}`）补载，
+> 然后 `chrome.runtime.reload()` 再刷新页面。
+
+**读扩展自己的 storage（`settings` / `sync:meta` / `ehtag:dict`）只能用扩展上下文**：
+`page` 里 `chrome.storage` 是 `undefined`；而解压加载的扩展在 CDP 里**没有 service_worker target**，
+`cdp.mjs eval-sw` 也找不到上下文。可行做法是连页面里那个隐藏 iframe
+（`chrome-extension://<id>/worker.html`）的 target，直接 `Runtime.evaluate`。
