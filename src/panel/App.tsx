@@ -803,7 +803,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                         title={
                           s.highlight.chipOpen
                             ? `${slug} · 右键（手机长按）打开它的画廊列表，点 × 移除`
-                            : `${slug} · 点击移除`
+                            : `${slug} · 点击移除 · 右键（手机长按）打开它的画廊列表`
                         }
                         draggable
                         onDragStart={() => {
@@ -817,17 +817,18 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                           if (!s.highlight.chipOpen) removeTag(L.key, slug);
                         }}
                         onContextMenu={(e) => {
-                          // 桌面右键 = 打开该标签的画廊列表。只在 chipOpen 打开时生效，
-                          // 否则右键会与「左键移除」的语义打架（用户不知道右键干了什么）。
-                          if (!s.highlight.chipOpen) return;
+                          // 桌面右键 = 打开该标签的画廊列表。
+                          // **不看 chipOpen**：左键才是有歧义的那个动作（移除 / 打开），
+                          // 右键在任何情况下都只可能是「打开」，没有理由关掉它 ——
+                          // 之前绑在开关上，用户右键发现是浏览器原生菜单，会以为没注册。
                           e.preventDefault();
                           e.stopPropagation();
                           window.open(props.tagPath(slug), '_blank', 'noopener');
                         }}
                         onTouchStart={(e) => {
-                          // 手机端没有右键：长按 500ms 等价于桌面右键。
+                          // 手机端没有右键：长按 500ms 等价于桌面右键（同样不看 chipOpen）。
                           // 期间手指移动超过 10px（在滚动列表）或提前抬手都取消，避免误触。
-                          if (!s.highlight.chipOpen) return;
+                          if (!props.tagPath(slug)) return;
                           const t = e.touches[0];
                           if (!t) return;
                           const x0 = t.clientX;
@@ -910,8 +911,10 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
           </div>
           <div class="hint">
             {s.highlight.chipOpen
-              ? '已开启：右键 chip（手机长按）在新标签页打开该标签的画廊列表；点尾部 × 才从本栏移除。'
-              : '关闭时点一下 chip 就从本栏移除（默认行为）。开启后移除改由尾部 × 负责，避免误删。'}
+              ? '已开启：点尾部 × 才从本栏移除。'
+              : '关闭时点一下 chip 就从本栏移除（默认行为）。'}
+            {' '}无论开关如何，**右键 chip（手机长按）都会在新标签页打开它的画廊列表**；
+            浏览器右键菜单里另有「打开这个标签的画廊列表」一项，在网页任意位置都能用。
           </div>
 
           <div class="hint err">

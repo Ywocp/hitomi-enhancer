@@ -211,6 +211,70 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes[ADBLOCK_SUBS_KEY]) void syncAdRules();
 });
 
+// ---------- 浏览器右键菜单 ----------
+
+/**
+ * 在**浏览器原生右键菜单**里注册两项。
+ *
+ * 为什么面板里的 chip 右键不够：面板是 Shadow DOM 里的一小块区域，只有点到 chip 才会触发
+ * 我们的 `contextmenu`；用户在网页任何地方右键都看不到这个功能，也不会知道它存在。
+ * 原生菜单项是「扩展级」的，出现在页面上任意位置的右键里 —— 这才是「注册到右键菜单」。
+ *
+ * 菜单只在 hitomi 域名下显示（`documentUrlPatterns`），点菜单项时把当前标签页的地址发回
+ * content，由那边决定「打开哪个标签的画廊列表」：
+ *  - 右键点在标签链接上（`info.linkUrl` 命中 `/tag/|/artist/|/series/|/character/|/group/`）
+ *    → 直接打开那个标签的列表页；
+ *  - 点在普通位置 → 打开当前页面对应的列表（列表页就是自己，详情页取其系列/首个标签）。
+ */
+function buildContextMenus(): void {
+  const menu = chrome.contextMenus;
+  if (!menu?.create) return;
+  const patterns = ['*://*.hitomi.la/*'];
+  // 每次重建前先清空：扩展升级后旧的 id 可能语义已变，残留项比没有更糟
+  menu.removeAll(() => {
+    void chrome.runtime.lastError;
+    // 主项：菜单里会显示扩展图标 + 这个标题。点在标签链接上用它自己的 slug，
+    // 点空白处用当前页的代表标签（详情页优先系列）—— 两者都由 content 决定。
+    menu.create(
+      {
+        id: 'he-open-tag',
+        title: '打开这个标签的画廊列表',
+        contexts: ['link', 'page', 'selection'],
+        documentUrlPatterns: patterns,
+      },
+      () => void chrome.runtime.lastError
+    );
+    menu.create(
+      {
+        id: 'he-open-options',
+        title: 'Hitomi 增强：云同步设置',
+        contexts: ['page'],
+        documentUrlPatterns: patterns,
+      },
+      () => void chrome.runtime.lastError
+    );
+  });
+}
+
+if (chrome.contextMenus?.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId === 'he-open-options') {
+      void openOptions().catch(() => undefined);
+      return;
+    }
+    if (info.menuItemId !== 'he-open-tag') return;
+    if (tab?.id == null) return;
+    // 交给 content 决定用哪个 slug：那里才有 DOM 与词库
+    void chrome.tabs
+      .sendMessage(tab.id, {
+        type: 'hitomi-enhancer:menu-open-tag',
+        linkUrl: info.linkUrl ?? '',
+        pageUrl: info.pageUrl ?? tab.url ?? '',
+      })
+      .catch(() => undefined);
+  });
+}
+
 // ---------- 页数 ----------
 
 /** 列表页要补的「角色」行数据 */
@@ -653,6 +717,9 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
 
 void syncAdRules();
 void refreshMasterState();
+// 右键菜单每次 SW 唤醒都重建一遍：MV3 的 SW 会被回收，onInstalled 之后可能再没跑过，
+// 而 removeAll+create 是幂等的，成本可以忽略。
+buildContextMenus();
 // 首装为空 → 这里补一次；之后靠 24h TTL 判过期（SW 每次唤醒都会走到）
 void maybeAutoRefreshDict();
 void scheduleDictAlarm();
@@ -669,6 +736,7 @@ chrome.runtime.onInstalled.addListener(() => {
   void syncAdRules();
   void refreshMasterState();
   void scheduleDictAlarm();
+  buildContextMenus();
   // 安装/升级后强制检查一次（dictChecked 重置，让刚装好就能拉到词库）
   dictChecked = false;
   void maybeAutoRefreshDict();

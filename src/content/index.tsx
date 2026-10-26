@@ -882,8 +882,55 @@ chrome.runtime.onMessage.addListener((msg: { type?: string }, _sender, sendRespo
     })();
     return true;
   }
+
+  /**
+   * 浏览器原生右键菜单 →「打开这个标签的画廊列表」。
+   *
+   * 菜单在 SW 里注册，但「用哪个 slug」只有 content 知道（它手里有 DOM 与词库）。
+   * 两种来源：
+   *  - `linkUrl` 命中标签链接（/tag/ /artist/ /series/ /character/ /group/）→ 直接用它的 slug；
+   *  - 否则用当前页：列表页取第一张卡片的标签，详情页取系列名（没有就取第一个标签）。
+   */
+  if (msg?.type === 'hitomi-enhancer:menu-open-tag') {
+    const linkUrl = String((msg as { linkUrl?: string }).linkUrl ?? '');
+    const target = menuTagTarget(linkUrl);
+    if (target) window.open(target, '_blank', 'noopener');
+    sendResponse({ ok: !!target, url: target });
+    return false;
+  }
+
   return false;
 });
+
+/**
+ * 右键菜单的目标 URL。
+ *
+ * 优先用右键点到的那个标签链接；点空白处时退化成「当前页的代表标签」——
+ * 列表页取第一张卡片的第一个标签，详情页优先取系列（parody），没有就取第一个标签。
+ */
+function menuTagTarget(linkUrl: string): string | null {
+  const slugOf = (href: string): string | null => {
+    const m = /\/(tag|artist|series|character|group|circle)\/(.+?)-all\.html/i.exec(href);
+    if (!m) return null;
+    try {
+      return decodeURIComponent(m[2]);
+    } catch {
+      return m[2];
+    }
+  };
+
+  const direct = linkUrl ? slugOf(linkUrl) : null;
+  if (direct) return tagPathOf(direct, settings.translate);
+
+  // 点的是页面空白：找一个「代表标签」
+  const scope =
+    document.querySelector<HTMLAnchorElement>('.gallery-info ul.comma-list a[href*="-all.html"]') ??
+    document.querySelector<HTMLAnchorElement>('.gallery-info a[href*="/series/"]') ??
+    document.querySelector<HTMLAnchorElement>('.gallery-info ul.tags a[href*="-all.html"]') ??
+    document.querySelector<HTMLAnchorElement>('.gallery-content .relatedtags a[href*="-all.html"]');
+  const fallback = scope ? slugOf(scope.getAttribute('href') ?? '') : null;
+  return fallback ? tagPathOf(fallback, settings.translate) : null;
+}
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;

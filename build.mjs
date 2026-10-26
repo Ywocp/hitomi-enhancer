@@ -72,6 +72,15 @@ await copyFile(join(root, 'public/options.html'), join(root, 'dist/options.html'
 await copyFile(join(root, 'src/options/options.css'), join(root, 'dist/options.css'));
 
 /**
+ * 扩展图标：右键菜单项、工具栏按钮、扩展管理页都用 manifest 的 `icons`。
+ * 没有 icons 时，右键菜单里那一项只会显示通用拼图块 —— 用户认不出是哪个扩展。
+ */
+await mkdir(join(root, 'dist/icons'), { recursive: true });
+for (const size of [16, 32, 48, 128]) {
+  await copyFile(join(root, `public/icons/icon-${size}.png`), join(root, `dist/icons/icon-${size}.png`));
+}
+
+/**
  * 捆绑词库（`public/dict.json`）。
  *
  * 用户要求「扩展默认带词库」：这份文件让首装开箱可用、断网可用，不必等一次 4 MB 下载。
