@@ -111,7 +111,9 @@ export function applyFilter(root: ParentNode, settings: Settings): ApplyResult {
     if (info.language) stats.languages[info.language] = (stats.languages[info.language] ?? 0) + 1;
 
     // 屏蔽标签不受「启用筛选」开关影响 —— 它属于高亮体系，用户加进屏蔽就该生效
-    const keep = !isBlocked(info, blocked) && (!s.enabled || keepCard(info, s));
+    // 标题命中屏蔽词也要藏卡：用户填的关键字可能只出现在作品名里（标签里没有）
+    const keep =
+      !isBlocked(info, blocked) && !titleBlocked(card, blocked) && (!s.enabled || keepCard(info, s));
     const nextDisplay = keep ? '' : 'none';
     if (card.style.display !== nextDisplay) card.style.display = nextDisplay;
     if (keep) stats.visible++;
@@ -257,6 +259,15 @@ const TAG_SCOPE = TAG_SCOPE_CONTAINERS.split(', ')
   .map((c) => `${c} a`)
   .join(', ');
 
+/**
+ * 作品标题的锚点（用户指定：`作品/html/body/div[1]/div[5]/div[1]/h1/a`）。
+ *
+ * 列表卡片是 `.gallery-content > div > h1.lillie > a`；详情页标题是 `#gallery-brand > a`。
+ * 两处都是「作品名」，都该参与高亮。**不含译文 span**（`.he-tr-title` 在 h1 里、不在 a 里，
+ * 所以按 a 取 textContent 只会拿到原文，正合适 —— 用户填的关键字多半是原文）。
+ */
+const TITLE_SCOPE = '.gallery-content > div > h1.lillie > a, #gallery-brand > a';
+
 export function applyHighlight(root: ParentNode, s: Settings['highlight']): void {
   pickSettings = s;
   const nodes = root.querySelectorAll<HTMLAnchorElement>(TAG_SCOPE);
@@ -267,6 +278,7 @@ export function applyHighlight(root: ParentNode, s: Settings['highlight']): void
   const blocked = s.blocked ?? [];
   if (s.favorite.length === 0 && s.disliked.length === 0 && blocked.length === 0) {
     nodes.forEach((a) => a.classList.remove(...HL_CLASS));
+    root.querySelectorAll<HTMLElement>(TITLE_SCOPE).forEach((a) => a.classList.remove(...HL_CLASS));
     return;
   }
 
@@ -281,12 +293,66 @@ export function applyHighlight(root: ParentNode, s: Settings['highlight']): void
     const dis = s.disliked.some((e) => exprMatch(e, cands));
     const fav = s.favorite.some((e) => exprMatch(e, cands));
 
-    // 优先级：屏蔽 > 厌恶 > 喜好（同一标签命中多个时只呈现最高优先级那个）
+    // 优先级：屏蔽 > 厌恶 > 收藏（同一标签命中多个时只呈现最高优先级那个）
     a.classList.toggle('he-blk', blk);
     a.classList.toggle('he-dis', !blk && dis);
     a.classList.toggle('he-fav', !blk && !dis && fav);
     if (blk || dis || fav) a.title = a.title || a.textContent?.trim() || '';
   });
+
+  applyTitleHighlight(root, s);
+}
+
+/**
+ * 作品标题也参与高亮 / 屏蔽（用户要求把 `.visual-title > h1 > a` 纳入可高亮范围）。
+ *
+ * 标题不是标签：它是一整串自由文本（`Dekapai Megane Chin Ochi Hon (Heaven Burns Red) [Digital]`）。
+ * 所以不能用 `exprMatch` 的「等值 / 后缀」语义，改成**子串包含**：
+ * 用户填 `heaven burns red` 就命中所有标题里含这串字的作品。
+ *
+ * 三档语义与标签一致：屏蔽 = 划线灰底并且**隐藏整张卡**（由 `applyFilter` 用 `slugs` 单独判，
+ * 这里只管上色；标题里的关键字命中屏蔽时也要藏卡，见 `titleBlocked()`）。
+ */
+function applyTitleHighlight(root: ParentNode, s: Settings['highlight']): void {
+  const titles = root.querySelectorAll<HTMLElement>(TITLE_SCOPE);
+  if (titles.length === 0) return;
+  const fav = s.favorite ?? [];
+  const dis = s.disliked ?? [];
+  const blk = s.blocked ?? [];
+  titles.forEach((a) => {
+    const text = (a.textContent ?? '').toLowerCase();
+    if (!text) return;
+    const hit = (list: string[]): boolean =>
+      list.some((e) => {
+        // 表达式（`a & b`）在标题上没有意义：拆成单词逐个包含判断，等价于「全都要出现」
+        const parts = e
+          .toLowerCase()
+          .split('|')
+          .map((g) => g.split('&').map((t) => t.trim()).filter(Boolean));
+        return parts.some((group) => group.length > 0 && group.every((t) => text.includes(t)));
+      });
+    const isBlk = hit(blk);
+    const isDis = !isBlk && hit(dis);
+    const isFav = !isBlk && !isDis && hit(fav);
+    a.classList.toggle('he-blk', isBlk);
+    a.classList.toggle('he-dis', isDis);
+    a.classList.toggle('he-fav', isFav);
+  });
+}
+
+/** 标题里命中屏蔽词 → 整张卡隐藏（由 applyFilter 调用） */
+export function titleBlocked(card: HTMLElement, blocked: string[]): boolean {
+  if (blocked.length === 0) return false;
+  const a = card.querySelector<HTMLElement>(TITLE_SCOPE);
+  const text = (a?.textContent ?? '').toLowerCase();
+  if (!text) return false;
+  return blocked.some((e) =>
+    e
+      .toLowerCase()
+      .split('|')
+      .map((g) => g.split('&').map((t) => t.trim()).filter(Boolean))
+      .some((group) => group.length > 0 && group.every((t) => text.includes(t)))
+  );
 }
 
 /**
@@ -327,6 +393,14 @@ export const PAGE_CSS = `
 /* 屏蔽：比厌恶更沉，深灰底 + 删除线，一眼能区分「只是不喜欢」和「直接不看」 */
 .he-blk{background-color:#5b6472 !important;color:#dfe4ea !important;text-decoration:line-through !important}
 .he-blk:hover{background-color:#4a5260 !important}
+/* 标题高亮：标题是细长一行，整块铺色太重，改成「左侧色条 + 轻微底色」。
+   用 box-shadow 画内嵌色条而不是 border-left —— 后者会把文字往右挤，标题会跟缩略图错位。 */
+.gallery-content h1.lillie > a.he-fav,
+#gallery-brand > a.he-fav{box-shadow:inset 3px 0 0 #4a7c59;background-color:rgba(74,124,89,.22) !important;color:#fff !important}
+.gallery-content h1.lillie > a.he-dis,
+#gallery-brand > a.he-dis{box-shadow:inset 3px 0 0 #8f3a3a;background-color:rgba(143,58,58,.22) !important;color:#fff !important}
+.gallery-content h1.lillie > a.he-blk,
+#gallery-brand > a.he-blk{box-shadow:inset 3px 0 0 #5b6472;background-color:rgba(91,100,114,.28) !important;color:#dfe4ea !important;text-decoration:line-through !important}
 /* 标签拾取模式：标签变成可点状态，墨绿=收藏、暗红=厌恶、深灰=屏蔽 */
 .he-pick{cursor:crosshair;outline:1px dashed #9aa4b2;outline-offset:2px;border-radius:3px}
 .he-pick-fav{outline-color:#4a7c59}

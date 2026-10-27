@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.6.8**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.6.9**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -725,6 +725,34 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
     并压住标题与信息表（用户截图的错位就是这个形态）。`PAGE_CSS` 里那三条加固就是钉死这条链，
     **但绝不能加 `overflow:hidden`** —— 站点有 `.dj-img-cont:has(.dj-img2:hover) > .dj-img1{right:-100px}`
     的悬停滑出，裁掉就不是原站行为了。诊断用 `documentElement.dataset.heLayoutWarn`。
+88. **上游词库有两个源，html 版的 `name` 是 HTML 片段**（v0.6.9）。`EHTAG_SOURCES` 是主备关系：
+    主 `db.text.json` 的 `name` 是纯文本，备 `db.html.json` 的 `name` 是
+    `<p><img src="…/database-icon/pantyhose.webp" alt="裤袜图标">连裤袜</p>`。
+    主源拉取失败就落到备源，旧代码直接当 textContent 插进 DOM —— 用户看到标签两侧各多一个 `<p>`。
+    两道防线都要有：解析时 `stripHtml`（新数据），`ehtagLookup` 出口再剥一次
+    （老缓存 / 云同步下来的脏值）—— 否则已经装好的用户必须手动更新词库才能好。
+89. **标题高亮不能用标签那套等值语义**（v0.6.9）。标签 slug 是枚举值，`exprMatch` 的等值/后缀很合适；
+    作品标题是一整串自由文本（`Dekapai Megane Chin Ochi Hon (Heaven Burns Red) [Digital]`），
+    用户填 `heaven burns red` 必须能做**子串包含**才命中。两条路径共存：
+    标签走 `applyHighlight`（`TAG_SCOPE`），标题走 `applyTitleHighlight`/`titleBlocked`（`TITLE_SCOPE`）。
+    标题上色**不能用 border-left**，会把文字右挤与缩略图错位 —— 用 `box-shadow: inset 3px 0 0` 画色条。
+90. **"`<a>` 才是标题锚点，不是 `h1`"**（v0.6.9）。`TITLE_SCOPE` 取
+    `.gallery-content > div > h1.lillie > a` 与 `#gallery-brand > a` —— 译文 span
+    （`.he-tr-title`）挂在 `h1` 里、不在 `a` 里，所以按 `a` 取文字只会拿到原文，
+    正好是用户填关键字时想要的语义。
+91. **"重试到成功为止"必须把状态写出来**（v0.6.9）。取消次数上限后，占位如果还写「加载失败」，
+    用户看到的就是卡死。间隔 300/600/1200/2400/5000 起步快、封顶 5s，占位写「已重试 N 次」；
+    真兜底只有 `resetRetries()`（换页 / 关浮层）。`<img>` 拿不到 response status，
+    删掉的作品只能靠封顶间隔慢慢磨，代价可接受。
+92. **热重载扩展会让已经开着的页面变成「孤儿 content script」**（v0.6.9 排查实录）。
+    `chrome.runtime.reload()` 之后旧页面里的 content script 仍在跑，但 `chrome.runtime` 变 `undefined`
+    （实测 `chrome.runtime.sendMessage` → `Cannot read properties of undefined`），
+    依赖 `chrome.runtime.sendMessage`/storage 的代码全部静默失效 —— 表现为 verify 的阅读器断言卡住不返回。
+    **跑 verify 前必须换新 profile 或至少重开页面**；判断依据是 ISOLATED world 里 `typeof chrome.runtime`。
+93. **`--pack-extension` 一次只出一个 crx，且会往 dist 里塞 `_metadata/`**（v0.6.9）。
+    打完包要删掉 `dist/_metadata`，否则它会跟着进 zip / release 目录（浏览器生成的索引规则缓存，
+    不该入库也不该分发）。CRX3 头里的公钥与 `manifest.key` 是同一份 DER（偏移 6 处即可对上），
+    所以「加 key 后 id 稳定」可以直接用 `header.indexOf(der)` 验证，不必解 protobuf。
 
 ## 调试工具
 

@@ -78,7 +78,7 @@ const STATUS_LABEL: Record<DownloadJobRecord['status'], string> = {
 
 /** 三个标签列表的元信息：显示名、说明、chip 配色 class */
 const HL_LISTS = [
-  { key: 'favorite', title: '喜好标签', note: '绿色高亮', cls: 'fav' },
+  { key: 'favorite', title: '收藏标签', note: '绿色高亮', cls: 'fav' },
   { key: 'disliked', title: '厌恶标签', note: '红色高亮', cls: 'dis' },
   { key: 'blocked', title: '屏蔽标签', note: '隐藏作品 · 优先级最高', cls: 'blk' },
 ] as const;
@@ -918,7 +918,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
           </div>
 
           <div class="hint err">
-            优先级：屏蔽 &gt; 厌恶 &gt; 喜好。同一标签同时在「厌恶」与「屏蔽」时按屏蔽处理（作品被隐藏）。
+            优先级：屏蔽 &gt; 厌恶 &gt; 收藏。同一标签同时在「厌恶」与「屏蔽」时按屏蔽处理（作品被隐藏）。
           </div>
         </div>
       ) : null}

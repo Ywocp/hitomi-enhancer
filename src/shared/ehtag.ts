@@ -131,6 +131,34 @@ export function namespaceFromHref(href: string): string | undefined {
   return undefined;
 }
 
+/**
+ * 把词库里的 `name` 归一成**纯文本**。
+ *
+ * 为什么必须有这一步：上游同时发布 `db.text.json` 与 `db.html.json`，两者结构同构，
+ * 但 **html 版的 name 是 HTML 片段**：
+ *
+ *   "name": "<p><img src=\"...\" alt=\"裤袜图标\">连裤袜</p>"
+ *
+ * 而这两个源在 `EHTAG_SOURCES` 里是**主备关系**，主源拉取失败就会落到 html 版。
+ * 以前直接把这个字符串塞进 DOM 的 textContent —— 用户看到的就是标签两侧各有一个
+ * `<p>`（截图里那排 `<p>连裤袜</p>` 就是这么来的）。
+ *
+ * 同时也要处理 html 实体：`&amp;` / `&lt;` 在 textContent 里不会被解码。
+ */
+function stripHtml(raw: string): string {
+  return raw
+    // 图标的 alt 是「裤袜图标」这种描述，不是标签名；连同标签一起丢掉，别污染译文
+    .replace(/<[^>]*>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** 词条是否真的提供了译文：中文名和原名一样（如 parody:rewrite → "Rewrite"）就没必要占用 key */
 function isTranslated(key: string, name: string): boolean {
   return name.toLowerCase() !== key;
@@ -199,7 +227,8 @@ export function parseEhtagDatabase(raw: unknown, updatedAt: number): EhtagCache 
     if (!ns || !block?.data) continue;
 
     for (const [rawKey, entry] of Object.entries(block.data)) {
-      const name = typeof entry?.name === 'string' ? entry.name.trim() : '';
+      // 上游 html 版的 name 是 HTML 片段，必须先剥成纯文本（见 stripHtml 的注释）
+      const name = typeof entry?.name === 'string' ? stripHtml(entry.name) : '';
       if (!name) continue;
       const key = normalizeTagKey(rawKey);
       if (!key) continue;
@@ -231,6 +260,11 @@ export function parseEhtagDatabase(raw: unknown, updatedAt: number): EhtagCache 
 /**
  * 查表：有 namespace 先精确查全 slug，未命中再查裸名。
  * 词库未安装（null）时一律返回 undefined，调用方自然回落在在线机翻链路上。
+ *
+ * **出口再兜一次 HTML 剥离**：老的缓存（用户升级前存的 `ehtag:dict`）里可能还留着
+ * html 版的 `<p><img…>连裤袜</p>`，云同步下来的那份也可能来自旧设备。
+ * 解析时 stripHtml 只保护新数据，这里保护所有历史数据 —— 一次性把所有已有安装都治好，
+ * 不必等用户手动更新词库。
  */
 export function ehtagLookup(
   dict: EhtagCache | null,
@@ -240,9 +274,11 @@ export function ehtagLookup(
   if (!dict?.map) return undefined;
   const key = normalizeTagKey(raw);
   if (!key) return undefined;
+  const pick = (v: string | undefined): string | undefined =>
+    v === undefined ? undefined : v.includes('<') || v.includes('&lt;') ? stripHtml(v) : v;
   if (ns) {
-    const hit = dict.map[`${ns.toLowerCase()}:${key}`];
+    const hit = pick(dict.map[`${ns.toLowerCase()}:${key}`]);
     if (hit) return hit;
   }
-  return dict.map[key];
+  return pick(dict.map[key]);
 }

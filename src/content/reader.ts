@@ -32,10 +32,21 @@ const PRELOAD_CACHE_MAX = 40;
  *
  * 为什么需要：hitomi 的图床是 CDN 池，某一次请求会随机落到一个暂时不可用的节点，
  * 表现就是「图片加载失败」但刷新又能出。以前只在占位上写「点击重试」，用户得手动点。
- * 最多重试 MAX_RETRIES 次，间隔按 BASE 递增（1.2s / 2.4s），避免把坏节点打得更坏。
+ *
+ * 用户要求「默认重试到加载成功为止」，并且觉得原来的 1.2s 太慢 —— 所以：
+ *  - **不限次数**：只要这一页还在等（没被换掉、没关浮层），就一直重试；
+ *  - 间隔快速起步、缓慢退避：300ms → 600ms → 1.2s → 2.4s → 封顶 5s，
+ *    既不会一上来就打满坏节点，也不会让人干等；
+ *  - 每轮的 URL 都带 `he_retry=N` 递增，绕开上一次失败的那份缓存。
+ *
+ * 不会失控的两个兜底：① 换页 / 关闭浮层时 `resetRetries()` 清掉所有定时器；
+ * ② 占位文字会写「已重试 N 次」，用户随时知道它在干什么。
+ * 作品被删（404）时理论上该停，但 <img> 拿不到 response status —— 由封顶 5s 的间隔慢慢磨，
+ * 代价可以接受（真删了的作品用户也不会一直停在那一页）。
  */
-const MAX_RETRIES = 2;
-const RETRY_BASE_MS = 1200;
+const RETRY_STEPS_MS = [300, 600, 1200, 2400, 5000];
+/** 退避封顶（超过表长后一直用这个间隔） */
+const RETRY_MAX_MS = 5000;
 /** 每页已经重试过的次数（key 用「图片 url」，换页 / 重开浮层都从 0 算） */
 const retryCount = new Map<string, number>();
 /** 挂起的重试定时器（key 同上，用来在关闭浮层 / 手动重试时取消） */
@@ -256,26 +267,30 @@ function bindImage(el: HTMLImageElement): void {
     // 藏起破图元素，只显示文字占位
     el.style.visibility = 'hidden';
     const url = images[index] ?? '';
-    const tried = retryCount.get(url) ?? 0;
-    if (url && tried < MAX_RETRIES) {
-      // 分页模式同理：CDN 池换节点，隔一会儿重新要一次
-      retryCount.set(url, tried + 1);
-      const delay = RETRY_BASE_MS * (tried + 1);
-      setState('loading');
-      clearRetry(url);
-      retryTimers.set(
-        url,
-        window.setTimeout(() => {
-          retryTimers.delete(url);
-          if (!root || url !== images[index]) return;
-          el.dataset.want = '';
-          el.dataset.want = String(index);
-          el.src = retryUrl(url, tried + 1);
-        }, delay)
-      );
+    if (!url) {
+      setState('error');
       return;
     }
-    setState('error');
+    // 与滚动模式同一套策略：不限次数，间隔 300ms 起步退避到 5s（用户要求「重试到成功为止」）
+    const tried = retryCount.get(url) ?? 0;
+    retryCount.set(url, tried + 1);
+    const delay = RETRY_STEPS_MS[Math.min(tried, RETRY_STEPS_MS.length - 1)] ?? RETRY_MAX_MS;
+    setState('loading');
+    // 让占位条带上「已重试 N 次」，否则无限重试看起来就是卡死
+    if (stateEl && tried > 0) {
+      stateEl.innerHTML = `<div class="he-reader-spin"></div><div>第 ${index + 1} 页加载失败，已重试 ${tried} 次…</div>`;
+    }
+    clearRetry(url);
+    retryTimers.set(
+      url,
+      window.setTimeout(() => {
+        retryTimers.delete(url);
+        if (!root || url !== images[index]) return;
+        el.dataset.want = '';
+        el.dataset.want = String(index);
+        el.src = retryUrl(url, tried + 1);
+      }, delay)
+    );
   });
 }
 
@@ -462,40 +477,32 @@ function loadScrollPage(fig: HTMLElement): void {
   im.addEventListener('error', () => {
     im.remove();
     const tried = retryCount.get(url) ?? 0;
-    if (tried < MAX_RETRIES) {
-      // 自动重试：图床是 CDN 池，失败多是一次性节点问题，换一份 URL 再要一次就行
-      retryCount.set(url, tried + 1);
-      const delay = RETRY_BASE_MS * (tried + 1);
-      fig.dataset.state = 'loading';
-      fig.classList.remove('err');
-      let p = fig.querySelector<HTMLElement>('.he-reader-ph');
-      if (!p) {
-        p = document.createElement('span');
-        p.className = 'he-reader-ph';
-        fig.appendChild(p);
-      }
-      p.textContent = `第 ${i + 1} 页加载失败，${Math.round(delay / 100) / 10}s 后自动重试（${tried + 1}/${MAX_RETRIES}）`;
-      clearRetry(url);
-      retryTimers.set(
-        url,
-        window.setTimeout(() => {
-          retryTimers.delete(url);
-          fig.dataset.state = '';
-          loadScrollPage(fig);
-        }, delay)
-      );
-      return;
-    }
-    fig.dataset.state = 'error';
-    fig.classList.add('err');
-    // 破图元素已经在上方摘掉，这里只留文字占位，避免出现浏览器默认的碎裂图标
+    // 用户要求「重试到成功为止」：不再有次数上限，只是间隔逐步退避到 RETRY_MAX_MS。
+    // 兜底是 resetRetries()（换页 / 关浮层）——那之后这一页就不归这次点击管了。
+    retryCount.set(url, tried + 1);
+    const delay = RETRY_STEPS_MS[Math.min(tried, RETRY_STEPS_MS.length - 1)] ?? RETRY_MAX_MS;
+    fig.dataset.state = 'loading';
+    fig.classList.remove('err');
     let p = fig.querySelector<HTMLElement>('.he-reader-ph');
     if (!p) {
       p = document.createElement('span');
       p.className = 'he-reader-ph';
       fig.appendChild(p);
     }
-    p.textContent = `第 ${i + 1} 页加载失败 · 点击重试`;
+    // 无限重试必须把状态写清楚，否则用户会以为卡死了
+    p.textContent =
+      tried === 0
+        ? `第 ${i + 1} 页加载失败，${Math.round(delay / 100) / 10}s 后重试…`
+        : `第 ${i + 1} 页加载失败，已重试 ${tried} 次，${Math.round(delay / 100) / 10}s 后再试…`;
+    clearRetry(url);
+    retryTimers.set(
+      url,
+      window.setTimeout(() => {
+        retryTimers.delete(url);
+        fig.dataset.state = '';
+        loadScrollPage(fig);
+      }, delay)
+    );
   });
 
   const attempt = retryCount.get(url) ?? 0;
