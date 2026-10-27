@@ -201,16 +201,33 @@ function container(): HTMLElement | null {
   return document.querySelector<HTMLElement>('.gallery-content');
 }
 
-/** 页面上的分页条一共多少页；拿不到返回 0（表示未知，不设上限） */
+/**
+ * 页面上「一共多少页」；拿不到返回 0（表示未知，不设上限）。
+ *
+ * 为什么要扫**两条**页码条、而且只增不减：
+ *  站点是分两批画页码的 —— 实测（document_start 打点）t≈272ms 时底部只有 `1,2,3`，
+ *  到 t≈1482ms 才补成 `1,2,3,...,7908`。而我们 `syncPager()` 会**重写底部那条**，
+ *  于是「在 272~1482ms 之间读过一次」就会把 3 当成总页数写进 DOM，
+ *  下一次再读到的就是我们自己写的 `1,2,3` —— 自锁成「总共 3 页」，
+ *  `loadNext()` 立刻判 `page + loadedPages >= total`，第 3 页就报「已经是最后一页」。
+ *  顶部那条 `.page-top` 我们从不改，所以它一定能读到站点的真值；
+ *  再加一个单调上限，任何一次读到更大的值都记住，永不回退。
+ */
+let knownTotal = 0;
+
 function totalPages(): number {
-  let max = 0;
-  for (const li of document.querySelectorAll<HTMLElement>('.page-container:not(.page-top) ul > li')) {
-    const n = Number((li.textContent ?? '').trim());
-    if (Number.isFinite(n) && n > max) max = n;
-    const a = li.querySelector<HTMLAnchorElement>('a[href*="page="]');
-    const m = a && /\?page=(\d+)/.exec(a.getAttribute('href') ?? '');
-    if (m && Number(m[1]) > max) max = Number(m[1]);
+  let max = knownTotal;
+  // 顶部与底部都扫：顶部是站点的真值来源，底部可能已经被我们自己重写过
+  for (const ul of document.querySelectorAll<HTMLElement>('.page-container ul')) {
+    for (const li of ul.querySelectorAll<HTMLElement>('li')) {
+      const n = Number((li.textContent ?? '').trim());
+      if (Number.isFinite(n) && n > max) max = n;
+      const a = li.querySelector<HTMLAnchorElement>('a[href*="page="]');
+      const m = a && /[?&]page=(\d+)/.exec(a.getAttribute('href') ?? '');
+      if (m && Number(m[1]) > max) max = Number(m[1]);
+    }
   }
+  knownTotal = max;
   return max;
 }
 
@@ -230,6 +247,8 @@ function pagerUl(): HTMLElement | null {
 }
 
 let pagerHtml = '';
+/** 上一次我们亲手写进页码条的 HTML（用来区分「站点写的」与「我们写的」） */
+let ourPagerHtml = '';
 
 /**
  * 把底部页码条重画成「当前实际加载到的页」。
@@ -240,12 +259,28 @@ let pagerHtml = '';
  *
  * 只重写 `<ul>.innerHTML`，不动容器本身 —— 容器上挂着本扩展的跳页框 `input.he-jump`。
  */
+/** 页码条看起来已经是站点画完的样子（避免存下 `1,2,3` 这种半成品快照） */
+function lookComplete(ul: HTMLElement): boolean {
+  if (ul.querySelectorAll('li').length === 0) return false;
+  if ([...ul.querySelectorAll('li')].some((li) => li.textContent.trim() === '...')) return true;
+  return [...ul.querySelectorAll<HTMLAnchorElement>('a[href*="page="]')].some((a) => {
+    const m = /[?&]page=(\d+)/.exec(a.getAttribute('href') ?? '');
+    return !!m && Number(m[1]) >= 3;
+  });
+}
 function syncPager(cur: number, last: number): void {
   const ul = pagerUl();
   if (!ul) return;
-  // 快照必须在「站点已经画好页码条」之后才存 —— 首屏 runAll() 可能早于
-  // galleryblock.js 渲染，那时 <ul> 还是空的，存下来再还原就等于把页码条清空。
-  if (pagerSnapshot === null && ul.innerHTML.trim() !== '') pagerSnapshot = ul.innerHTML;
+  // 快照必须在「站点已经把页码条画完整」之后才存。
+  // 两个坑都要躲开：① 首屏 runAll() 可能早于 galleryblock.js，那时 <ul> 还是空的，
+  // 存下来再还原等于把页码条清空；② 站点分两批画（先 `1,2,3`、1.4s 后才补 `...,7908`），
+  // 存到半成品的话，restorePager() 会把「只有 3 页」的假象还原回去。
+  // 判据：里面有省略号 `...`（真·长分页必有），或者已经有指向 page>=3 的链接。
+  // 还要排除「我们自己刚写进去的那份」：站点只重写 <ul>.innerHTML、不换节点，
+  // 所以拿「当前内容是否等于上次我们写入的」就能分辨谁写的。
+  if (pagerSnapshot === null && ul.innerHTML !== ourPagerHtml && lookComplete(ul)) {
+    pagerSnapshot = ul.innerHTML;
+  }
 
   const link = (n: number) => `<li><a href="${pageHref(n)}">${n}</a></li>`;
   const items: string[] = [];
@@ -271,6 +306,7 @@ function syncPager(cur: number, last: number): void {
   if (html !== pagerHtml) {
     ul.innerHTML = html;
     pagerHtml = html;
+    ourPagerHtml = html;
   }
   document.documentElement.dataset.heSeamlessPager = String(cur);
 }
@@ -281,6 +317,7 @@ export function restorePager(): void {
   if (ul && pagerSnapshot !== null) ul.innerHTML = pagerSnapshot;
   pagerSnapshot = null;
   pagerHtml = '';
+  ourPagerHtml = '';
   delete document.documentElement.dataset.heSeamlessPager;
 }
 
@@ -521,9 +558,11 @@ export function setSeamless(on: boolean, pages = DEFAULT_CAP): void {
     lastPage = state?.page ?? 1;
     document.documentElement.dataset.heSeamless = 'on';
     document.documentElement.dataset.heSeamlessCap = String(cap + 1);
-    // 换页后页码条是站点新画的，快照作废
+    // 换页后页码条是站点新画的，快照作废；总页数也要重新从新页面上读
     pagerSnapshot = null;
     pagerHtml = '';
+    ourPagerHtml = '';
+    knownTotal = 0;
     hideMore();
     if (state) {
       syncPager(state.page, totalPages());
