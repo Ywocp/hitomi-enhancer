@@ -1,5 +1,6 @@
 import type { PageStats, Settings } from '../shared/types';
 import { loadSettings, saveSettings } from '../shared/settings';
+import { isTitleEntry, titleEntryOf, titleTextOf } from '../shared/titlekey';
 
 const CARD_SELECTOR =
   '.gallery-content > .dj, .gallery-content > .manga, .gallery-content > .acg, .gallery-content > .cg, .gallery-content > .imageset, .gallery-content > .anime';
@@ -158,6 +159,15 @@ export function scheduleRefilter(): void {
 const TAG_LINK_SELECTOR =
   '.relatedtags a, .artist-list a, .series-list a, #related-content a, .gallery-content .relatedtags a';
 
+/**
+ * 可拾取的「作品标题」锚点（拾取模式与拖拽源都用它）。
+ *
+ * 用户要求「指定画廊（高亮或屏蔽标题）也能加入/拖入收藏或厌恶栏」：
+ * 之前 `markPicking()` 只给标签链接加 `.he-pick`，标题在网页上完全没有拾取入口 ——
+ * 点了没反应，看上去就是「功能没生效」。
+ */
+const TITLE_PICK_SELECTOR = '.gallery-content > div > h1.lillie > a, #gallery-brand > a';
+
 /** applyHighlight 每次都会带最新的 highlight 设置，这里留一份给点击处理用 */
 let pickSettings: Settings['highlight'] | null = null;
 let pickerInstalled = false;
@@ -182,21 +192,38 @@ async function onPickClick(e: MouseEvent): Promise<void> {
   if (mode === 'off' || pickBusy) return;
   const target = e.target as Element | null;
   const a = target?.closest?.<HTMLAnchorElement>(TAG_LINK_SELECTOR);
-  if (!a) return;
-  const info = tagSlugOf(a);
-  if (!info) return;
+  // 标签链接优先；不是标签就看是不是作品标题（两条语义不同的条目，见 titlekey.ts）
+  const titleA = a ? null : target?.closest?.<HTMLAnchorElement>(TITLE_PICK_SELECTOR);
+  if (!a && !titleA) return;
+
+  let slug: string | null = null;
+  if (a) {
+    const info = tagSlugOf(a);
+    if (info) slug = info.slug;
+  } else if (titleA) {
+    // 标题的「slug」= `title:` + 去空白后的完整标题文本。
+    // 先取 clone 再剔掉译文 span 与页数徽章，否则会把中文译文也一起存进去。
+    const clone = titleA.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('.he-tr-title, .he-pages, .he-detail-pages').forEach((n) => n.remove());
+    const entry = titleEntryOf(clone.textContent ?? '');
+    if (entry) slug = entry;
+  }
+  if (!slug) return;
+
+  // 真的拦下跳转：标题锚点就是作品链接，不 preventDefault 会直接进详情页
   e.preventDefault();
   e.stopPropagation();
   e.stopImmediatePropagation();
 
+  const picked: string = slug;
   pickBusy = true;
   try {
     const cur = await loadSettings();
     const key = mode === 'favorite' ? 'favorite' : mode === 'disliked' ? 'disliked' : 'blocked';
     const list = [...cur.highlight[key]];
-    const at = list.indexOf(info.slug);
+    const at = list.indexOf(picked);
     if (at >= 0) list.splice(at, 1);
-    else list.push(info.slug);
+    else list.push(picked);
     const next: Settings = {
       ...cur,
       highlight: { ...cur.highlight, [key]: list } as Settings['highlight'],
@@ -204,7 +231,7 @@ async function onPickClick(e: MouseEvent): Promise<void> {
     await saveSettings(next);
     pickSettings = next.highlight;
     applyHighlight(document, next.highlight);
-    flashTag(a);
+    flashTag(a ?? (titleA as HTMLElement));
   } catch (err) {
     console.warn('[hitomi-enhancer] 标签拾取失败', err);
   } finally {
@@ -212,24 +239,59 @@ async function onPickClick(e: MouseEvent): Promise<void> {
   }
 }
 
+/** 作品标题拖拽时用的自定义 MIME（面板按它优先识别，见 App.tsx 的 slugFromDrag） */
+export const TITLE_DRAG_TYPE = 'application/x-he-title';
+
 export function installTagPicker(): void {
   if (pickerInstalled) return;
   pickerInstalled = true;
   // 捕获阶段：必须抢在站点自己的跳转处理之前
   document.addEventListener('click', (e) => void onPickClick(e), true);
+
+  /**
+   * 标题锚点拖动时，把「标题条目」塞进 dataTransfer。
+   *
+   * 为什么不能像标签那样让面板从 URL 反解：标签的 href 里就带 slug
+   * （`/tag/apron-all.html`），而作品的 href 是 `/doujinshi/xxx-123.html` ——
+   * 编号里没有任何标题信息，URL 是不可逆的。所以在拖动源头把文本带上。
+   * 自定义 MIME 在同一个浏览器的拖拽过程中会原样送达；`text/plain` 作为兜底
+   * （某些平台会丢自定义类型），两者都写成 `title:` 开头，面板一眼能认。
+   */
+  document.addEventListener(
+    'dragstart',
+    (e) => {
+      const dt = (e as DragEvent).dataTransfer;
+      if (!dt) return;
+      const t = e.target as Element | null;
+      const a = t?.closest?.(TITLE_PICK_SELECTOR);
+      if (!a) return;
+      const entry = titleEntryOf(titlePlain(a));
+      if (!entry) return;
+      try {
+        dt.setData(TITLE_DRAG_TYPE, entry);
+        dt.setData('text/plain', entry);
+      } catch {
+        /* 某些浏览器在 dragstart 之后禁止写 dataTransfer，忽略即可 */
+      }
+    },
+    true
+  );
 }
 
 export function markPicking(mode: Settings['highlight']['picking']): void {
   document.documentElement.dataset.hePicking = mode;
   const on = mode !== 'off';
-  document.querySelectorAll<HTMLElement>(TAG_LINK_SELECTOR).forEach((a) => {
+  const paint = (a: HTMLElement): void => {
     a.classList.toggle('he-pick', on);
     a.classList.toggle('he-pick-fav', mode === 'favorite');
     a.classList.toggle('he-pick-dis', mode === 'disliked');
     a.classList.toggle('he-pick-blk', mode === 'blocked');
     // 桌面端拖拽：`<a>` 本来就原生可拖（拖出来的是它的 href），
     // 面板按 URL 解析 slug 即可，这里不需要额外挂 draggable/dragstart。
-  });
+  };
+  document.querySelectorAll<HTMLElement>(TAG_LINK_SELECTOR).forEach(paint);
+  // 标题也要可拾取（用户要求「高亮或屏蔽标题的指定画廊」也能加入三栏）
+  document.querySelectorAll<HTMLElement>(TITLE_PICK_SELECTOR).forEach(paint);
 }
 
 const HL_CLASS = ['he-fav', 'he-dis', 'he-blk'];
@@ -282,6 +344,11 @@ export function applyHighlight(root: ParentNode, s: Settings['highlight']): void
     return;
   }
 
+  // 标签只跟标签条目比：`title:` 前缀的作品标题不能当成标签去撞 `exprMatch`
+  const blockedTag = tagOnly(blocked);
+  const dislikedTag = tagOnly(s.disliked ?? []);
+  const favoriteTag = tagOnly(s.favorite ?? []);
+
   nodes.forEach((a) => {
     const m = SLUG_RE.exec(a.getAttribute('href') ?? '');
     if (!m) return;
@@ -289,9 +356,9 @@ export function applyHighlight(root: ParentNode, s: Settings['highlight']): void
     const name = decode(m[2]);
     const cands = [name, kind === 'tag' && name.includes(':') ? name.slice(name.indexOf(':') + 1) : name];
 
-    const blk = blocked.some((e) => exprMatch(e, cands));
-    const dis = s.disliked.some((e) => exprMatch(e, cands));
-    const fav = s.favorite.some((e) => exprMatch(e, cands));
+    const blk = blockedTag.some((e) => exprMatch(e, cands));
+    const dis = dislikedTag.some((e) => exprMatch(e, cands));
+    const fav = favoriteTag.some((e) => exprMatch(e, cands));
 
     // 优先级：屏蔽 > 厌恶 > 收藏（同一标签命中多个时只呈现最高优先级那个）
     a.classList.toggle('he-blk', blk);
@@ -313,14 +380,30 @@ export function applyHighlight(root: ParentNode, s: Settings['highlight']): void
  * 三档语义与标签一致：屏蔽 = 划线灰底并且**隐藏整张卡**（由 `applyFilter` 用 `slugs` 单独判，
  * 这里只管上色；标题里的关键字命中屏蔽时也要藏卡，见 `titleBlocked()`）。
  */
+/** 只保留标签类条目（去掉 `title:` 前缀的作品标题条目） */
+function tagOnly(list: string[]): string[] {
+  return list.filter((e) => !isTitleEntry(e));
+}
+
+/**
+ * 参与「标题子串匹配」的条目：`title:` 条目去掉前缀，裸条目原样参与。
+ *
+ * 为什么裸条目也算：v0.6.9 起用户手输的关键字（`heaven burns red`）就靠子串命中标题，
+ * 直接砍掉会让既有列表失效 —— 加前缀只是给「点选/拖入」一个精确通道，不改变老语义。
+ */
+function titleMatchList(list: string[]): string[] {
+  return list.map(titleTextOf);
+}
+
 function applyTitleHighlight(root: ParentNode, s: Settings['highlight']): void {
   const titles = root.querySelectorAll<HTMLElement>(TITLE_SCOPE);
   if (titles.length === 0) return;
-  const fav = s.favorite ?? [];
-  const dis = s.disliked ?? [];
-  const blk = s.blocked ?? [];
+  const fav = titleMatchList(s.favorite ?? []);
+  const dis = titleMatchList(s.disliked ?? []);
+  const blk = titleMatchList(s.blocked ?? []);
   titles.forEach((a) => {
-    const text = (a.textContent ?? '').toLowerCase();
+    // 取原文：译文 span 与页数徽章都在 a 里/外混着，用 clone 剔掉更稳
+    const text = titlePlain(a).toLowerCase();
     if (!text) return;
     const hit = (list: string[]): boolean =>
       list.some((e) => {
@@ -340,13 +423,21 @@ function applyTitleHighlight(root: ParentNode, s: Settings['highlight']): void {
   });
 }
 
+/** 标题元素的纯文本（剔掉译文 span、页数徽章、嵌套图标） */
+function titlePlain(a: Element): string {
+  const clone = a.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll('.he-tr-title, .he-pages, .he-detail-pages, img').forEach((n) => n.remove());
+  return (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
 /** 标题里命中屏蔽词 → 整张卡隐藏（由 applyFilter 调用） */
 export function titleBlocked(card: HTMLElement, blocked: string[]): boolean {
-  if (blocked.length === 0) return false;
+  const list = titleMatchList(blocked);
+  if (list.length === 0) return false;
   const a = card.querySelector<HTMLElement>(TITLE_SCOPE);
-  const text = (a?.textContent ?? '').toLowerCase();
+  const text = a ? titlePlain(a).toLowerCase() : '';
   if (!text) return false;
-  return blocked.some((e) =>
+  return list.some((e) =>
     e
       .toLowerCase()
       .split('|')

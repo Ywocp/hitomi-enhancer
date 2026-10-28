@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { normalizeSettings } from '../shared/settings';
+import { isTitleEntry, titleTextOf } from '../shared/titlekey';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import {
   ADBLOCK_SUBS_KEY,
@@ -447,8 +448,20 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
 
   /** 页面标签栏的数据源：只含本页出现的标签（三栏 chip 不用它，见 props.labelTag） */
   const allPageTags = props.pageTags;
-  /** 三栏 chip 的文案：走 content 侧的词库 + 机翻查询，本页没有的标签也能出译名 */
-  const labelOf = (slug: string): string => props.labelTag(slug);
+  /**
+   * 三栏 chip 的文案。
+   *
+   * `title:` 条目存的就是标题原文（见 shared/titlekey.ts），不能再进词库查译名 ——
+   * 词库是按标签 slug 建的，拿整串作品标题去查只会落空、并拖慢渲染。
+   */
+  const labelOf = (slug: string): string => (isTitleEntry(slug) ? titleTextOf(slug) : props.labelTag(slug));
+  /**
+   * chip 右键 / 长按要打开的地址。
+   *
+   * 作品标题不是标签，站点没有「按标题列画廊」的路径，所以返回空串；
+   * 调用处看到空串就什么都不做（右键不弹自己的菜单、不拦浏览器原生菜单）。
+   */
+  const linkOf = (slug: string): string => (isTitleEntry(slug) ? '' : props.tagPath(slug));
 
   /**
    * 三栏里的 slug 按类别分组（与「页面标签栏」同一套顺序与中文名）。
@@ -460,7 +473,8 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   const groupByKind = (slugs: string[]): { kind: string; slugs: string[] }[] => {
     const buckets = new Map<string, string[]>();
     for (const slug of slugs) {
-      const k = props.kindOf(slug) || 'tag';
+      // 作品标题自成一组：它既不是标签也不是画师，混进 tag 组会让人以为点开是标签页
+      const k = isTitleEntry(slug) ? 'title' : props.kindOf(slug) || 'tag';
       const arr = buckets.get(k);
       if (arr) arr.push(slug);
       else buckets.set(k, [slug]);
@@ -482,9 +496,10 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   const pageTags = allPageTags.filter((t) => !pickedSlugs.has(t.slug));
 
   /** 页面标签按类别分组：标签 / 画师 / 系列 / 角色 / 类型 / 语言 / 社团 / 圈子 */
-  const TAG_KIND_ORDER = ['tag', 'artist', 'series', 'character', 'type', 'language', 'group', 'circle'];
+  const TAG_KIND_ORDER = ['tag', 'title', 'artist', 'series', 'character', 'type', 'language', 'group', 'circle'];
   const TAG_KIND_LABEL: Record<string, string> = {
     tag: '标签',
+    title: '作品标题',
     artist: '画师',
     series: '系列',
     character: '角色',
@@ -516,19 +531,32 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
 
   /** 判断这次拖动是不是从网页上拖来的（原生 `<a>` 拖动只带 URL，不带我们的模块变量） */
   const isExternalDrag = (e: DragEvent): boolean =>
-    !dragTag && !!e.dataTransfer && [...e.dataTransfer.types].includes('text/uri-list');
+    !dragTag &&
+    !!e.dataTransfer &&
+    [...e.dataTransfer.types].some((t) => t === 'text/uri-list' || t === 'application/x-he-title' || t === 'text/plain');
 
   /**
-   * 从原生拖拽的数据里取标签 slug。
+   * 从原生拖拽的数据里取条目（标签 slug，或 `title:` 开头的作品标题条目）。
    *
-   * 网页上的标签是普通 `<a href="/tag/female%3Aapron-all.html">`，浏览器默认就能拖，
-   * `dataTransfer` 里自带 `text/uri-list`（标签 URL）与 `text/plain`。所以 content 侧
-   * 不需要挂任何 dragstart —— 面板这里按站点 URL 结构解析出裸名即可。
+   * 两条来源：
+   *  - **标签**：网页上是普通 `<a href="/tag/female%3Aapron-all.html">`，浏览器默认就能拖，
+   *    `dataTransfer` 自带 `text/uri-list`。content 侧不挂 dragstart，这里按 URL 反解即可。
+   *  - **作品标题**：href 是 `/doujinshi/xxx-123.html`，编号里没有标题信息，URL 不可逆。
+   *    所以 content 侧在 dragstart 时把 `title:…` 写进自定义 MIME 与 text/plain
+   *    （见 filter.ts 的 TITLE_DRAG_TYPE），这里优先读它。
    */
   const SLUG_FROM_URL = /\/(?:tag|artist|series|character|type|language|group|circle)\/(.+?)-all\.html/i;
   const slugFromDrag = (e: DragEvent): string | null => {
     const dt = e.dataTransfer;
     if (!dt) return null;
+    // 1) 标题：自定义 MIME → text/plain → text/uri-list 任一能读出 `title:` 就用它
+    const custom = dt.getData('application/x-he-title');
+    if (custom) return custom.trim() || null;
+    for (const type of ['text/plain', 'text/uri-list']) {
+      const v = dt.getData(type);
+      if (v && isTitleEntry(v.trim())) return v.trim();
+    }
+    // 2) 标签：按站点 URL 结构反解
     const raw = dt.getData('text/uri-list') || dt.getData('text/plain');
     if (!raw) return null;
     const m = SLUG_FROM_URL.exec(raw.trim());
@@ -788,7 +816,10 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                   <div class="hint">还没有标签。点「拾取」再点网页标签，或用「＋」从页面标签栏里选。</div>
                 ) : (
                   <div class="chips">
-                    {(openGroups[L.key] ? groupByKind(list) : groupByKind(list).filter((g) => g.kind === 'tag'))
+                    {(openGroups[L.key]
+                      ? groupByKind(list)
+                      : groupByKind(list).filter((g) => g.kind === 'tag' || g.kind === 'title')
+                    )
                       .map((g) => (
                         <div key={g.kind} class="chipgroup">
                           <div class="taggroup-hd">
@@ -821,14 +852,16 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                           // **不看 chipOpen**：左键才是有歧义的那个动作（移除 / 打开），
                           // 右键在任何情况下都只可能是「打开」，没有理由关掉它 ——
                           // 之前绑在开关上，用户右键发现是浏览器原生菜单，会以为没注册。
+                          // 作品标题没有可打开的地址：交还给浏览器原生菜单，不 preventDefault
+                          if (!linkOf(slug)) return;
                           e.preventDefault();
                           e.stopPropagation();
-                          window.open(props.tagPath(slug), '_blank', 'noopener');
+                          window.open(linkOf(slug), '_blank', 'noopener');
                         }}
                         onTouchStart={(e) => {
                           // 手机端没有右键：长按 500ms 等价于桌面右键（同样不看 chipOpen）。
                           // 期间手指移动超过 10px（在滚动列表）或提前抬手都取消，避免误触。
-                          if (!props.tagPath(slug)) return;
+                          if (!linkOf(slug)) return;
                           const t = e.touches[0];
                           if (!t) return;
                           const x0 = t.clientX;
@@ -846,7 +879,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                           };
                           const timer = window.setTimeout(() => {
                             cancel();
-                            window.open(props.tagPath(slug), '_blank', 'noopener');
+                            window.open(linkOf(slug), '_blank', 'noopener');
                           }, 500);
                           el.addEventListener('touchmove', move, { passive: true });
                           el.addEventListener('touchend', cancel);
@@ -858,7 +891,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                             {/* 主体：幂等动作（打开画廊列表），误触也只是多开一个标签页 */}
                             <a
                               class="chip-main"
-                              href={props.tagPath(slug)}
+                              href={linkOf(slug) || undefined}
                               target="_blank"
                               rel="noopener"
                               onClick={(e) => e.stopPropagation()}
@@ -888,12 +921,12 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                           </div>
                         </div>
                       ))}
-                    {!openGroups[L.key] && list.some((sl) => (props.kindOf(sl) || 'tag') !== 'tag') ? (
+                    {!openGroups[L.key] && list.some((sl) => !isTitleEntry(sl) && (props.kindOf(sl) || 'tag') !== 'tag') ? (
                       <button class="more" onClick={() => setOpenGroups((m) => ({ ...m, [L.key]: true }))}>
                         展开全部 {list.length} 个（含画师/角色等）
                       </button>
                     ) : null}
-                    {openGroups[L.key] && list.some((sl) => (props.kindOf(sl) || 'tag') !== 'tag') ? (
+                    {openGroups[L.key] && list.some((sl) => !isTitleEntry(sl) && (props.kindOf(sl) || 'tag') !== 'tag') ? (
                       <button class="more" onClick={() => setOpenGroups((m) => ({ ...m, [L.key]: false }))}>
                         收起非标签组
                       </button>

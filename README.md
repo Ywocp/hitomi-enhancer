@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.6.10**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.6.11**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -200,6 +200,15 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 - **三栏 chip 的译名不看「本页有没有这个标签」**（v0.6.3）：三栏存的是历史累积的 slug，本页大多没出现，
   早前从 `pageTags` 里找必然 miss、chip 就停在英文 slug。现在面板通过 `labelTag` 回调让 content 侧
   直接查词库（`tagLabelOf`），本页没有的标签、以及 `full color` / `3d` 这类裸名标签都能出中文
+- **作品标题也能进三栏**（v0.6.11）：开启「拾取」后，列表页每张卡的 `h1.lillie > a` 与
+  详情页的大标题都会被点亮成可拾取，点一下写进目标栏且**不跳转**（标题锚点就是作品链接，
+  不拦住会直接离开列表页）
+- **标题可以直接拖进任一栏**（v0.6.11）：标签能原生拖是因为 href 里有 slug，而作品 href 是
+  `/doujinshi/x-123.html`，编号不可逆 —— 所以 content 侧在 `dragstart` 时把 `title:<文本>` 写进
+  `application/x-he-title` 与 `text/plain`，面板优先读它，读不到才回落到 URL 正则
+- 标题条目在面板里**单独成组「作品标题」**，且 chip 没有可点的地址（标题没有对应的画廊列表页，
+  右键菜单也不弹）。存的是 `title:` 前缀 + 压过空白的标题文本：前缀把两条语义隔开 ——
+  带前缀只参与标题**子串匹配**，不带只参与标签的 `exprMatch`；用户手输的裸关键字仍参与标题匹配，老配置不失效
 - 「拾取」按钮文案固定为「拾取」（开启后靠**按钮反白**表示状态，不改文字）；面板底部丢弃了原先的「点网页标签…」文案
 - 一个标签只会属于一栏：加入新栏时会先从其他两栏摘掉（`setTagIn`）
 - 存的是裸标签名（如 `yuri`），与筛选表达式通用，可混用 `a & b | c`
@@ -405,8 +414,8 @@ manifest 不申请该权限。工具栏图标**没有** `default_popup`，所以
 
 ```bash
 # 前置：启动带调试端口的 Edge 并加载 dist（见上）
-npm run verify                     # 69 项 CDP 断言
-npm test                           # 224 项 node 测试（下载 / 同步纯逻辑 / 后端 / 同步 E2E / 译名+origin+tagUrl+分组+词库格式）
+npm run verify                     # 72 项 CDP 断言
+npm test                           # 231 项 node 测试（下载 / 同步纯逻辑 / 后端 / 同步 E2E / 译名+origin+tagUrl+分组+词库格式）
 node tools/selftest-download.mjs   # 下载器纯逻辑（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
 node tools/selftest-sync.mjs       # 云同步纯逻辑（白名单 / 合并 / 墓碑 / 时钟校正 / 机翻剪枝）
 node tools/selftest-provider.mjs   # WebDAV + 百度两个后端（锁 / 原子写 / errno 映射）
@@ -421,7 +430,7 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
 停滞看门狗 / 取消下载（取消后 `active:false` `cancelled:true` 无 `lastError`、`dl:job` 记 `cancelled`、
 取消后可立刻重开）。
 
-`tools/verify.mjs` 目前 **66 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
+`tools/verify.mjs` 目前 **72 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
 **响应式收拢态（921px）导航隐藏 / 汉堡出现 / 搜索区换行**、
 **宽屏（1600px）导航展开 / 搜索区留在第一行 / 容器放开 1060px 上限**、
 **960–1100px 死区无横向滚动条（8 个宽度全扫）**、
@@ -453,12 +462,14 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
 **v0.6.3：manifest 的 `optional_host_permissions` 同时含 http 与 https（自建 WebDAV 常是 http）**、
 **v0.6.5：面板「打开设置页」走 SW 转发（content 的 chrome.runtime 是裁剪过的，没有 openOptionsPage）**、
 **v0.6.5：manifest 带固定 `key`，扩展 ID 恒为 `bmgllbgdcpldpfiodneegaldgbfbaacb`**、
-**v0.6.5：同页出现别人的侧栏时不重复注入（`dataset.heDup`）**。
+**v0.6.5：同页出现别人的侧栏时不重复注入（`dataset.heDup`）**、
+**v0.6.11：作品标题可拾取（点标题写进收藏栏且不跳转）**、
+**v0.6.11：作品标题可拖进收藏栏（dragstart 带 `title:` 条目，面板归到「作品标题」组）**。
 
-云同步的三套 node 测试合计 **106 项**（57 + 24 + 25）；标签译名与 origin 解析再 **12 项**（`tools/selftest-label.mjs`），
-所以 `npm test` 现在是 **224 项**（88 + 57 + 27 + 25 + 27）。
+云同步的三套 node 测试合计 **109 项**（57 + 27 + 25）；标签译名与 origin 解析再 **34 项**（`tools/selftest-label.mjs`），
+所以 `npm test` 现在是 **231 项**（88 + 57 + 27 + 25 + 34）。
 
-广告拦截开着与关着都必须 **69/69**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
+广告拦截开着与关着都必须 **72/72**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
 改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
 
 想看响应式布局的逐宽度几何，跑 `node tools/layout-probe.mjs`（默认量 1920→500 共 13 个宽度，
@@ -762,6 +773,12 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
     ② 结果单调只增不减（`knownTotal`），换页时才重置；
     ③ 快照只在页码条「看起来画完了」才存（有 `...` 或已有 page>=3 链接），
        且要排除「等于我们自己刚写入的那份」（`ourPagerHtml`）。
+ 95. **失效的 CDP 会话不会报错，只会静默不返回**（v0.6.11 排查实录）。扩展上下文取自页面里那个
+     隐藏 iframe（`#hitomi-enhancer-worker` → `chrome-extension://<id>/worker.html`），而
+     **页面导航会把它销毁重建**。在旧的 WebSocket 会话上 `Runtime.evaluate` 既不打 error 也不回
+     result，连 15s 超时都不触发 —— `verify.mjs` 表现为「跑到标签管理段就再无一行输出」，600s
+     被外层杀掉。修法是不缓存连接、每次按 target id 判断要不要重新 attach（`hlEval`），
+     收尾也只关最后一次的连接。同一现象在 `setSeamlessCfg` 里早就绕过一次，别再往复用缓存的方向写。
 
 ## 调试工具
 
