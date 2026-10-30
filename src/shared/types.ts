@@ -215,6 +215,54 @@ export interface Settings {
   ui: {
     /** 桌面常驻侧栏默认展开 */
     sidebarOpen: boolean;
+    /**
+     * 收拢态把顶栏的 languages / tags / artists / characters 并入面板。
+     *
+     * 站点只在 768px 以下收拢，769–1060 是死区；本扩展把收拢断点提到
+     * NAV_COMPACT_MAX=960 覆盖这个死区。这个开关决定「收拢后那四个链接去哪儿」：
+     * true（默认）= 搬进侧栏面板的「站内导航」区并从顶栏移除，给按钮与搜索框让出整行；
+     * false = 保持站点原样（导航藏进 ☰ 下拉）。
+     * 桌面窄窗与移动端共用同一判据，不另设断点 —— 用户明确要求「一起改」。
+     */
+    navMerge: boolean;
+  };
+  /**
+   * 工具栏面板（点扩展图标弹出的 popup）。
+   *
+   * 为什么单独一层：页内侧栏只能管「当前页面」，而总开关、广告拦截、翻译开关
+   * 这些是全局的；以前总开关只能靠点图标盲切，用户看不出还开着哪些功能。
+   */
+  toolbar: {
+    /**
+     * 「不常用功能」区展示哪些开关（有序 id 列表，见 TOOLBAR_TOGGLES）。
+     *
+     * 为什么用 id 列表而不是每个开关一个 boolean：以后增删开关只改 TOOLBAR_TOGGLES
+     * 一处，不需要动 Settings 契约；未知 id 渲染时被忽略，所以删开关不会让老配置炸。
+     */
+    quick: string[];
+  };
+  /**
+   * dlsite / fanza → hitomi 索引桥接（v0.7.0）。
+   *
+   * hitomi 没有模糊检索：`<area>/<key>-all.nozomi` 的 key 必须逐字符精确且大小写敏感，
+   * 服务端 search.html 永远返回 NO RESULTS（检索是纯前端）。所以站点上的日文社团名
+   * 到 hitomi 的 romaji slug 之间必须有一个解析器，这三个字段就是它的行为开关。
+   */
+  bridge: {
+    enabled: boolean;
+    /**
+     * 注入点。'detail' = 只在作品页（社团名只在作品页有）；
+     * 'detailList' = 作品页 + 列表页卡片（列表页拿不到社团名，只能按作品名模糊解析，
+     * 准确率明显更低，所以默认 'detail'）。
+     */
+    inject: 'detail' | 'detailList';
+    /**
+     * 解析出唯一候选时是否直接跳转。
+     * false（默认）一律列候选让用户点 —— 跳错到别人的作品比多点一次糟得多。
+     */
+    autoJump: boolean;
+    /** 跳转时带哪种语言后缀：chinese = 对齐 index-chinese 视图；all = 结果更全但混语种 */
+    language: 'chinese' | 'all';
   };
 }
 
@@ -255,8 +303,87 @@ export const DEFAULT_SETTINGS: Settings = {
     subsUpdatedAt: 0,
   },
   reader: { mode: 'scroll', fit: 'page', preload: 10, shortcuts: true },
-  ui: { sidebarOpen: true },
+  ui: { sidebarOpen: true, navMerge: true },
+  toolbar: { quick: ['adblock', 'translateUi', 'translateTags', 'seamless', 'readerOverlay'] },
+  bridge: { enabled: true, inject: 'detail', autoJump: false, language: 'chinese' },
 };
+
+/**
+ * 工具栏面板里可以放进的开关清单。
+ *
+ * 为什么是一张表而不是在 popup 里硬编码：popup 只负责按 `settings.toolbar.quick`
+ * 的顺序渲染，增删开关只改这里。`section` 只是给 popup 分组用的展示字段。
+ *
+ * `get` / `set` 都收「整个 Settings」再返回新对象，这样 popup 不需要知道
+ * 嵌套路径（`s.adblock.enabled` 这种），也就不会因为将来搬动字段而失效。
+ */
+export interface ToolbarToggle {
+  id: string;
+  label: string;
+  /** 一句话说明，popup 里作为 title 与副标题 */
+  hint: string;
+  get: (s: Settings) => boolean;
+  set: (s: Settings, on: boolean) => Settings;
+}
+
+export const TOOLBAR_TOGGLES: ToolbarToggle[] = [
+  {
+    id: 'adblock',
+    label: '广告拦截',
+    hint: '整域拦第三方 + 清理已渲染的广告位',
+    get: (s) => s.adblock.enabled,
+    set: (s, on) => ({ ...s, adblock: { ...s.adblock, enabled: on } }),
+  },
+  {
+    id: 'translateUi',
+    label: '界面汉化',
+    hint: '站点 UI 文案（Search / Type / Pages…）走内置字典，不联网',
+    get: (s) => s.translate.ui,
+    set: (s, on) => ({ ...s, translate: { ...s.translate, ui: on } }),
+  },
+  {
+    id: 'translateTags',
+    label: '标签翻译',
+    hint: '标签先查离线词库，未命中才回落在线机翻',
+    get: (s) => s.translate.tags,
+    set: (s, on) => ({ ...s, translate: { ...s.translate, tags: on } }),
+  },
+  {
+    id: 'translateTitles',
+    label: '标题翻译',
+    hint: '作品标题走在线机翻（Bing / Google 免费接口）',
+    get: (s) => s.translate.titles,
+    set: (s, on) => ({ ...s, translate: { ...s.translate, titles: on } }),
+  },
+  {
+    id: 'seamless',
+    label: '无缝加载',
+    hint: '滚到底自动追加下一页卡片',
+    get: (s) => s.enhance.seamless,
+    set: (s, on) => ({ ...s, enhance: { ...s.enhance, seamless: on } }),
+  },
+  {
+    id: 'readerOverlay',
+    label: '接管在线阅读',
+    hint: '用扩展的浮层阅读器替代站点自己的阅读页',
+    get: (s) => s.enhance.readerOverlay,
+    set: (s, on) => ({ ...s, enhance: { ...s.enhance, readerOverlay: on } }),
+  },
+  {
+    id: 'navMerge',
+    label: '顶栏导航并入面板',
+    hint: '收拢态把 languages / tags / artists / characters 收进侧栏',
+    get: (s) => s.ui.navMerge,
+    set: (s, on) => ({ ...s, ui: { ...s.ui, navMerge: on } }),
+  },
+  {
+    id: 'filter',
+    label: '列表筛选',
+    hint: '按类型 / 语言 / 页数过滤列表页卡片',
+    get: (s) => s.filter.enabled,
+    set: (s, on) => ({ ...s, filter: { ...s.filter, enabled: on } }),
+  },
+];
 
 /** worker 把每个下载任务的状态写到 chrome.storage.local，键 = DL_JOB_PREFIX + galleryid */
 export const DL_JOB_PREFIX = 'dl:job:';

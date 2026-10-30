@@ -82,6 +82,21 @@ export function normalizeSettings(raw: unknown): Settings {
     merged.adblock.subscriptions = [...DEFAULT_AD_SUBSCRIPTIONS];
   }
   merged.adblock.subsUpdatedAt = Math.max(0, Number(merged.adblock.subsUpdatedAt) || 0);
+  merged.ui.navMerge = merged.ui.navMerge !== false;
+  // 三个枚举走白名单：导入的 JSON 可能带任意字符串，落到 content 侧会变成静默失效
+  if (merged.bridge.inject !== 'detailList') merged.bridge.inject = 'detail';
+  merged.bridge.autoJump = merged.bridge.autoJump === true;
+  if (merged.bridge.language !== 'all') merged.bridge.language = 'chinese';
+  merged.bridge.enabled = merged.bridge.enabled !== false;
+  // 去重 + 只留字符串；未知 id 不在这里过滤（渲染时忽略即可），这样删掉的开关不会把配置写脏
+  merged.toolbar.quick = [
+    ...new Set(
+      (Array.isArray(merged.toolbar.quick) ? merged.toolbar.quick : []).filter(
+        (v): v is string => typeof v === 'string' && v.trim().length > 0
+      )
+    ),
+  ].slice(0, 20);
+  if (merged.toolbar.quick.length === 0) merged.toolbar.quick = [...DEFAULT_SETTINGS.toolbar.quick];
   return merged;
 }
 

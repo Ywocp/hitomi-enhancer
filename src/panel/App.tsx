@@ -28,6 +28,13 @@ export interface AppProps {
   /** 当前页面上出现的所有标签（已带译名），高亮页的「页面标签」栏数据源 */
   pageTags: PageTag[];
   /**
+   * 顶栏导航项（tags / artists / series / characters / languages…）。
+   *
+   * 只有收拢态且开着 ui.navMerge 时非空 —— 那时顶栏的 nav 被 CSS 隐掉了，
+   * 这些链接唯一的入口就是这里。宽屏时传空数组，面板不显示这一块。
+   */
+  siteNav: { label: string; href: string }[];
+  /**
    * 任意 slug → 译名。
    *
    * 为什么不能复用 pageTags：三栏里存的是用户历史累积的标签，绝大多数本页根本没出现，
@@ -634,7 +641,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
           <button
             class={s.enabled ? 'master on' : 'master off'}
             onClick={() => props.onPatch((prev) => ({ ...prev, enabled: !prev.enabled }))}
-            title="也可以直接点工具栏上的扩展图标切换总开关"
+            title="工具栏面板（点扩展图标）里也有同一个总开关"
           >
             {s.enabled ? '已开启' : '已关闭'}
           </button>
@@ -651,6 +658,25 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
           </button>
         ))}
       </div>
+
+      {props.siteNav.length > 0 ? (
+        <div class="sitenav">
+          <div class="sec">站内导航<em>顶栏已收进这里</em></div>
+          <div class="sitenav-links">
+            {props.siteNav.map((n) =>
+              n.href ? (
+                <a class="sitenav-link" key={n.label} href={n.href} title={n.href}>
+                  {n.label}
+                </a>
+              ) : (
+                <span class="sitenav-link static" key={n.label} title="站点用下拉菜单展示，请在宽屏下使用">
+                  {n.label}
+                </span>
+              )
+            )}
+          </div>
+        </div>
+      ) : null}
 
       {tab === 'filter' ? (
         <div class="bd">

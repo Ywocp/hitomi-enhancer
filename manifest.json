@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hitomi 增强",
-  "version": "0.6.12",
+  "version": "0.7.0",
   "description": "页内常驻侧栏、筛选高亮、ZIP 批量下载与翻译",
   "minimum_chrome_version": "114",
   "icons": {
@@ -83,6 +83,7 @@
   },
   "action": {
     "default_title": "Hitomi 增强",
+    "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png"

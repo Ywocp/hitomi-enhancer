@@ -174,8 +174,12 @@ async function syncAdRules(): Promise<void> {
 // ---------- 扩展总开关（工具栏图标） ----------
 
 /**
- * 工具栏图标没有 default_popup，所以点击直接落到 onClicked。
- * 用 badge 显示 OFF 让「关掉了」这件事在图标上可见。
+ * 用 badge 显示 OFF，让「关掉了」这件事在图标上可见。
+ *
+ * 总开关本身的点击入口在工具栏面板（popup.html）里：manifest 一旦写了
+ * `action.default_popup`，`chrome.action.onClicked` 就永远不会触发 —— 这是 Chromium
+ * 的硬规则，不是取舍。所以这里只负责「把当前状态画到图标上」，
+ * popup 改设置 → storage.onChanged → 这里刷新 badge，链路是通的。
  */
 async function refreshMasterState(): Promise<void> {
   try {
@@ -183,27 +187,11 @@ async function refreshMasterState(): Promise<void> {
     const on = normalizeSettings(cfg.settings).enabled;
     await chrome.action.setBadgeText({ text: on ? '' : 'OFF' });
     if (!on) await chrome.action.setBadgeBackgroundColor({ color: '#6b7280' });
-    await chrome.action.setTitle({ title: on ? 'Hitomi 增强：已开启（点击关闭）' : 'Hitomi 增强：已关闭（点击开启）' });
+    await chrome.action.setTitle({ title: on ? 'Hitomi 增强：已开启（点击打开面板）' : 'Hitomi 增强：已关闭（点击打开面板）' });
   } catch {
     /* badge / title 设置失败不影响功能 */
   }
 }
-
-async function toggleMaster(): Promise<void> {
-  try {
-    const cfg = await chrome.storage.local.get('settings');
-    const cur = normalizeSettings(cfg.settings);
-    const next = { ...cur, enabled: !cur.enabled };
-    await chrome.storage.local.set({ settings: next });
-    await refreshMasterState();
-  } catch (e) {
-    console.error('[hitomi-enhancer] 切换总开关失败', e);
-  }
-}
-
-chrome.action.onClicked.addListener(() => {
-  void toggleMaster();
-});
 
 // 设置变化即时生效，不需要重载扩展
 chrome.storage.onChanged.addListener((changes, area) => {

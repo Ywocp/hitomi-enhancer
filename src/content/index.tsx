@@ -51,6 +51,18 @@ let anchorPos = { top: 0, left: 0 };
 let cachedWindowId: number | null = null;
 /** 面板「页面标签栏」的数据源：每轮 runAll 从 DOM 重算，面板只读 */
 let pageTags: PageTag[] = [];
+/**
+ * 顶栏导航项（languages / tags / artists / series / characters…）。
+ *
+ * 收拢态（< NAV_COMPACT_MAX）站点把整个 nav 藏进 ☰ 下拉，而我们的「增强」按钮、
+ * 搜索框、导航三样要挤在一行里。开了 ui.navMerge 就把这些链接搬进侧栏面板，
+ * 顶栏只留 logo + 按钮 + 搜索框，窄屏不再有第二层折叠菜单。
+ *
+ * 存 {label, href} 而不是直接搬 DOM 节点：面板是 Shadow DOM 里的 Preact 树，
+ * 搬真实节点会让站点自己的事件绑定与 :hover 规则一起失效，而且面板每次 render
+ * 会重新挂载子节点。这里只复制「文字 + 地址」这两个语义字段。
+ */
+let siteNav: { label: string; href: string }[] = [];
 const galleryWaiters: ((g: GalleryData) => void)[] = [];
 
 const isDesktop = (): boolean => window.innerWidth >= DESKTOP_MIN;
@@ -115,12 +127,24 @@ html.he-compact-nav .navbar nav{display:none}
 html.he-compact-nav .navbar nav.active{display:block;position:absolute;top:100%;left:0;right:0;margin:0;padding:6px 12px;z-index:99999;background:#29313d;border-radius:0 0 3px 3px}
 html.he-compact-nav .navbar nav.active ul li{display:block}
 html.he-compact-nav .navbar .drop-button{display:block;float:none;margin:0 0 0 auto}
+/* 导航并入面板（ui.navMerge）：收拢态连 ☰ 下拉也不要了 —— 四个导航链接已经搬到侧栏，
+   顶栏只留 logo + 增强按钮 + 搜索框，窄屏不会再有「点 ☰ 才看到 tags/artists」这一层。
+   这里同时压掉站点自己的 .drop-button（它唯一的作用就是展开那个 nav）。 */
+html.he-nav-merged .navbar nav{display:none !important}
+html.he-nav-merged .navbar .drop-button{display:none !important}
 html.he-compact-nav .navbar .header-table{float:none;display:flex;align-items:center;gap:8px;order:9;width:100%;margin:4px 0 0;padding:0;box-sizing:border-box}
 /* 站点用 display:table-cell + width:100% 让输入框吃满剩余宽度；收拢态父级变成 flex，
    这里改成 flex:1，否则 table-cell 在没有 table 包裹时会按内容宽度塌缩。 */
 html.he-compact-nav .navbar .header-table .search-input{display:block;flex:1 1 auto;min-width:0;width:auto}
 html.he-compact-nav .navbar .header-table #query-input{width:100%;box-sizing:border-box}
 html.he-compact-nav .navbar .header-table #search-button{flex:0 0 auto;margin-left:0}
+/* 搜索框背景：站点的 search.css 里 #query-input 只有 line-height/padding/width/height/box-sizing，
+   **完全没有 background / color / border 声明**。桌面下它继承站点 body 的深色底看不出问题，
+   安卓 WebView + 收拢态下父级背景是 .navbar 的 #30425f 图块，输入框就成了「白字浮在深蓝上」，
+   看起来像没有背景。这里补最小的一套：白底 + 深色字 + 1px 边框 + 圆角。 */
+.navbar .header-table #query-input,.navbar .header-table #search-button{background:#fff;border:1px solid #cfd6e2;border-radius:2px;color:#30425f}
+.navbar .header-table #query-input::placeholder{color:#8a94a6}
+.navbar .header-table #query-input:focus{outline:none;border-color:#53617b}
 /* 译文放进标题内部，跟随标题的字色与内边距，只缩小字号 */
 .he-tr-title{display:block;margin:1px 0 0;font-size:.72em;line-height:1.45;font-weight:400;opacity:.92;text-transform:none;letter-spacing:0;white-space:normal;word-break:break-word}
 /* 下载按钮：原站是 <a id="dl-button"><h1>Download</h1></a>，只改文案不动结构 */
@@ -237,11 +261,37 @@ function applySidebarLayout(): void {
  * 站点自己只在 768px 以下收拢，769–1060 是死区（导航与搜索区互相挤压、还出横向滚动条）；
  * 这里用两个根级 class 打补丁，返回是否发生了变化，便于调用方决定要不要重排按钮。
  */
+/**
+ * 把顶栏导航读成 {label, href} 列表。
+ *
+ * 只取一级 li 里的主链接（`li > a` 或 `li#lang > a`），跳过下拉里的子项 ——
+ * 语言下拉是 `#lang-list` 动态填的 30 多个语种，搬进面板会把面板撑爆。
+ * 这就是「并入面板」而不是「镜像整棵导航树」的原因。
+ */
+function collectSiteNav(): { label: string; href: string }[] {
+  const out: { label: string; href: string }[] = [];
+  for (const li of document.querySelectorAll<HTMLLIElement>('.navbar nav > ul > li')) {
+    const a = li.querySelector<HTMLAnchorElement>(':scope > a');
+    if (!a) continue;
+    const label = (a.textContent ?? '').trim();
+    if (!label) continue;
+    // #lang 那个 a 没有 href（点它只是展开语种下拉），保留为不可点条目
+    out.push({ label, href: a.getAttribute('href') ?? '' });
+  }
+  return out;
+}
+
 function applyResponsiveLayout(): boolean {
   const html = document.documentElement;
   const compact = window.innerWidth < NAV_COMPACT_MAX;
   const changed = html.classList.contains('he-compact-nav') !== compact;
   html.classList.toggle('he-compact-nav', compact);
+  // 收拢 + 用户开了 navMerge：顶栏 nav 整块隐掉（连 .active 下拉也不给），链接改从面板进。
+  // 两个条件都写在 class 上，CSS 只认 class，不需要在 content 里反复改内联样式。
+  html.classList.toggle('he-nav-merged', compact && settings.ui.navMerge);
+  // 宽屏或用户关掉这一项时要清空：否则面板会一直挂着一份过期的「站内导航」，
+  // 而顶栏的 nav 明明已经可见了（重复入口，用户会以为面板里的才是新的）。
+  siteNav = compact && settings.ui.navMerge ? collectSiteNav() : [];
   // 宽屏才放开 1060px 上限：窄屏站点自己就是整条视口，加了也没区别，但会让 sticky 计算更抖
   html.classList.toggle('he-fluid', window.innerWidth >= NAV_COMPACT_MAX);
   return changed;
@@ -262,6 +312,7 @@ function paint(): void {
       stats={stats}
       gallery={gallery}
       pageTags={pageTags}
+      siteNav={siteNav}
       labelTag={(slug) => tagLabelOf(slug, 'tag', settings.translate)}
       tagPath={(slug) => tagPathOf(slug, settings.translate)}
       kindOf={(slug) => tagKindOf(slug, settings.translate)}
@@ -858,9 +909,10 @@ function teardownExtension(): void {
   });
 
   // 6) 根级 class 与调试观测点
-  html.classList.remove('he-reading', 'he-compact-nav', 'he-fluid');
+  html.classList.remove('he-reading', 'he-compact-nav', 'he-fluid', 'he-nav-merged');
   document.body.classList.remove('he-sidebar-on', 'he-sticky');
   pageTags = [];
+  siteNav = [];
   drawerOpen = false;
   [
     'heOff',
@@ -912,6 +964,8 @@ function runAll(): void {
     injectPageStyle();
     // 顶栏收拢 / 画廊宽度自适应：必须在 injectButton 之前跑，
     // 否则按钮会先按旧的断点挂进（可能隐藏的）nav 里。
+    // 返回值只表示「收拢态变了」，但 siteNav 与 navMerge 都可能让面板要重绘，
+    // 所以这里无条件 paint() 一次（代价可忽略，面板是 Preact diff）。
     if (applyResponsiveLayout()) injectButton();
     applyAdblock();
     const res = applyFilter(document, settings);
@@ -1066,6 +1120,19 @@ chrome.storage.onChanged.addListener((changes, area) => {
     settings = normalizeSettings(changes.settings.newValue);
     runAll();
     applySidebarLayout();
+  }
+  // 工具栏面板（popup）里的「在页面上打开设置面板」：popup 没有权限直接操作我们的
+  // Shadow DOM，只能写一个时间戳键，由这条监听负责真正 toggle。
+  // 用时间戳而不是布尔：连点两次要都能生效，布尔第二次就变成「没变化」了。
+  if (changes['ui:openPanelAt']) {
+    const btn = document.getElementById(BTN_ID);
+    if (btn) togglePanel(btn);
+    else if (settings.enabled) {
+      // 页面当时还没插按钮（例如刚从后台恢复），先补一次注入再开
+      injectButton();
+      const again = document.getElementById(BTN_ID);
+      if (again) togglePanel(again);
+    }
   }
 });
 

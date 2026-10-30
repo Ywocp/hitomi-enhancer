@@ -1,0 +1,264 @@
+/**
+ * 工具栏面板（点扩展图标弹出的 popup）。
+ *
+ * 尺寸刻意压到 320px 宽：Chrome/Edge 的 popup 上限是 800×600，
+ * 但工具栏面板要的是「一眼看完、点一下就关」，超过 340 就该分页了。
+ * 配色沿用设置页的 :root 变量，三层 UI 看起来是同一套东西。
+ */
+:root {
+  --he-text: #30425f;
+  --he-sub: #6b7a90;
+  --he-border: #cfd6e2;
+  --he-bg: #ffffff;
+  --he-soft: #f7f8fa;
+  --he-ok: #1f7a4d;
+  --he-ok-bg: #eafaf1;
+  --he-warn: #a03030;
+  --he-warn-bg: #fdf1f1;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 320px;
+  background: var(--he-bg);
+  color: var(--he-text);
+  font: 13px/1.55 system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+
+.pop {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- 总开关 ---------- */
+
+.master {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--he-border);
+  background: var(--he-soft);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.master:hover {
+  background: #eef1f6;
+}
+
+.master .dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #b8c2d0;
+}
+
+.master.on .dot {
+  background: var(--he-ok);
+  box-shadow: 0 0 0 3px rgba(31, 122, 77, 0.14);
+}
+
+.master .txt {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.master .t1 {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.master .t2 {
+  font-size: 11px;
+  color: var(--he-sub);
+}
+
+.master .sw {
+  flex: none;
+  margin-left: auto;
+}
+
+/* ---------- 开关轨道 ---------- */
+
+.sw {
+  position: relative;
+  display: inline-block;
+  width: 34px;
+  height: 18px;
+  border-radius: 999px;
+  background: #cfd6e2;
+  transition: background 0.15s;
+}
+
+.sw::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s;
+}
+
+.sw.on {
+  background: var(--he-ok);
+}
+
+.sw.on::after {
+  transform: translateX(16px);
+}
+
+/* ---------- 分区 ---------- */
+
+.sec {
+  padding: 10px 14px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--he-sub);
+  text-transform: uppercase;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.row:hover {
+  background: var(--he-soft);
+}
+
+.row .txt {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.row .t1 {
+  font-size: 12.5px;
+}
+
+.row .t2 {
+  font-size: 11px;
+  color: var(--he-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .sw {
+  margin-left: auto;
+  flex: none;
+}
+
+/* 桥接的三段式选择（inject / language）：横向分段控件，比三个单选按钮省地方 */
+.seg {
+  display: flex;
+  gap: 0;
+  margin: 2px 14px 8px;
+  border: 1px solid var(--he-border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.seg button {
+  flex: 1 1 0;
+  padding: 5px 4px;
+  border: 0;
+  border-right: 1px solid var(--he-border);
+  background: #fff;
+  color: var(--he-sub);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.seg button:last-child {
+  border-right: 0;
+}
+
+.seg button.on {
+  background: var(--he-soft);
+  color: var(--he-text);
+  font-weight: 700;
+}
+
+/* ---------- 底部 ---------- */
+
+.foot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--he-border);
+  background: var(--he-soft);
+}
+
+.btn {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--he-border);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--he-text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.btn:hover {
+  border-color: #aab6c8;
+}
+
+.btn.primary {
+  border-color: #2c3c56;
+  background: #53617b;
+  color: #fff;
+}
+
+.btn.primary:hover {
+  background: #29313e;
+}
+
+.hint {
+  padding: 8px 14px 0;
+  color: var(--he-sub);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.warn {
+  margin: 8px 14px;
+  padding: 7px 9px;
+  border: 1px solid #f0d0d0;
+  border-radius: 6px;
+  background: var(--he-warn-bg);
+  color: var(--he-warn);
+  font-size: 11.5px;
+}

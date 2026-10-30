@@ -39,6 +39,13 @@ const BUILDS = [
     out: 'dist/options.js',
     extra: ['--format=iife', '--jsx=automatic', '--jsx-import-source=preact'],
   },
+  // 工具栏面板（点扩展图标弹出）。单独入口而不是塞进 options：
+  // popup 与设置页的布局约束完全不同（320px 宽、无滚动条、点一下就关），共用会互相拖累。
+  {
+    entry: 'src/popup/index.tsx',
+    out: 'dist/popup.js',
+    extra: ['--format=iife', '--jsx=automatic', '--jsx-import-source=preact'],
+  },
 ];
 
 const argsOf = (b) => [...common, ...b.extra, `--outfile=${b.out}`, b.entry];
@@ -70,6 +77,8 @@ await copyFile(join(root, 'public/rules.json'), join(root, 'dist/rules/rules.jso
 await copyFile(join(root, 'public/worker.html'), join(root, 'dist/worker.html'));
 await copyFile(join(root, 'public/options.html'), join(root, 'dist/options.html'));
 await copyFile(join(root, 'src/options/options.css'), join(root, 'dist/options.css'));
+await copyFile(join(root, 'public/popup.html'), join(root, 'dist/popup.html'));
+await copyFile(join(root, 'src/popup/popup.css'), join(root, 'dist/popup.css'));
 
 /**
  * 扩展图标：右键菜单项、工具栏按钮、扩展管理页都用 manifest 的 `icons`。
@@ -101,6 +110,6 @@ if (!watch) {
   console.log(
     `[build] content ${await size('dist/content.js')}  probe ${await size('dist/probe.js')}  ` +
       `worker ${await size('dist/worker.js')}  background ${await size('dist/background.js')}  ` +
-      `options ${await size('dist/options.js')}  dict ${dictNote}`
+      `options ${await size('dist/options.js')}  popup ${await size('dist/popup.js')}  dict ${dictNote}`
   );
 }

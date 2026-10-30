@@ -35,14 +35,37 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 ## 功能
 
 ### 界面
-- **总开关**：工具栏点扩展图标即可开关（`chrome.action.onClicked`，没有 popup 才收得到点击）。
-  关闭后页内一切注入（侧栏、顶栏按钮、阅读器接管、翻译、下载按钮、广告拦截）全部撤掉，
-  图标显示灰色 `OFF` 徽章；再点一次恢复。面板标题右侧也有同样的开关（状态同步）
+
+**三层 UI（v0.7.0）**——三处入口职责分开，不再把什么都塞进页内侧栏：
+
+| 层 | 载体 | 管什么 | 怎么打开 |
+|---|---|---|---|
+| 设置面板 | 页内侧栏 `aside#hitomi-enhancer-sidebar`（Shadow DOM） | 与当前页面相关的配置：筛选、高亮三栏、增强、翻译、下载 | 顶栏「增强」按钮 |
+| 工具栏面板 | 工具栏图标 popup（`popup.html`） | 全局总开关、不常用功能快捷开关、索引桥接选项 | 点扩展图标 |
+| 设置页 | `options.html` | 高级配置：云同步（WebDAV / 百度网盘）、授权、冲突处理 | 工具栏面板 / 设置面板里的入口 |
+
+- **工具栏图标改成 popup 之后，点图标不再直接切总开关**。这是 Chromium 的硬规则：
+  manifest 里一旦有 `action.default_popup`，`chrome.action.onClicked` **永远不会触发**。
+  所以总开关搬进 popup 第一行（大字 + 即时状态文案），图标徽章继续显示灰色 `OFF`，
+  title 也改成「点击打开面板」，避免「以为切换了其实只是开了个面板」的误解
+- **总开关**：关闭后页内一切注入（侧栏、顶栏按钮、阅读器接管、翻译、下载按钮、广告拦截，
+  共 12 类）全部撤掉；重新打开会整套装回去。设置面板标题右侧也有同一个开关（状态同步）
 - **页内常驻侧栏**（视口 ≥1460 时自动展开，主内容让位不遮挡）；窄屏降级为抽屉
 - 顶栏吸顶悬浮（阅读页自动关闭，避免挤压画面）
 - **顶栏响应式收拢**：站点只在自己 768px 以下收拢，769–1060 是死区（导航与搜索区互相挤压、
   页面还出横向滚动条）。扩展补一个 **960px 断点**（`html.he-compact-nav`）：
   导航折进汉堡、`.drop-button` 露出、「增强」按钮跟着挂到汉堡之后、搜索区换到第二行并铺满宽度
+- **站内导航并入面板（v0.7.0，`ui.navMerge` 默认开）**：收拢态下把站点顶栏的
+  Languages / Tags / Artists / Series / Characters 这些链接搬进设置面板顶部（`.sitenav`），
+  顶栏的 `nav` **和** `.drop-button` 一起隐掉（`html.he-nav-merged`），
+  窄屏就只剩 logo + 「增强」+ 搜索框一行，不再有「点 ☰ 才看到导航」这一层。
+  面板里存的是 `{label, href}` 数据而不是搬真实 DOM 节点：面板是 Shadow DOM 里的 Preact 树，
+  搬节点会让站点自己的事件绑定与 `:hover` 规则一起失效，而且每次 render 都会重挂子节点。
+  关掉这个开关就退回「汉堡 + 下拉」的老行为（工具栏面板里可切）
+- **搜索框补背景（v0.7.0）**：站点 `search.css` 里 `#query-input` **完全没有** `background` /
+  `color` / `border` 声明，只有 padding/width/height。桌面下它继承深色底看不出问题，
+  收拢态第二行 + 移动端 WebView 里就成了「白字浮在深蓝图块上」，看起来像没有背景。
+  扩展补白底 + 深色字 + 1px 边框 + 圆角（`:focus` 换边框色），不改站点的尺寸规则
 - **画廊宽度自适应**：站点把 `.navbar` / `.container` 写死 `max-width:1060px`，
   且 `@media (min-width:768px){.container{width:1060px}}` 把宽度锁死，宽屏两侧永远留白。
   视口 ≥960 时挂 `html.he-fluid` 放开上限（`max-width:none;width:auto`），
@@ -793,6 +816,17 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
     响应式与阅读浮层那几条断言随之假红，而 `Page.bringToFront` 和 user32 `SetForegroundWindow`
     都救不回来。正确做法是用 `Emulation.setFocusEmulationEnabled({enabled:true})`（verify 已加在
     attach 之后），或干脆不新开标签：读扩展 storage 改成连 Service Worker target。
+98. **`cmd //c <批次文件>` 不认相对路径**（v0.7.0）。从 Git Bash 传进去的 cwd 是 UTF-8 编码的
+    中文路径（仓库名就叫「hitomi扩展」），cmd 按 ANSI 代码页解释后找不到脚本，报
+    「'xxx.cmd' 不是内部或外部命令」。批次文件放纯 ASCII 路径（`C:\he-dist\start.cmd`）再调用即可。
+    这也是本仓库起调试实例的推荐做法：dist 复制到 `C:\he-dist`，脚本也放那里，一次绕开两个坑。
+99. **切总开关会删掉页内 `worker.html` iframe**（v0.7.0 写断言时踩到）。任何挂在那个 iframe 上的
+    CDP 会话都会静默失效，之后的 `Runtime.evaluate` 永不 resolve —— 表现为 verify 挂到超时，
+    而日志停在最后一条 PASS 上。要用 `worker.html` 会话就别在同一段切总开关；
+    或像 verify 现在这样，把总开关用例挪到所有页内断言之后、单开一个 popup target 来跑。
+100. **断言里不要写英文原文**（v0.7.0）。面板文案会被翻译流程改写成中文，
+    `sitNavLinks.indexOf('Languages') >= 0` 这种断言等于把「翻译开着」判成失败。
+    要验的是结构（条数、非空、`display`、几何），不是具体文案。
 
 ## 调试工具
 
