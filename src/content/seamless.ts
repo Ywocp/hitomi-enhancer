@@ -57,6 +57,16 @@ let cap = DEFAULT_CAP;
 let appliedCap = -1;
 /** 上一轮拉取失败，末页按钮要显示「重试」 */
 let lastFailed = false;
+/**
+ * 我们自己追加进 .gallery-content 的卡片节点。
+ *
+ * 为什么要留这份引用：站点的分页列表本来就只该有第 1 页的 25 张，
+ * 追加是无缝加载的副作用 —— 关掉无缝加载（或关掉总开关）时页面必须回到
+ * 「只有第 1 页」的样子，否则用户看到的是「关了还在，只是不再追加」。
+ * 按节点引用删而不是按「第 26 张之后全删」——站点会在滚动时自己重排列表，
+ * 位置靠不住，引用才靠得住。
+ */
+const appended: HTMLElement[] = [];
 /** 底部页码条 `<ul>` 的原始 HTML 快照（首次改它之前存下，用于还原） */
 let pagerSnapshot: string | null = null;
 const seenIds = new Set<string>();
@@ -326,6 +336,32 @@ function hideMore(): void {
 }
 
 /**
+ * 撤掉我们追加过的所有卡片，把列表还原成「只有站点自己的第 1 页」。
+ *
+ * 顺手复位计数与 dataset：`loadedPages` 不清零的话，重新打开开关时
+ * 会以为已经追加了 N 页，直接从第 N+2 页开始抓，中间那几页永远不出现。
+ * seenIds 也要放开这些 id —— 它们已经不在页面上了，不能继续算「见过」。
+ */
+function dropAppended(): void {
+  if (appended.length === 0) {
+    loadedPages = 0;
+    return;
+  }
+  for (const el of appended.splice(0)) {
+    el.remove();
+    const a = el.querySelector<HTMLAnchorElement>('a[href]');
+    const m = a && /-(\d+)\.html$/.exec(a.getAttribute('href') ?? '');
+    if (m) seenIds.delete(m[1]);
+  }
+  loadedPages = 0;
+  lastPage = 0;
+  lastFailed = false;
+  delete document.documentElement.dataset.heSeamlessAdded;
+  delete document.documentElement.dataset.heSeamlessImg;
+  delete document.documentElement.dataset.heSeamless;
+}
+
+/**
  * 卡片列表末尾、底部页码条之前的「加载下一页」块。
  * 只在「已到自动加载上限」或「已到最后一页」时出现，其余情况移除。
  */
@@ -460,6 +496,7 @@ async function loadNext(manual = false): Promise<void> {
     const cards = [...frag.children];
     for (const el of cards) {
       box.appendChild(el);
+      if (el instanceof HTMLElement) appended.push(el);
       const a = el.querySelector<HTMLAnchorElement>('a[href]');
       const m = a && /-(\d+)\.html$/.exec(a.getAttribute('href') ?? '');
       if (m) seenIds.add(m[1]);
@@ -526,6 +563,7 @@ export function setSeamless(on: boolean, pages = DEFAULT_CAP): void {
     document.documentElement.dataset.heSeamless = 'off';
     hideMore();
     restorePager();
+    dropAppended();
     return;
   }
   if (!installed) initSeamless();
@@ -568,10 +606,22 @@ export function setSeamless(on: boolean, pages = DEFAULT_CAP): void {
       syncPager(state.page, totalPages());
       renderMore(state.page);
     }
-    // 首屏不足一屏时不会触发 scroll，主动检查一次
-    window.setTimeout(() => {
-      if (enabled && nearBottom()) void loadNext();
-    }, 600);
+    // 首屏不足一屏时不会触发 scroll，主动检查一次。
+    //
+    // 为什么排三次而不是一次：这几次打点的含义各不相同，缺一个就会漏。
+    //  - 600ms  站点卡片的懒加载图还没换真图，页面高度偏矮，「到底了」是误判
+    //  - 1600ms 图陆续到位；站点的 galleryblock.js 也在这附近才补完页码条
+    //  - 3200ms 兜底网络慢的情况
+    //
+    // 更关键的一种情况：浏览器恢复滚动位置到页底时不会派发 scroll 事件，
+    // 于是 onScroll 永远不触发 —— 用户刷新一个已经滚到底的列表页，无缝加载就不工作了。
+    for (const delay of [600, 1600, 3200]) {
+      window.setTimeout(() => {
+        if (enabled && !busy && nearBottom() && document.documentElement.dataset.heSeamless !== 'cap') {
+          void loadNext();
+        }
+      }, delay);
+    }
   } else {
     // 别覆盖掉 loadNext 刚写的 page:N / end / cap，runAll 会被频繁调用
     const cur = document.documentElement.dataset.heSeamless;

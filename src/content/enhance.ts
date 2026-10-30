@@ -58,7 +58,7 @@ export function applyTagFold(root: ParentNode, on: boolean): void {
     if (on) {
       if (ul.dataset.heFold === 'auto') return;
       ul.dataset.heFold = 'auto';
-      if (dots) dots.style.display = 'none';
+      if (dots) dots.classList.add('he-dots-hidden');
       unfold(ul);
       return;
     }
@@ -69,7 +69,7 @@ export function applyTagFold(root: ParentNode, on: boolean): void {
 
     ul.dataset.heFold = '1';
     const count = hidden.length;
-    if (dots) dots.style.display = 'none';
+    if (dots) dots.classList.add('he-dots-hidden');
 
     const wrap = document.createElement('li');
     wrap.className = 'he-tag-toggle';
@@ -190,8 +190,8 @@ interface CharRow {
   url: string;
 }
 
-/** 已经补过角色行的卡片（重复 runAll 时不再插第二行） */
-const charsDone = new WeakSet<HTMLElement>();
+/** 已经补过角色行的卡片（重复 runAll 时不再插第二行）；总开关关闭时整体作废，见 resetEnhance */
+let charsDone = new WeakSet<HTMLElement>();
 
 /**
  * 往卡片的 `.dj-desc` 表末尾插「角色」行。
@@ -297,6 +297,41 @@ export function resetPages(): void {
   observer?.disconnect();
   observer = null;
   queue = [];
+}
+
+/**
+ * 总开关关闭时把列表增强的注入物全部撤掉，页面回到没装扩展的样子。
+ *
+ * 逐项都必须是「可逆动作的逆」：
+ *  - 页数徽章 `.he-pages` / 详情页 `.he-detail-pages`：纯插入，删除即可；
+ *  - 标签折叠按钮 `.he-tag-toggle`：删除，并把之前摘掉的 `hidden-list-item` 装回去
+ *    （`refold` 靠 `data-he-was-hidden` 标记，自动展开与手动点开都会留下它）；
+ *  - 省略号：改用 class `he-dots-hidden` 隐藏，这里删 class 就还原；
+ *  - 跳页输入框 `.he-jump`：删除；
+ *  - 角色行 `.he-chars-row`：整行删除（含表头 td）。
+ * 页数缓存（pageCache / requested）保留 —— 重新打开开关时不必再请求一遍。
+ */
+export function resetEnhance(): void {
+  resetPages();
+  charsDoneRefreshClear();
+  document.querySelectorAll<HTMLElement>('.he-pages, .he-detail-pages, .he-tag-toggle, .he-jump').forEach((n) => n.remove());
+  document.querySelectorAll<HTMLElement>('.he-chars-row').forEach((tr) => tr.remove());
+  document.querySelectorAll<HTMLUListElement>('.relatedtags ul, .artist-list ul, .series-list ul').forEach((ul) => {
+    refold(ul);
+    delete ul.dataset.heFold;
+    delete ul.dataset.heOpen;
+  });
+  document.querySelectorAll<HTMLElement>('.he-dots-hidden').forEach((n) => n.classList.remove('he-dots-hidden'));
+}
+
+/**
+ * 角色行的「已插过」记录是按 DOM 节点用 WeakSet 记的，节点被删掉后那张卡是同一个元素，
+ * WeakSet 里还留着它 —— 重新打开开关时 injectCharRow 会以为插过了而跳过。
+ * 关闭时整体作废（新建一个空 WeakSet），重新打开才会真的插回来。
+ */
+function charsDoneRefreshClear(): void {
+  charsDone = new WeakSet<HTMLElement>();
+  charsNeedRefresh = false;
 }
 
 /** 首个徽章落地的耗时会写进 dataset.hePagesMs，回归与人工排查都看它 */

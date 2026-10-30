@@ -300,6 +300,69 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (lastSettings?.tags) void translateTags(document, lastSettings);
 });
 
+/**
+ * 改写标签文本前，把原文存进 data-he-orig。
+ *
+ * 为什么必须存：translateTags 是直接改 textContent 的（标签锚点里只有纯文本），
+ * 译文一写下去原文就没了 —— 总开关关闭时只能靠这份备份还原。
+ * 只记第一次：同一轮里可能被词库更新重译多次，后面的 `raw` 已经是中文了。
+ */
+function keepOrig(a: HTMLAnchorElement, raw: string): void {
+  if (!a.dataset.heOrig) a.dataset.heOrig = raw;
+}
+
+/**
+ * 总开关关闭时还原所有被改写的文案，页面回到英文/日文原样。
+ *
+ * 三类：
+ *  - 标签锚点：textContent 被换成译文 + 追加了 ♂/♀ 记号 → 用 data-he-orig 还原；
+ *  - 标题译文块：`.he-tr-title` 是纯插入，删除即可（同时清掉宿主的 heTr 标记，
+ *    否则重新打开开关时 translateTitles 会以为已译过而跳过）；
+ *  - 站点 UI 文案（Search / tags / artists…）：translateUi 原地改的文本节点，
+ *    这里用同一张 UI_DICT 反向替换回英文。
+ */
+export function restoreTranslations(root: ParentNode = document): void {
+  root.querySelectorAll<HTMLAnchorElement>('a[data-he-orig]').forEach((a) => {
+    const orig = a.dataset.heOrig ?? '';
+    if (orig) a.textContent = orig;
+    delete a.dataset.heOrig;
+    delete a.dataset.heTr;
+    delete a.dataset.hePending;
+    if (a.title) a.removeAttribute('title');
+  });
+  root.querySelectorAll<HTMLElement>('.he-tr-title').forEach((n) => n.remove());
+  root.querySelectorAll<HTMLElement>('[data-he-tr]').forEach((n) => {
+    delete n.dataset.heTr;
+    delete n.dataset.hePending;
+  });
+
+  const rev: Record<string, string> = {};
+  for (const [en, zh] of Object.entries(UI_DICT)) {
+    if (!(zh in rev)) rev[zh] = en;
+  }
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const p = node.parentElement;
+      if (!p) return NodeFilter.FILTER_REJECT;
+      const tag = p.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA' || tag === 'INPUT') return NodeFilter.FILTER_REJECT;
+      if (p.closest('#hitomi-enhancer-sidebar, .he-reader')) return NodeFilter.FILTER_REJECT;
+      return rev[(node.nodeValue ?? '').trim()] ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+    },
+  });
+  const targets: Text[] = [];
+  let n: Node | null;
+  while ((n = walker.nextNode())) targets.push(n as Text);
+  for (const t of targets) {
+    const raw = t.nodeValue ?? '';
+    const en = rev[raw.trim()];
+    if (!en) continue;
+    const lead = /^\s*/.exec(raw)?.[0] ?? '';
+    const trail = /\s*$/.exec(raw)?.[0] ?? '';
+    t.nodeValue = lead + en + trail;
+  }
+}
+
 function genderMark(raw: string): string {
   if (raw.includes('♂')) return ' ♂';
   if (raw.includes('♀')) return ' ♀';
@@ -330,6 +393,7 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
     // 1) 离线词库优先：href 能解析出 namespace 时按全 slug 精确查，否则查裸名
     const zh = ehtagLookup(localDict, clean, namespaceFromHref(a.getAttribute('href') ?? ''));
     if (zh) {
+      keepOrig(a, raw);
       a.textContent = zh + genderMark(raw);
       a.title = raw;
       a.dataset.heTr = 'dict';
@@ -340,6 +404,7 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
     // 2) 已缓存的自动翻译（云同步下发或本机此前机翻过）
     const auto = autoTags[autoKey(clean, s.target)];
     if (auto) {
+      keepOrig(a, raw);
       a.textContent = auto + genderMark(raw);
       a.title = raw;
       a.dataset.heTr = 'auto';
@@ -350,6 +415,7 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
     // 3) 未命中 → 沿用原有的在线结果缓存
     const hit = cache[cacheKey(clean, s.target)];
     if (hit) {
+      keepOrig(a, raw);
       a.textContent = hit + genderMark(raw);
       a.title = raw;
       a.dataset.heTr = 'auto';
@@ -390,6 +456,7 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
   for (const { el, text, mark } of todo) {
     const hit = cache[cacheKey(text, s.target)];
     if (hit) {
+      keepOrig(el, (el.textContent ?? '').trim());
       el.textContent = hit + mark;
       el.title = text;
       el.dataset.heTr = 'auto';

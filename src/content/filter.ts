@@ -554,6 +554,9 @@ export const PAGE_CSS = `
 @media (max-width:768px){
   .he-reader-nav{width:38px;height:64px;font-size:26px;opacity:.5}
 }
+/* 站点的标签折叠省略号（li 里的 ...）靠 JS 写内联 display 藏起来。
+   我们用 class 藏、class 一删就还原 —— 总开关关闭时不必记住原值再写回去。 */
+.he-dots-hidden{display:none !important}
 `;
 
 export function injectPageCss(): void {
@@ -562,6 +565,34 @@ export function injectPageCss(): void {
   style.id = 'hitomi-enhancer-css';
   style.textContent = PAGE_CSS;
   document.head.appendChild(style);
+}
+
+/**
+ * 撤掉页面级样式表。
+ *
+ * 必须真删节点，不能只「以后不再注入」：<style> 一旦进了文档，规则就一直生效。
+ * 用户报的「点了 OFF 扩展还在起作用」里，列表卡的几何加固与标签配色都来自这里。
+ */
+export function removePageCss(): void {
+  document.getElementById('hitomi-enhancer-css')?.remove();
+}
+
+/** 拾取模式的视觉 class（he-pick* 与高亮的 he-fav/he-dis/he-blk 是两套） */
+const PICK_CLASS = ['he-pick', 'he-pick-fav', 'he-pick-dis', 'he-pick-blk', 'he-pick-flash'];
+
+/**
+ * 清掉全部上色与拾取状态。
+ *
+ * 三处来源都要覆盖：标签上色、标题上色（同一套 HL_CLASS、选择器不同）、拾取提示（he-pick*）。
+ * 清完把 pickSettings 置空 —— 捕获阶段的点击处理器读的就是它的 picking，
+ * 置空后自然直通，不会继续吞点击去改配置。
+ */
+export function clearHighlight(root: ParentNode = document): void {
+  root.querySelectorAll<HTMLElement>('.he-fav, .he-dis, .he-blk, .he-pick, .he-pick-flash').forEach((el) => {
+    el.classList.remove(...HL_CLASS, ...PICK_CLASS);
+  });
+  pickSettings = null;
+  delete document.documentElement.dataset.hePicking;
 }
 
 /** 判定「标题被挤走」的阈值：h1 盒左边界比卡片左边界多出这么多像素就算异常 */

@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.6.11**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.6.12**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -464,7 +464,9 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
 **v0.6.5：manifest 带固定 `key`，扩展 ID 恒为 `bmgllbgdcpldpfiodneegaldgbfbaacb`**、
 **v0.6.5：同页出现别人的侧栏时不重复注入（`dataset.heDup`）**、
 **v0.6.11：作品标题可拾取（点标题写进收藏栏且不跳转）**、
-**v0.6.11：作品标题可拖进收藏栏（dragstart 带 `title:` 条目，面板归到「作品标题」组）**。
+**v0.6.11：作品标题可拖进收藏栏（dragstart 带 `title:` 条目，面板归到「作品标题」组）**、
+**v0.6.12：总开关关闭时把页内注入物逐项撤干净（12 项断言逐一点名，不再只看按钮与开关标记）**、
+**v0.6.12：无缝加载在「浏览器恢复到页底」时也会续拉（滚动位置恢复不派发 scroll 事件）**。
 
 云同步的三套 node 测试合计 **109 项**（57 + 27 + 25）；标签译名与 origin 解析再 **34 项**（`tools/selftest-label.mjs`），
 所以 `npm test` 现在是 **231 项**（88 + 57 + 27 + 25 + 34）。
@@ -779,6 +781,18 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
      result，连 15s 超时都不触发 —— `verify.mjs` 表现为「跑到标签管理段就再无一行输出」，600s
      被外层杀掉。修法是不缓存连接、每次按 target id 判断要不要重新 attach（`hlEval`），
      收尾也只关最后一次的连接。同一现象在 `setSeamlessCfg` 里早就绕过一次，别再往复用缓存的方向写。
+96. **PowerShell 5.1 读无 BOM 的 `.ps1` 会按 ANSI(GBK) 解码**（v0.6.12 排查实录）。
+    脚本里只要有中文路径（本项目仓库就叫 `hitomi扩展`），`--load-extension=…\hitomi扩展\dist`
+    就会被解成乱码，浏览器找不到目录 → 窗口标题显示「无法加载该扩展。」，而
+    `--remote-debugging-port` 也一并失效（`DevToolsActivePort` 不生成、9444 端口不监听），
+    表现为「明明启动了进程，CDP 却一直 ECONNREFUSED」。两个修法任选：把 `.ps1` 存成 **UTF-8 with BOM**，
+    或先用 `Copy-Item` 把 `dist` 复制到纯 ASCII 路径（如 `C:\he-dist`）再用它启动。
+    判断依据：`Get-Process msedge | Where MainWindowHandle -ne 0` 里出现标题「无法加载该扩展。」。
+97. **新开的 `chrome-extension://` 标签会抢走窗口激活态**（v0.6.12）。它一开，被测的 hitomi 页
+    `document.visibilityState` 就变 `hidden`，页内 `setTimeout` 被节流到每分钟一次 ——
+    响应式与阅读浮层那几条断言随之假红，而 `Page.bringToFront` 和 user32 `SetForegroundWindow`
+    都救不回来。正确做法是用 `Emulation.setFocusEmulationEnabled({enabled:true})`（verify 已加在
+    attach 之后），或干脆不新开标签：读扩展 storage 改成连 Service Worker target。
 
 ## 调试工具
 

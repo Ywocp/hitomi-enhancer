@@ -1,9 +1,18 @@
 import { render } from 'preact';
 import { App } from '../panel/App';
 import css from '../panel/panel.css';
-import { applyFilter, applyHighlight, checkCardLayout, collectPageTags, injectPageCss, installTagPicker } from './filter';
-import { applyEnhance, applyDetailPages, resetPages, setCharsRefresh } from './enhance';
-import { applyTranslations, tagKindOf, tagLabelOf, tagPathOf } from './translate';
+import {
+  applyFilter,
+  applyHighlight,
+  checkCardLayout,
+  clearHighlight,
+  collectPageTags,
+  injectPageCss,
+  installTagPicker,
+  removePageCss,
+} from './filter';
+import { applyEnhance, applyDetailPages, resetEnhance, resetPages, setCharsRefresh } from './enhance';
+import { applyTranslations, restoreTranslations, tagKindOf, tagLabelOf, tagPathOf } from './translate';
 import { setSeamless } from './seamless';
 import { hookReadOnline, primeReaderHook, setGalleryGetter } from './reader';
 import { warmGallery } from './preload';
@@ -679,29 +688,45 @@ function syncPageProgress(): void {
   }
 }
 
+/**
+ * 下载按钮的点击处理器。
+ *
+ * 为什么放在模块级而不是 hookDlButton 里的闭包：总开关关了再开时
+ * hookDlButton 会重新挂一次，闭包版每次都是新函数 → 同一个按钮上叠两个监听，
+ * 点一下开始两次下载。函数身份固定后 addEventListener 自己去重。
+ *
+ * 开关判定也必须在处理器里：teardown 保留了监听（站点不会重建按钮，删了监听
+ * 将来没机会重挂），全靠这一行让 OFF 之后点击直通原站。
+ */
+function onDlClick(e: MouseEvent): void {
+  if (!settings.enabled) return;
+  const btn = document.querySelector<HTMLElement>('#dl-button');
+  // 只有真正被我们接管过（href 已摘）的按钮才拦；否则交给站点
+  if (!btn?.dataset.heHooked) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  // 原站行为：运行中点击 = 取消（不再重复入队）；空闲点击 = 开始
+  if (progress?.active) {
+    requestCancelDownload();
+    return;
+  }
+  void startDownload();
+}
+
 function hookDlButton(): void {
   const btn = document.querySelector<HTMLElement>('#dl-button');
-  if (!btn) return;
+  if (!btn || !settings.enabled) return;
 
   if (btn.dataset.heHooked !== '1') {
     btn.dataset.heHooked = '1';
+    // 原站是 <a href="…zip">，我们把 href 摘掉改走自己的下载器。
+    // 必须有备份：总开关关闭时要把这个链接原样还回去，否则「下载」按钮彻底变成死点击。
+    const href = btn.getAttribute('href');
+    if (href) btn.dataset.heHref = href;
     btn.removeAttribute('href');
     btn.style.cursor = 'pointer';
     btn.style.userSelect = 'none';
-    btn.addEventListener(
-      'click',
-      (e) => {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        // 原站行为：运行中点击 = 取消（不再重复入队）；空闲点击 = 开始
-        if (progress?.active) {
-          requestCancelDownload();
-          return;
-        }
-        void startDownload();
-      },
-      true
-    );
+    btn.addEventListener('click', onDlClick, true);
   }
 
   // 幂等：站点重建按钮/抹掉 h1 后重新接上文案，写 DOM 前已做等值检查
@@ -749,21 +774,110 @@ function resetDownloadUi(): void {
   if (bar.title) bar.removeAttribute('title');
 }
 
-/** 扩展总开关（settings.enabled）关闭时，把页面上所有注入物撤掉 */
+/**
+ * 总开关（settings.enabled）关闭时，把页面上所有注入物撤掉。
+ *
+ * 用户报的「OFF 关不掉」不是单个开关没生效，而是**撤不干净**：
+ * 老版本只删了顶栏按钮和侧栏，其余九类注入物（样式表、根级 class、高亮色、
+ * 页数徽章、折叠状态、译文、追加的卡片、下载按钮 href、worker iframe）全都留在页面上。
+ * 这里按「谁注入、谁撤」逐项列全，顺序上先撤样式后撤 DOM —— 反过来的话
+ * 撤 DOM 的过程中样式还在生效，用户会看到一闪的错位。
+ *
+ * 每个模块各自可能抛错，所以逐块 try：一处失败不能让后面的还原被跳过，
+ * 否则又回到「关了一半」的老问题上。
+ */
 function teardownExtension(): void {
+  const html = document.documentElement;
+
+  // 1) 样式表：页面加固（PAGE_CSS）与侧栏布局（PAGE_STYLE_ID）两张
+  try {
+    removePageCss();
+    document.getElementById(PAGE_STYLE_ID)?.remove();
+  } catch {
+    /* 样式已不在也无所谓 */
+  }
+
+  // 2) 我们的 DOM：顶栏按钮、侧栏、后台 worker iframe
   document.getElementById(BTN_ID)?.remove();
   sidebarEl?.remove();
   sidebarEl = null;
   mountEl = null;
+  document.getElementById('hitomi-enhancer-worker')?.remove();
+
+  // 3) 各模块自己的注入物
   try {
     hookReadOnline(false);
+  } catch {
+    /* 阅读器可能压根没装 */
+  }
+  try {
+    // off 分支内部会删掉追加的卡片、还原页码条、摘掉末页按钮
     setSeamless(false);
+  } catch {
+    /* 无缝加载未初始化 */
+  }
+  try {
+    resetEnhance();
+  } catch {
+    /* 同上 */
+  }
+  try {
+    clearHighlight(document);
+  } catch {
+    /* 同上 */
+  }
+  try {
+    restoreTranslations(document);
+  } catch {
+    /* 同上 */
+  }
+  try {
     resetDownloadUi();
   } catch {
-    // 关闭流程不该因为单个模块出错而中断
+    /* 同上 */
   }
-  document.documentElement.classList.remove('he-reading');
-  document.documentElement.dataset.heOff = '1';
+
+  // 4) 下载按钮：href 还回去、去掉我们挂的 hook 标记与内联样式，
+  //    否则「下载」在关闭后依然点了没反应（被 preventDefault 吃掉）。
+  const dl = document.querySelector<HTMLElement>('#dl-button');
+  if (dl) {
+    // href 只还一次：dataset 里有备份就写回并清标记；没有就说明本来就没 href，
+    // 此时删标记会让站点自己重画按钮时重新接管（比留着钩子更接近原站）。
+    if (dl.dataset.heHref) {
+      dl.setAttribute('href', dl.dataset.heHref);
+      delete dl.dataset.heHref;
+    }
+    delete dl.dataset.heHooked;
+    dl.style.cursor = '';
+    dl.style.userSelect = '';
+  }
+
+  // 5) 筛选留下的内联 display：被屏蔽/被筛掉的卡片是 display:none，不清就「关了还在藏」
+  document.querySelectorAll<HTMLElement>('.gallery-content > div').forEach((card) => {
+    if (card.style.display) card.style.display = '';
+  });
+
+  // 6) 根级 class 与调试观测点
+  html.classList.remove('he-reading', 'he-compact-nav', 'he-fluid');
+  document.body.classList.remove('he-sidebar-on', 'he-sticky');
+  pageTags = [];
+  drawerOpen = false;
+  [
+    'heOff',
+    'heDup',
+    'heLayoutWarn',
+    'hePicking',
+    'heTr',
+    'heTrLog',
+    'heMt',
+    'heReaderHooked',
+    'heReaderPending',
+    'heSeamlessAdded',
+    'heSeamlessImg',
+    'heError',
+  ].forEach((k) => delete html.dataset[k]);
+
+  html.dataset.heOff = '1';
 }
 
 let masterOn = true;
@@ -780,9 +894,18 @@ function runAll(): void {
     if (!masterOn) {
       masterOn = true;
       delete document.documentElement.dataset.heOff;
-      // 重新打开时把之前撤掉的侧栏与顶栏按钮补回来
+      // 重新打开时必须把 teardownExtension() 撤掉的那一整套重新装回去，
+      // 不能只补侧栏和按钮 —— 少了 worker iframe 就没法下载，
+      // 少了 installTagPicker 拾取就失效，少了 hookDlButton 下载按钮回到原站直链。
+      injectPageCss();
+      injectPageStyle();
+      installTagPicker();
+      ensureWorker();
       ensureSidebar();
+      applyResponsiveLayout();
       injectButton();
+      hookDlButton();
+      applySidebarLayout();
     }
 
     injectPageCss();
@@ -962,24 +1085,41 @@ async function main(): Promise<void> {
     })
     .catch(() => undefined);
 
-  injectPageCss();
-  injectPageStyle();
-  installTagPicker();
-  ensureWorker();
-  ensureSidebar();
-  applyResponsiveLayout();
-  injectButton();
-  hookDlButton();
-  // 页面打开时可能正有下载在跑：先把进度条按当前状态画出来
-  syncPageProgress();
-  applySidebarLayout();
-  paint();
+  // 总开关关着时不要注入任何东西。
+  // 老版本 main() 是无条件 inject 一串再跑 runAll() 的，runAll() 里那句
+  // 「if (!settings.enabled) teardown」只能删掉它自己知道的那几样，
+  // 于是页面上永远留着顶栏按钮、侧栏与两张样式表 —— 这就是「OFF 关不掉」。
+  // 顺带把 installTagPicker 也放到开关之后：拾取器是常驻捕获监听，
+  // 关着还装上去，用户点标签仍会被它拦下来（pickSettings 为 null 时会直通，
+  // 但白挂一个 capture 监听没有意义）。
+  const on = settings.enabled;
+  hookReadOnline(on && settings.enhance.readerOverlay);
+  if (on) {
+    injectPageCss();
+    injectPageStyle();
+    installTagPicker();
+    ensureWorker();
+    ensureSidebar();
+    applyResponsiveLayout();
+    injectButton();
+    hookDlButton();
+    // 页面打开时可能正有下载在跑：先把进度条按当前状态画出来
+    syncPageProgress();
+    applySidebarLayout();
+    paint();
+  } else {
+    masterOn = false;
+    teardownExtension();
+  }
   runAll();
 
   let scheduled = 0;
   let lastCardCount = -1;
   const mo = new MutationObserver(() => {
     if (scheduled) return;
+    // 关着时不要排定时器：站点在列表页一直在改 DOM，
+    // 排了也不会做事，只是白白每秒被唤醒几十次。
+    if (!settings.enabled) return;
     scheduled = window.setTimeout(() => {
       scheduled = 0;
       // 总开关关着时什么都不做：这里原本无条件 injectButton()，会把
@@ -1006,6 +1146,8 @@ async function main(): Promise<void> {
   window.addEventListener('resize', () => {
     window.clearTimeout(resizeTimer);
     resizeTimer = window.setTimeout(() => {
+      // 关着时布局 class 已经撤掉，再跑 applyResponsiveLayout 会把它们加回去
+      if (!settings.enabled) return;
       const nowDesktop = isDesktop();
       const nowCompact = window.innerWidth < NAV_COMPACT_MAX;
       if (nowDesktop !== wasDesktop) {
