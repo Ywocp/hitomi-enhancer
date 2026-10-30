@@ -24,9 +24,22 @@ Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过�
 
 ```bash
 npm run build
-"/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" --pack-extension="D:\\path\\to\\dist" --no-message-box
-# 生成 dist.crx + dist.pem（dist.pem 是私钥，务必留在 .keys/ 且不要提交；同一个 pem 才能保持扩展 ID 不变）
+# 1) crx：先复制到 release 目录再打包，打完删掉 _metadata/
+cp -r dist/. release/hitomi-enhancer-<ver>/ && rm -rf release/hitomi-enhancer-<ver>/_metadata
+MSEDGE="/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+"$MSEDGE" --pack-extension="D:\\File\\WorkBuddy\\hitomi扩展\\release\\hitomi-enhancer-<ver>" \
+  --pack-extension-key="D:\\File\\WorkBuddy\\hitomi扩展\\.keys\\hitomi-enhancer.pem" --no-message-box
+# 产物是 release/hitomi-enhancer-<ver>.crx（同目录的 .pem 不用，私钥已在 .keys/）
+
+# 2) zip：仓库自带的零依赖打包器（本机没有 zip CLI，也不许用 PowerShell 5.1）
+node tools/make-zip.cjs release/hitomi-enhancer-<ver> release/hitomi-enhancer-<ver>.zip
 ```
+
+两个要点：
+- **打包前先关掉调试用的 Edge**。`--pack-extension` 在目标 crx 被别的进程持有时只报
+  「无法替换 crx 文件。请检查该文件是否正在使用中」而**不生成任何文件**——很容易被误读成「打包成功但没输出」。
+- `make-zip.cjs` 输出的是**平铺结构**（`manifest.json` 在根，没有外层目录）。Chrome 装 zip 要求这样；
+  带一层 `hitomi-enhancer-0.7.0/` 目录会装不上。
 
 Edge / Chrome 现在默认拒绝安装第三方商店外的 crx（会提示「无法从此网站添加到浏览器」），
 测试机上需要把 `dist/` 直接「加载解压缩的扩展」，或者用企业策略 `ExtensionInstallForcelist` 白名单。
@@ -827,6 +840,14 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
 100. **断言里不要写英文原文**（v0.7.0）。面板文案会被翻译流程改写成中文，
     `sitNavLinks.indexOf('Languages') >= 0` 这种断言等于把「翻译开着」判成失败。
     要验的是结构（条数、非空、`display`、几何），不是具体文案。
+101. **`--pack-extension` 在 crx 被占用时静默不产出**（v0.7.0）。调试实例还开着就打包，只打印一行
+    「无法替换 crx 文件。请检查该文件是否正在使用中」，然后**什么文件都不生成** ——
+    很容易被误读成「打包成功了、文件在别处」。正确顺序：先用 CDP 发 `Browser.close` 关掉调试实例，
+    再打包。
+102. **本机没有 `zip` CLI，PowerShell 5.1 也被禁用**（v0.7.0）。`Compress-Archive` 那条老路子走不通，
+    改用仓库自带的 `tools/make-zip.cjs`（Node zlib 手写 local header + central directory）。
+    它输出**平铺结构**（`manifest.json` 在根、无外层目录）—— 带外层目录的 zip Chrome 装不上。
+    顺带：`.mjs` 里不能用 `require`，所以这个工具写成 `.cjs`。
 
 ## 调试工具
 
@@ -839,6 +860,7 @@ node tools/cdp.mjs eval-sw "expr"        # 在扩展 SW 内执行（需 CDP_EXT=
 node tools/cdp.mjs load-ext <绝对路径>    # 加载未打包扩展（绕开 --load-extension 限制）
 node tools/e2e.mjs 390 844 <url>         # 单会话视口 + 导航 + 断言（E2E_EXPR）
 node tools/layout-probe.mjs [url]        # 13 个宽度下的顶栏 / 容器几何与溢出检查
+node tools/make-zip.cjs <源目录> <输出>   # 零依赖 ZIP（平铺结构，manifest.json 在根）
 ```
 
 启动调试实例：
