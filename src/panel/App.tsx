@@ -31,7 +31,8 @@ export interface AppProps {
    * 顶栏导航项（tags / artists / series / characters / languages…）。
    *
    * 只有收拢态且开着 ui.navMerge 时非空 —— 那时顶栏的 nav 被 CSS 隐掉了，
-   * 这些链接唯一的入口就是这里。宽屏时传空数组，面板不显示这一块。
+   * 这些链接唯一的入口就是这里（顶栏的 ☰ 已被接管成面板开关）。
+   * 宽屏时传空数组，面板不显示这一块。
    */
   siteNav: { label: string; href: string }[];
   /**

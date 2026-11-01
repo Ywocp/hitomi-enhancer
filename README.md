@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.6.12**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.7.1**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -39,7 +39,7 @@ node tools/make-zip.cjs release/hitomi-enhancer-<ver> release/hitomi-enhancer-<v
 - **打包前先关掉调试用的 Edge**。`--pack-extension` 在目标 crx 被别的进程持有时只报
   「无法替换 crx 文件。请检查该文件是否正在使用中」而**不生成任何文件**——很容易被误读成「打包成功但没输出」。
 - `make-zip.cjs` 输出的是**平铺结构**（`manifest.json` 在根，没有外层目录）。Chrome 装 zip 要求这样；
-  带一层 `hitomi-enhancer-0.7.0/` 目录会装不上。
+  带一层 `hitomi-enhancer-0.7.1/` 目录会装不上。
 
 Edge / Chrome 现在默认拒绝安装第三方商店外的 crx（会提示「无法从此网站添加到浏览器」），
 测试机上需要把 `dist/` 直接「加载解压缩的扩展」，或者用企业策略 `ExtensionInstallForcelist` 白名单。
@@ -67,14 +67,20 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 - 顶栏吸顶悬浮（阅读页自动关闭，避免挤压画面）
 - **顶栏响应式收拢**：站点只在自己 768px 以下收拢，769–1060 是死区（导航与搜索区互相挤压、
   页面还出横向滚动条）。扩展补一个 **960px 断点**（`html.he-compact-nav`）：
-  导航折进汉堡、`.drop-button` 露出、「增强」按钮跟着挂到汉堡之后、搜索区换到第二行并铺满宽度
-- **站内导航并入面板（v0.7.0，`ui.navMerge` 默认开）**：收拢态下把站点顶栏的
+  导航折进汉堡、`.drop-button` 露出、搜索区换到色块外的第二行并整宽铺开。
+  **深蓝色块只画第一行**——原站的 `.navbar` 写死 `height:40px`，搜索区 `.header-table`
+  靠 `float:right` 溢出到色块外面，所以扩展只给 `.header-table` 加
+  `float:none;clear:both`，绝不把 `.navbar` 改成 flex（那会把色块撑成两行、压住搜索框）
+- **站内导航并入面板（v0.7.0 起，`ui.navMerge` 默认开）**：收拢态下把站点顶栏的
   Languages / Tags / Artists / Series / Characters 这些链接搬进设置面板顶部（`.sitenav`），
-  顶栏的 `nav` **和** `.drop-button` 一起隐掉（`html.he-nav-merged`），
-  窄屏就只剩 logo + 「增强」+ 搜索框一行，不再有「点 ☰ 才看到导航」这一层。
+  顶栏的 `nav` 隐掉（`html.he-nav-merged`），窄屏只剩 logo + ☰ + 搜索框。
   面板里存的是 `{label, href}` 数据而不是搬真实 DOM 节点：面板是 Shadow DOM 里的 Preact 树，
   搬节点会让站点自己的事件绑定与 `:hover` 规则一起失效，而且每次 render 都会重挂子节点。
   关掉这个开关就退回「汉堡 + 下拉」的老行为（工具栏面板里可切）
+- **☰ 就是面板入口（v0.7.1）**：收拢态不再插「增强」文字按钮，改成接管站点原版的三条横杠
+  （`.drop-button`，38×28）。用**捕获阶段** `click` + `stopPropagation` 掐掉站点「展开空 nav」
+  的原生行为，只留 `togglePanel()`；宽屏或关总开关时用 `releaseDropButton()` 还回去。
+  抽屉的外部点击关闭要显式排除 ☰，否则「先开再关」表现为点了没反应
 - **搜索框补背景（v0.7.0）**：站点 `search.css` 里 `#query-input` **完全没有** `background` /
   `color` / `border` 声明，只有 padding/width/height。桌面下它继承深色底看不出问题，
   收拢态第二行 + 移动端 WebView 里就成了「白字浮在深蓝图块上」，看起来像没有背景。
@@ -848,6 +854,22 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
     改用仓库自带的 `tools/make-zip.cjs`（Node zlib 手写 local header + central directory）。
     它输出**平铺结构**（`manifest.json` 在根、无外层目录）—— 带外层目录的 zip Chrome 装不上。
     顺带：`.mjs` 里不能用 `require`，所以这个工具写成 `.cjs`。
+103. **顶栏色块不能被 flex 撑高**（v0.7.1）。原站的 `.navbar` 是写死 `height:40px` 的深蓝色块，
+    搜索区 `.header-table` 虽然 DOM 上是它的子节点，却靠 `float:right` + 自身 40px 高度
+    **溢出到色块外面**（实测 `.navbar` rect 高 40、`scrollHeight` 80，`.header-table` 的 `top=40`）。
+    也就是说「原版顶栏本来就不包搜索框」。v0.7.0 把 `.navbar` 改成 `display:flex` 去排第二行，
+    色块随之被撑到 82px，手机上一整块深蓝压住搜索框 —— 这是用户报的那个 bug。
+    正确写法：`.navbar` 保持 `block` + 40px 不动，只给 `.header-table` 加
+    `float:none;clear:both;display:block;width:auto`，让它落到两个 float 之下、整宽铺开，
+    同时**仍然留在 .navbar 内部溢出**，于是色块只画第一行。
+104. **页面 hidden 时 `resize` 根本不派发**（v0.7.1）。verify 中途只要有一次新开标签
+    （扩展页 / popup 用例 / 站点自己弹的窗口）抢走激活态，被测页就变成 `hidden`，
+    此后 `Emulation.setDeviceMetricsOverride` 改了宽度也**不会触发 resize** ——
+    `applyResponsiveLayout()` 不跑，`he-compact-nav` / `he-fluid` 停在上一档，
+    断言读到的几何全是旧宽度的，表现为「921px 收拢态断言莫名失败、单跑却通过」。
+    修法：`setWidth()` 每次先发 `Page.bringToFront` + `Emulation.setFocusEmulationEnabled`。
+    另外 `Browser.getWindowForTarget` 对 `edge://sync-confirmation-dialog/` 这类特殊窗口
+    一律返回 `Browser window not found`，别拿它判断「浏览器窗口多大」。
 
 ## 调试工具
 

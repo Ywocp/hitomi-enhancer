@@ -54,9 +54,9 @@ let pageTags: PageTag[] = [];
 /**
  * 顶栏导航项（languages / tags / artists / series / characters…）。
  *
- * 收拢态（< NAV_COMPACT_MAX）站点把整个 nav 藏进 ☰ 下拉，而我们的「增强」按钮、
- * 搜索框、导航三样要挤在一行里。开了 ui.navMerge 就把这些链接搬进侧栏面板，
- * 顶栏只留 logo + 按钮 + 搜索框，窄屏不再有第二层折叠菜单。
+ * 收拢态（< NAV_COMPACT_MAX）站点把整个 nav 藏进 ☰ 下拉。开了 ui.navMerge 就把这些
+ * 链接搬进侧栏面板，☰ 则改当我们面板的开关（见 hijackDropButton）—— 顶栏只留
+ * logo + ☰ + 搜索框，窄屏不再有「点 ☰ 才看到 tags/artists」这一层。
  *
  * 存 {label, href} 而不是直接搬 DOM 节点：面板是 Shadow DOM 里的 Preact 树，
  * 搬真实节点会让站点自己的事件绑定与 :hover 规则一起失效，而且面板每次 render
@@ -116,9 +116,15 @@ body.he-sticky .navbar{position:sticky;top:0;z-index:900}
 html.he-fluid .navbar,html.he-fluid .container{max-width:none;width:auto}
 /* 顶栏收拢：站点只在 768px 以下收拢，769–1060 是死区（nav 与搜索区互相挤压 + 出横向滚动条）。
    这里补一个 960px 断点，行为对齐站点自己的窄屏方案：nav 藏起来、.drop-button 露出来、
-   搜索区换到第二行。用 flex 而不是 float —— 站点的 .header-table/.drop-button 都是 float:right，
-   要它们换行必须 clear，而 clear 会连带影响 sticky；flex 里 order + 100% 宽度更干净。 */
-html.he-compact-nav .navbar{display:flex;flex-wrap:wrap;align-items:center;height:auto;min-height:40px;max-width:none;width:auto;padding:4px 8px;box-sizing:border-box;position:relative;background-size:auto 100%;background-repeat:repeat-x}
+   搜索区换到第二行。
+
+   ⚠️ 关键：**不能**把 .navbar 改成 flex 容器去排第二行。原站里 .navbar 是写死 height:40px
+   的色块（背景 #30425f + 一张 repeat-x 图块），而搜索区 .header-table 虽然 DOM 上是它的子节点，
+   却因为 float:right + 40px 的自身高度**溢出到色块外面**（实测 .navbar rect 高 40、
+   scrollHeight 80，.header-table 的 y=40）。也就是说「原版顶栏本来就没有包裹搜索框」。
+   v0.7.0 用 flex 把它拉了进来，色块随之被撑到 82px，手机上一整块深蓝压住搜索框 —— 这是错的。
+   所以这里保持 .navbar 的 block/40px 不动，只把 .header-table 显式 float 到下一行。 */
+html.he-compact-nav .navbar{max-width:none;width:auto;background-size:auto 100%;background-repeat:repeat-x}
 /* 收拢态还必须解掉站点「@media (min-width:768px){.container{width:1060px}}」那把锁，
    否则 769–1060 之间容器仍是 1060，页面继续出横向滚动条。 */
 html.he-compact-nav .container{width:auto;max-width:none;margin:0}
@@ -126,22 +132,28 @@ html.he-compact-nav body.he-sticky .navbar{position:sticky;top:0}
 html.he-compact-nav .navbar nav{display:none}
 html.he-compact-nav .navbar nav.active{display:block;position:absolute;top:100%;left:0;right:0;margin:0;padding:6px 12px;z-index:99999;background:#29313d;border-radius:0 0 3px 3px}
 html.he-compact-nav .navbar nav.active ul li{display:block}
-html.he-compact-nav .navbar .drop-button{display:block;float:none;margin:0 0 0 auto}
-/* 导航并入面板（ui.navMerge）：收拢态连 ☰ 下拉也不要了 —— 四个导航链接已经搬到侧栏，
-   顶栏只留 logo + 增强按钮 + 搜索框，窄屏不会再有「点 ☰ 才看到 tags/artists」这一层。
-   这里同时压掉站点自己的 .drop-button（它唯一的作用就是展开那个 nav）。 */
-html.he-nav-merged .navbar nav{display:none !important}
-html.he-nav-merged .navbar .drop-button{display:none !important}
-html.he-compact-nav .navbar .header-table{float:none;display:flex;align-items:center;gap:8px;order:9;width:100%;margin:4px 0 0;padding:0;box-sizing:border-box}
-/* 站点用 display:table-cell + width:100% 让输入框吃满剩余宽度；收拢态父级变成 flex，
-   这里改成 flex:1，否则 table-cell 在没有 table 包裹时会按内容宽度塌缩。 */
-html.he-compact-nav .navbar .header-table .search-input{display:block;flex:1 1 auto;min-width:0;width:auto}
+/* ☰ 在 769–960 之间站点自己是藏起来的（它只在 768 以下显示），这里补上。
+   保持站点的 float:right —— 正是它让搜索区被挤到色块外的第二行，见上面那段说明。 */
+html.he-compact-nav .navbar .drop-button{display:block;float:right}
+/* 搜索区换行：float:none + clear:both 让它落到两个 float（logo / ☰）之下、整宽铺开。
+   关键在于**它仍然留在 .navbar 内部并溢出**（.navbar 写死 40px、overflow 可见），
+   所以深蓝色块只画第一行，搜索行落在色块外面 —— 与用户要的「原版顶栏不包搜索框」一致。
+   千万别改成给 .navbar 加 flex：那会把色块撑成两行高，整块深蓝压住搜索框（v0.7.0 的错）。 */
+html.he-compact-nav .navbar .header-table{float:none;clear:both;display:block;width:auto;margin:0;padding:0 8px 4px;box-sizing:border-box}
+/* 父级不再是 table，table-cell 会按内容宽度塌缩；改回 block + 100% 让它吃满一行。 */
+html.he-compact-nav .navbar .header-table .search-input{display:block;width:100%;box-sizing:border-box}
 html.he-compact-nav .navbar .header-table #query-input{width:100%;box-sizing:border-box}
-html.he-compact-nav .navbar .header-table #search-button{flex:0 0 auto;margin-left:0}
+html.he-compact-nav .navbar .header-table #search-button{display:inline-block;margin-left:0}
+/* 导航并入面板（ui.navMerge）：收拢态 nav 整块隐掉 —— 四个导航链接已经搬到侧栏，
+   顶栏只留 logo + ☰ + 搜索框，窄屏不再有「点 ☰ 才看到 tags/artists」这一层。
+   ☰ 本身**不能**压掉：它被接管成面板入口（见 hijackDropButton），
+   是收拢态唯一够大的点击目标，也是用户明确要求的「原版三条横杠」。 */
+html.he-nav-merged .navbar nav{display:none !important}
+html.he-nav-merged .navbar .drop-button{cursor:pointer}
 /* 搜索框背景：站点的 search.css 里 #query-input 只有 line-height/padding/width/height/box-sizing，
-   **完全没有 background / color / border 声明**。桌面下它继承站点 body 的深色底看不出问题，
-   安卓 WebView + 收拢态下父级背景是 .navbar 的 #30425f 图块，输入框就成了「白字浮在深蓝上」，
-   看起来像没有背景。这里补最小的一套：白底 + 深色字 + 1px 边框 + 圆角。 */
+   **完全没有 background / color / border 声明**。桌面下它继承站点 body 的浅色底看不出问题，
+   而收拢态它正好压在 .navbar 的 #30425f 色块边缘上，白字浮在深蓝上就像「没有背景」。
+   这里补最小的一套：白底 + 深色字 + 1px 边框 + 圆角。 */
 .navbar .header-table #query-input,.navbar .header-table #search-button{background:#fff;border:1px solid #cfd6e2;border-radius:2px;color:#30425f}
 .navbar .header-table #query-input::placeholder{color:#8a94a6}
 .navbar .header-table #query-input:focus{outline:none;border-color:#53617b}
@@ -426,17 +438,56 @@ function injectButton(): void {
   li.appendChild(a);
 
   if (mobile) {
-    // 收拢态下 .navbar 是 flex 容器（见 injectPageStyle 的 he-compact-nav 规则），
-    // 所以这里不用 float:right，交给 flex 排序；margin-left:auto 会把它顶到右侧。
-    li.style.cssText = 'display:block;margin:0 0 0 4px;';
-    a.style.cssText = 'display:block;padding:0 8px;font-size:13px;line-height:28px;color:#fff;';
-    drop!.after(li);
-  } else {
-    // 桌面端必须留在 ul 的正常流里：float:right 会脱离 nav，侵占右侧搜索区
-    navUl!.appendChild(li);
-    li.style.cssText = 'display:inline-block;';
-    a.style.cssText = 'padding:0 12px;line-height:40px;color:#fff;text-decoration:none;display:block;';
+    // 收拢态下按钮不插了：站点原版的 ☰ 已经被接管成面板入口（hijackDropButton），
+    // 顶栏 40px 高、右侧还有搜索按钮，再塞一个中文字条会挤成一团。
+    hijackDropButton(drop!);
+    return;
   }
+  // 宽屏：恢复站点原版 ☰ 的行为，别让上一轮收拢时装的接管函数留在上面
+  releaseDropButton();
+  navUl!.appendChild(li);
+  li.style.cssText = 'display:inline-block;';
+  a.style.cssText = 'padding:0 12px;line-height:40px;color:#fff;text-decoration:none;display:block;';
+}
+
+/**
+ * 收拢态把站点原版的 ☰（三条横杠）接管成面板入口。
+ *
+ * 为什么不用自己那枚「增强」文字按钮：手机上顶栏只有 40px 高、右侧还要留搜索按钮，
+ * 再塞一个中文字条会挤成一团；而且用户的原话是「要原版那三条横杠的按钮展开」——
+ * ☰ 是站点自己的视觉语言，38×28 也天然适合手指点。
+ *
+ * 接管必须抢在站点自己的 click 之前：站点在 .drop-button 上绑了「展开 nav」的处理，
+ * 而收拢 + navMerge 时 nav 已经搬进面板，展开它只会得到一条空下拉。用捕获阶段
+ * + stopPropagation 把原生行为掐掉，只留我们的 togglePanel。
+ */
+let hijackedDrop: HTMLElement | null = null;
+let hijackHandler: ((e: MouseEvent) => void) | null = null;
+
+/** 宽屏 / 关总开关时把 ☰ 还给站点 */
+function releaseDropButton(): void {
+  if (hijackedDrop && hijackHandler) {
+    hijackedDrop.removeEventListener('click', hijackHandler, true);
+    hijackedDrop.style.cursor = '';
+    delete hijackedDrop.dataset.hePanel;
+  }
+  hijackedDrop = null;
+  hijackHandler = null;
+}
+
+function hijackDropButton(drop: HTMLElement): void {
+  if (hijackedDrop === drop) return;
+  releaseDropButton();
+  hijackedDrop = drop;
+  hijackHandler = (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    togglePanel(drop);
+  };
+  drop.dataset.hePanel = '1';
+  drop.style.cursor = 'pointer';
+  // 捕获阶段：站点的冒泡监听还没轮到就被拦下
+  drop.addEventListener('click', hijackHandler, true);
 }
 
 // ---------- 下载按钮接管 / 进度 ----------
@@ -909,6 +960,8 @@ function teardownExtension(): void {
   });
 
   // 6) 根级 class 与调试观测点
+  // ☰ 的接管也要还回去：否则关掉扩展后三条横杠点了没反应（站点自己的下拉打不开）
+  releaseDropButton();
   html.classList.remove('he-reading', 'he-compact-nav', 'he-fluid', 'he-nav-merged');
   document.body.classList.remove('he-sidebar-on', 'he-sticky');
   pageTags = [];
@@ -1224,6 +1277,8 @@ async function main(): Promise<void> {
       if (nowCompact !== wasCompact || nowDesktop !== wasCompact) {
         wasCompact = nowCompact;
         applyResponsiveLayout();
+        // injectButton 同时负责「按钮 ↔ ☰ 接管」的换手：跨过断点时必须重跑一次，
+        // 否则从收拢拉宽后 ☰ 还挂着我们的捕获监听，站点自己的下拉就永远打不开。
         injectButton();
       }
       applyResponsiveLayout();
@@ -1240,6 +1295,9 @@ async function main(): Promise<void> {
       if (sidebarEl && path.includes(sidebarEl)) return;
       const btn = document.getElementById(BTN_ID);
       if (btn && path.includes(btn)) return;
+      // ☰ 是收拢态的入口，点它属于「开/关」而不是「点到外面」——
+      // 不排除的话 togglePanel 先开、这条再关，表现为点了没反应。
+      if (hijackedDrop && path.includes(hijackedDrop)) return;
       drawerOpen = false;
       applySidebarLayout();
       paint();
