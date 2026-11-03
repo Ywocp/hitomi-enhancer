@@ -87,7 +87,7 @@ export function App() {
   const quickToggles = quickIds.map((id) => TOOLBAR_TOGGLES.find((t) => t.id === id)!);
 
   return (
-    <div class="pop">
+    <div class={`pop${s.ui.showHints ? '' : ' no-hints'}`}>
       <button class={s.enabled ? 'master on' : 'master'} onClick={toggleMaster} title="总开关：关闭后页面上所有注入物都会被撤掉">
         <span class="dot" />
         <span class="txt">
@@ -111,7 +111,7 @@ export function App() {
           <button class="row" key={t.id} title={t.hint} onClick={() => toggleQuick(t.id)} disabled={busy !== ''}>
             <span class="txt">
               <span class="t1">{t.label}</span>
-              <span class="t2">{t.hint}</span>
+              <span class="t2 hint-desc">{t.hint}</span>
             </span>
             <Switch on={t.get(s)} />
           </button>
@@ -129,7 +129,7 @@ export function App() {
 
       {s.bridge.enabled ? (
         <>
-          <div class="hint">注入位置</div>
+          <div class="hint hint-desc">注入位置</div>
           <div class="seg">
             <button
               class={s.bridge.inject === 'detail' ? 'on' : ''}
@@ -147,7 +147,7 @@ export function App() {
             </button>
           </div>
 
-          <div class="hint">解析出唯一结果时</div>
+          <div class="hint hint-desc">解析出唯一结果时</div>
           <div class="seg">
             <button
               class={s.bridge.autoJump ? 'on' : ''}
@@ -165,7 +165,7 @@ export function App() {
             </button>
           </div>
 
-          <div class="hint">跳转时的语言视图</div>
+          <div class="hint hint-desc">跳转时的语言视图</div>
           <div class="seg">
             <button
               class={s.bridge.language === 'chinese' ? 'on' : ''}

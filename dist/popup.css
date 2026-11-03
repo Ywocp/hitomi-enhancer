@@ -241,6 +241,8 @@ body {
   background: #29313e;
 }
 
+.no-hints .hint-desc{display:none}
+
 .hint {
   padding: 8px 14px 0;
   color: var(--he-sub);

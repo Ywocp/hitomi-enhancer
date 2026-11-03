@@ -14,7 +14,7 @@
  */
 import { DEFAULT_SETTINGS, type GalleryData, type Settings } from '../shared/types';
 import { clamp, loadSettings } from '../shared/settings';
-import { READER_ENTRY_SELECTOR, entryStartIndex } from '../shared/reader-entry';
+import { READER_ENTRY_SELECTOR, entryStartIndex, isPagerAnchor } from '../shared/reader-entry';
 import { hasWarm } from './preload';
 
 const ROOT_CLASS = 'he-reader';
@@ -1077,7 +1077,8 @@ function onDocClick(e: MouseEvent): void {
   if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   const target = e.target as Element | null;
   const a = target?.closest?.(ENTRY_SELECTOR) as HTMLAnchorElement | null;
-  if (!a) return;
+  // 分页条（详情页缩略图网格的 1/2/3/4）不是阅读入口，必须放行给站点自己翻页
+  if (!a || isPagerAnchor(a)) return;
   // 先拦下来：这一步不能有条件，否则站点会在冒泡阶段把 location 改掉
   e.preventDefault();
   e.stopPropagation();
@@ -1126,6 +1127,8 @@ export function hookReadOnline(on: boolean): void {
   //  - `data-he-reader-pending` = 接管生效但数据还在路上（CSS 给 progress 光标）
   const ready = on && hasGallery();
   for (const a of document.querySelectorAll<HTMLAnchorElement>(ENTRY_SELECTOR)) {
+    // 分页条不归我们管：既不标「已接管」，也别给它 progress 光标
+    if (isPagerAnchor(a)) continue;
     if (ready) a.dataset.heReaderHooked = '1';
     else delete a.dataset.heReaderHooked;
     if (on && !ready) a.dataset.heReaderPending = '1';

@@ -83,6 +83,7 @@ export function normalizeSettings(raw: unknown): Settings {
   }
   merged.adblock.subsUpdatedAt = Math.max(0, Number(merged.adblock.subsUpdatedAt) || 0);
   merged.ui.navMerge = merged.ui.navMerge !== false;
+  merged.ui.showHints = merged.ui.showHints !== false;
   // 三个枚举走白名单：导入的 JSON 可能带任意字符串，落到 content 侧会变成静默失效
   if (merged.bridge.inject !== 'detailList') merged.bridge.inject = 'detail';
   merged.bridge.autoJump = merged.bridge.autoJump === true;

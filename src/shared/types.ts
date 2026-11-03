@@ -182,6 +182,12 @@ export interface Settings {
     sidebarOpen: boolean;
     /** 收拢态把顶栏的 languages / tags / artists / characters 并入面板。站点只在 768px 以下收拢，769–1060 是死区 */
     navMerge: boolean;
+    /**
+     * 显示功能说明（设置面板 / 工具栏面板 / 设置页里每项下面的解释文字）。
+     * 为什么做成开关：说明文字占的纵向空间比开关本身还多，熟手看几十遍之后只想看控件本身。
+     * 只隐藏**静态说明**（.hint-desc），错误提示、空状态、进度这类动态文案不受影响 —— 关掉说明不该让人看不到「同步失败」。
+     */
+    showHints: boolean;
   };
   /** 工具栏面板（点扩展图标弹出的 popup）。为什么单独一层：页内侧栏只能管「当前页面」，而总开关、广告拦截、翻译开关这些是全局的 */
   toolbar: {
@@ -240,7 +246,7 @@ export const DEFAULT_SETTINGS: Settings = {
     subsUpdatedAt: 0,
   },
   reader: { mode: 'scroll', fit: 'page', preload: 10, shortcuts: true },
-  ui: { sidebarOpen: true, navMerge: true },
+  ui: { sidebarOpen: true, navMerge: true, showHints: true },
   toolbar: { quick: ['adblock', 'translateUi', 'translateTags', 'seamless', 'readerOverlay'] },
   bridge: { enabled: true, inject: 'detail', autoJump: false, language: 'chinese' },
 };
@@ -304,6 +310,13 @@ export const TOOLBAR_TOGGLES: ToolbarToggle[] = [
     hint: '收拢态把 languages / tags / artists / characters 收进侧栏',
     get: (s) => s.ui.navMerge,
     set: (s, on) => ({ ...s, ui: { ...s.ui, navMerge: on } }),
+  },
+  {
+    id: 'showHints',
+    label: '显示功能说明',
+    hint: '面板 / 工具栏 / 设置页里每项下面的解释文字',
+    get: (s) => s.ui.showHints,
+    set: (s, on) => ({ ...s, ui: { ...s.ui, showHints: on } }),
   },
   {
     id: 'filter',

@@ -15,6 +15,25 @@ export const READER_ENTRY_SELECTOR = [
   '.thumbnail-container a',
 ].join(', ');
 
+/**
+ * 这个 <a> 是不是「分页条」，不该被当成阅读入口。
+ *
+ * 为什么必须单独判一次：大图集的详情页把缩略图网格分页显示，分页条
+ * `div.gallery-preview > div.simplePagerContainer > ul.simplePagerNav > li > a[href="#2"]`
+ * **就长在 .gallery-preview 里面**，于是被 `ENTRY_SELECTOR` 的 `.gallery-preview a` 命中。
+ * 点「2」本该把缩略图网格翻到第 2 组，被接管后走 `entryStartIndex()` 拿到列表下标 1，
+ * 变成「打开阅读器并跳到第 2 页」—— 用户看到的就是「点页码直接跳进滚动阅读」。
+ *
+ * 判据用两条，任一成立即认定是分页条：
+ *  - 在分页控件里（站点用 ul.simplePagerNav / 通用 .pagination、.pager）；
+ *  - href 是纯锚点（`#2`）且不含图片 —— 真正的缩略图链接都是 `/reader/<id>.html#N` 且内部有 <img>。
+ */
+export function isPagerAnchor(a: Element): boolean {
+  if (a.closest('.simplePagerNav, .simplePagerContainer, .pagination, .pager')) return true;
+  const href = a.getAttribute('href') ?? '';
+  return href.startsWith('#') && a.querySelector('img') === null;
+}
+
 /** 缩略图在第几张 → 作为阅读起始页。只有「列表里的缩略图」才带页码 */
 export function entryStartIndex(a: Element): number {
   const list = a.closest('ul, ol');

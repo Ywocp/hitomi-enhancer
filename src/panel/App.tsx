@@ -590,7 +590,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
 
   return (
     <div
-      class={props.mode === 'embedded' ? 'panel embedded' : 'panel drawer'}
+      class={`${props.mode === 'embedded' ? 'panel embedded' : 'panel drawer'}${s.ui.showHints ? '' : ' no-hints'}`}
       style={props.mode === 'drawer' && props.position ? { top: `${props.position.top}px`, left: `${props.position.left}px` } : undefined}
     >
       <div class="hd">
@@ -680,7 +680,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
             <span class="dash">—</span>
             <NumField value={s.filter.maxPages} min={0} max={9999} onChange={(v) => patchFilter('maxPages', v)} />
           </div>
-          <div class="hint">0 表示不限。页数未知的作品不会被过滤，页数一到位就立即按区间裁剪。</div>
+          <div class="hint hint-desc">0 表示不限。页数未知的作品不会被过滤，页数一到位就立即按区间裁剪。</div>
 
           <div class="row between">
             <span class="lbl">全部被过滤时自动下一页</span>
@@ -915,7 +915,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                     ) : null}
                   </div>
                 )}
-                <div class="hint">{L.note}；支持 <code>a &amp; b</code> 与 <code>a | b</code>。</div>
+                <div class="hint hint-desc">{L.note}；支持 <code>a &amp; b</code> 与 <code>a | b</code>。</div>
               </div>
             );
           })}
@@ -924,7 +924,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
             <span class="lbl">点标签打开它的画廊列表</span>
             <Toggle checked={s.highlight.chipOpen} onChange={(v) => patchHighlight('chipOpen', v)} />
           </div>
-          <div class="hint">
+          <div class="hint hint-desc">
             {s.highlight.chipOpen
               ? '已开启：点尾部 × 才从本栏移除。'
               : '关闭时点一下 chip 就从本栏移除（默认行为）。'}
@@ -944,13 +944,13 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
             <span class="lbl">展开被省略的标签</span>
             <Toggle checked={s.enhance.expandTags} onChange={(v) => patchEnhance('expandTags', v)} />
           </div>
-          <div class="hint">站点默认从第 11 个标签起隐藏。关闭时在卡片末尾显示「展开 +N」按钮（只有真的藏了标签才显示）；开启后直接摊开，不再需要点。</div>
+          <div class="hint hint-desc">站点默认从第 11 个标签起隐藏。关闭时在卡片末尾显示「展开 +N」按钮（只有真的藏了标签才显示）；开启后直接摊开，不再需要点。</div>
 
           <div class="row between">
             <span class="lbl">列表显示总页数</span>
             <Toggle checked={s.enhance.showPages} onChange={(v) => patchEnhance('showPages', v)} />
           </div>
-          <div class="hint">按需请求作品元数据（懒加载，滚动到可见才取），每页最多额外 25 个请求。</div>
+          <div class="hint hint-desc">按需请求作品元数据（懒加载，滚动到可见才取），每页最多额外 25 个请求。</div>
 
           <div class="row between">
             <span class="lbl">列表点画廊在新标签页打开</span>
@@ -959,19 +959,19 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               onChange={(v) => patchEnhance('openGalleryInNewTab', v)}
             />
           </div>
-          <div class="hint">封面和标题都算。打开后左键点卡片里的作品链接会新开一个标签页，不再顶掉当前列表。</div>
+          <div class="hint hint-desc">封面和标题都算。打开后左键点卡片里的作品链接会新开一个标签页，不再顶掉当前列表。</div>
 
           <div class="row between">
             <span class="lbl">非搜索页显示选页器</span>
             <Toggle checked={s.enhance.pageJump} onChange={(v) => patchEnhance('pageJump', v)} />
           </div>
-          <div class="hint">在分页条插入页码输入框，回车直达。</div>
+          <div class="hint hint-desc">在分页条插入页码输入框，回车直达。</div>
 
           <div class="row between">
             <span class="lbl">无缝加载（滚到底部自动加载下一页）</span>
             <Toggle checked={s.enhance.seamless} onChange={(v) => patchEnhance('seamless', v)} />
           </div>
-          <div class="hint">替代原来的滚轮快滑翻页；列表页滚到接近底部时自动抓取下一页并追加。</div>
+          <div class="hint hint-desc">替代原来的滚轮快滑翻页；列表页滚到接近底部时自动抓取下一页并追加。</div>
           <div class="row between">
             <span class="lbl">自动加载页数</span>
             <NumField
@@ -981,7 +981,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               onChange={(v) => patchEnhance('seamlessPages', v)}
             />
           </div>
-          <div class="hint">
+          <div class="hint hint-desc">
             自动加载到第几页为止（1–50，默认 10，含当前这一页）。到达上限后列表末尾会出现「加载下一页」按钮，
             点一次多加载一页，不受这里限制。
           </div>
@@ -990,14 +990,14 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
             <span class="lbl">接管在线阅读</span>
             <Toggle checked={s.enhance.readerOverlay} onChange={(v) => patchEnhance('readerOverlay', v)} />
           </div>
-          <div class="hint">开启后用扩展的浮层阅读器替代站点原始阅读页，支持翻页 / 缩放 / 预加载。</div>
+          <div class="hint hint-desc">开启后用扩展的浮层阅读器替代站点原始阅读页，支持翻页 / 缩放 / 预加载。</div>
 
           <div class="sec">广告拦截<em>第三方整域</em></div>
           <div class="row between">
             <span class="lbl">屏蔽站点广告</span>
             <Toggle checked={s.adblock.enabled} onChange={(v) => patchAdblock('enabled', v)} />
           </div>
-          <div class="hint">
+          <div class="hint hint-desc">
             用 declarativeNetRequest 拦掉 hitomi.la 页面上所有第三方脚本 / 广告位，并清理已插入的占位节点。
             站内资源（hitomi.la 与图片 CDN）不受影响，切换后立即生效、无需刷新。
           </div>
@@ -1006,7 +1006,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
             <span class="lbl">叠加公用订阅清单</span>
             <Toggle checked={s.adblock.useSubscriptions} onChange={(v) => patchAdblock('useSubscriptions', v)} />
           </div>
-          <div class="hint">
+          <div class="hint hint-desc">
             复用 uBlock / AdBlock / AdGuard 那批公开订阅（EasyList、AdGuard Base、Peter Lowe），
             只取其中的域名规则——元素隐藏类规则 DNR 用不了。和上面的整域拦截叠加，能多拦站外跳转页与公共统计域。
           </div>
@@ -1047,7 +1047,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               </button>
             </div>
           </div>
-          <div class="hint">「整页」让一屏放得下完整一页（桌面端滑动阅读推荐）；「宽度」按栏宽铺满，长页需上下滚动。</div>
+          <div class="hint hint-desc">「整页」让一屏放得下完整一页（桌面端滑动阅读推荐）；「宽度」按栏宽铺满，长页需上下滚动。</div>
           <div class="row between">
             <span class="lbl">预加载页数</span>
             <NumField
@@ -1058,12 +1058,12 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               suffix="页"
             />
           </div>
-          <div class="hint">预加载前后各 N 页（1–50，默认 10）。数值越大越流畅、越费流量。</div>
+          <div class="hint hint-desc">预加载前后各 N 页（1–50，默认 10）。数值越大越流畅、越费流量。</div>
           <div class="row between">
             <span class="lbl">键盘快捷键</span>
             <Toggle checked={s.reader.shortcuts} onChange={(v) => patchReader('shortcuts', v)} />
           </div>
-          <div class="hint">← → 翻页，+ − 缩放，Esc 关闭，F 全屏。</div>
+          <div class="hint hint-desc">← → 翻页，+ − 缩放，Esc 关闭，F 全屏。</div>
         </div>
       ) : null}
 
@@ -1076,7 +1076,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               onChange={(v) => props.onPatch((p) => ({ ...p, translate: { ...p.translate, ui: v } }))}
             />
           </div>
-          <div class="hint">内置字典（Order by / Search / tags…），不走网络，即时生效。</div>
+          <div class="hint hint-desc">内置字典（Order by / Search / tags…），不走网络，即时生效。</div>
 
           <div class="row between">
             <span class="lbl">标签 / 画师 / 系列</span>
@@ -1085,7 +1085,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               onChange={(v) => props.onPatch((p) => ({ ...p, translate: { ...p.translate, tags: v } }))}
             />
           </div>
-          <div class="hint">按需翻译并本地缓存，同一标签只请求一次；鼠标悬停显示原文。</div>
+          <div class="hint hint-desc">按需翻译并本地缓存，同一标签只请求一次；鼠标悬停显示原文。</div>
 
           <div class="row between">
             <span class="lbl">作品标题</span>
@@ -1094,7 +1094,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               onChange={(v) => props.onPatch((p) => ({ ...p, translate: { ...p.translate, titles: v } }))}
             />
           </div>
-          <div class="hint">显示在原版标题下方；列表页最多处理当前页前 15 个卡片。</div>
+          <div class="hint hint-desc">显示在原版标题下方；列表页最多处理当前页前 15 个卡片。</div>
 
           <div class="sec">目标语言</div>
           <div class="seg">
@@ -1139,7 +1139,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               Google
             </button>
           </div>
-          <div class="hint">
+          <div class="hint hint-desc">
             自动 = Bing 优先，失败转 Google。Google 在部分网络下会要求人机验证（302），此时请用 Bing 或自备代理。
           </div>
 
@@ -1151,7 +1151,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               onChange={(v) => props.onPatch((p) => ({ ...p, translate: { ...p.translate, offlineDict: v } }))}
             />
           </div>
-          <div class="hint">
+          <div class="hint hint-desc">
             命中本地词库的标签直接显示中文，零网络请求；未命中才走在线机翻。词库约 1.5 万条，
             首次需手动更新一次，之后随扩展缓存长期可用。
           </div>
@@ -1194,11 +1194,11 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               onChange={(v) => props.onPatch((p) => ({ ...p, download: { ...p.download, archive: v ? 'zip' : 'none' } }))}
             />
           </div>
-          <div class="hint">
+          <div class="hint hint-desc">
             开启后不在下载列表里出现散图：后台静默取完全部图片，打包成单个
             <code>作品名.zip</code> 落盘。超大图集内存占用约等于作品总体积。
           </div>
-          <div class="hint">关闭时逐张落盘到 <code>下载/hitomi/&lt;作品名&gt;/001.webp</code>，重名覆盖。</div>
+          <div class="hint hint-desc">关闭时逐张落盘到 <code>下载/hitomi/&lt;作品名&gt;/001.webp</code>，重名覆盖。</div>
 
           <div class="row between">
             <span class="lbl">并发线程</span>
@@ -1209,7 +1209,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               onChange={(v) => props.onPatch((p) => ({ ...p, download: { ...p.download, concurrency: v } }))}
             />
           </div>
-          <div class="hint">
+          <div class="hint hint-desc">
             1–512。慢启动从 4 爬坡，贴住服务端限流线跑满带宽；遇到 503 自动减半并指数退避，不会丢单。
           </div>
 
@@ -1222,7 +1222,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               onChange={(v) => props.onPatch((p) => ({ ...p, download: { ...p.download, volumeMB: v } }))}
             />
           </div>
-          <div class="hint">
+          <div class="hint hint-desc">
             0 = 不分卷。设为 100–2048 时按体积切成 <code>作品名.part1.zip</code>、<code>.part2.zip</code>…
             卷内不拆分单个文件，适合几百页的大图集。
           </div>
@@ -1265,7 +1265,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               onChange={(v) => props.onPatch((p) => ({ ...p, download: { ...p.download, resume: v } }))}
             />
           </div>
-          <div class="hint">
+          <div class="hint hint-desc">
             重跑同一作品时跳过上次已成功的页，只补失败的；配合失败重试可续传被打断的大图集。
           </div>
 
@@ -1329,7 +1329,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
             style={{ display: 'none' }}
             onChange={importConfig}
           />
-          <div class="hint">导出文件名带日期；导入会整体覆盖当前配置，旧版 0.1.x 配置也能迁移。</div>
+          <div class="hint hint-desc">导出文件名带日期；导入会整体覆盖当前配置，旧版 0.1.x 配置也能迁移。</div>
 
           <div class="sec">云同步</div>
           <div class="row between">
@@ -1338,15 +1338,28 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               打开设置页
             </button>
           </div>
-          <div class="hint">
+          <div class="hint hint-desc">
             在独立标签页里配置 WebDAV 或百度网盘，同步「设置 + 三个标签栏 + 自动翻译的标签译文」。工具栏图标不能做弹窗，否则总开关就失效了。
+          </div>
+
+          <div class="sec">界面<em>看板</em></div>
+          <div class="row between">
+            <span class="lbl">显示功能说明</span>
+            <Toggle
+              checked={s.ui.showHints}
+              onChange={(v) => props.onPatch((prev) => ({ ...prev, ui: { ...prev.ui, showHints: v } }))}
+            />
+          </div>
+          <div class="hint hint-desc">
+            关闭后设置面板、工具栏面板、设置页里每项功能下面的解释文字都会隐藏，只留开关本身。
+            错误提示、空状态、进度这类动态文案不受影响 —— 关说明不该让人看不到「同步失败」。
           </div>
 
           <div class="sec">维护</div>
           <button class="btn danger" onClick={() => props.onReplace(structuredClone(DEFAULT_SETTINGS))}>
             恢复默认设置
           </button>
-          <div class="hint">只重置设置，不清空标签与标题的翻译缓存。</div>
+          <div class="hint hint-desc">只重置设置，不清空标签与标题的翻译缓存。</div>
 
           {cfgMsg ? <div class="hint">{cfgMsg}</div> : null}
         </div>
@@ -1418,7 +1431,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                 {picking === addTarget ? '拾取已开启：去点网页标签' : '改为从网页上拾取'}
               </button>
             </div>
-            <div class="hint">
+            <div class="hint hint-desc">
               点一下即加入，再点一下移除。同一标签只会保存在一栏里。桌面端也可以直接把网页上的标签拖进任意一栏。
             </div>
           </div>

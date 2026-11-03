@@ -11,7 +11,7 @@
  * 真正的决策（开浮层 / 退回原生）由主脚本做 —— 主脚本一就绪就会把
  * `__heReaderMainReady` 置位，本拦截器随即退场，不会和主脚本抢事件。
  */
-import { READER_ENTRY_SELECTOR } from '../shared/reader-entry';
+import { READER_ENTRY_SELECTOR, isPagerAnchor } from '../shared/reader-entry';
 
 interface GuardState {
   /** 主脚本已接管，本拦截器不再处理任何点击 */
@@ -37,7 +37,8 @@ document.addEventListener(
     // 中键 / 修饰键点击交给浏览器（Ctrl+click 是开新标签，不该被吞）
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     const a = (e.target as Element | null)?.closest?.(READER_ENTRY_SELECTOR) as HTMLAnchorElement | null;
-    if (!a) return;
+    // 分页条不是阅读入口（点页码应该翻缩略图网格，不是跳进阅读器）
+    if (!a || isPagerAnchor(a)) return;
     // 主脚本还不存在，只能先无条件拦下，否则站点的冒泡处理会立刻改 location
     e.preventDefault();
     e.stopPropagation();

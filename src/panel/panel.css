@@ -436,6 +436,9 @@ input:focus {
   padding: 2px 0;
 }
 
+/* 「显示功能说明」关闭时只藏静态说明，动态文案（错误/空状态/进度）不带 .hint-desc，照常显示 */
+.no-hints .hint-desc{display:none}
+
 .hint {
   margin-top: 5px;
   font-size: 11px;

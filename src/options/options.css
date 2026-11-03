@@ -108,6 +108,8 @@ h1 {
   color: var(--he-warn);
 }
 
+.no-hints .hint-desc{display:none}
+
 .hint {
   margin: -4px 0 12px 142px;
   color: var(--he-sub);

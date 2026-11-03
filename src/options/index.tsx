@@ -67,6 +67,9 @@ export function App() {
   // 为什么设置页要盯着这个：扩展只有 optional_host_permissions，没授权时跨域 fetch 一律报 "Failed to fetch"，
   // 而浏览器不会自己弹窗 —— 用户只会看到「同步失败」。
   const [perm, setPerm] = useState<'unknown' | 'granted' | 'missing'>('unknown');
+  // 设置页要跟面板一样服从「显示功能说明」。这里不引 loadSettings（那会把整套 normalize + 迁移逻辑拉进来），
+  // 只读 ui.showHints 一个字段：缺省（老配置还没写过这个键）一律当作 true。
+  const [showHints, setShowHints] = useState(true);
 
   async function refresh() {
     const r = await send<Reply>('sync-status');
@@ -230,8 +233,19 @@ export function App() {
     await refresh();
   }
 
+  useEffect(() => {
+    const pick = (s: unknown): boolean =>
+      (s as { ui?: { showHints?: boolean } } | undefined)?.ui?.showHints !== false;
+    void chrome.storage.local.get('settings').then((c) => setShowHints(pick(c.settings)));
+    const onChanged = (ch: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'local' && ch.settings) setShowHints(pick(ch.settings.newValue));
+    };
+    chrome.storage.onChanged.addListener(onChanged);
+    return () => chrome.storage.onChanged.removeListener(onChanged);
+  }, []);
+
   return (
-    <div class="wrap">
+    <div class={showHints ? 'wrap' : 'wrap no-hints'}>
       <div>
         <h1>云同步</h1>
         <p class="lead">
@@ -305,7 +319,7 @@ export function App() {
               <label for="base">WebDAV 地址</label>
               <input id="base" type="url" value={baseUrl} onInput={(e) => setBaseUrl((e.target as HTMLInputElement).value)} placeholder="https://dav.jianguoyun.com/dav/hitomi" />
             </div>
-            <p class="hint">坚果云填「https://dav.jianguoyun.com/dav/」，密码用「应用密码」而不是登录密码。</p>
+            <p class="hint hint-desc">坚果云填「https://dav.jianguoyun.com/dav/」，密码用「应用密码」而不是登录密码。</p>
             {/* 权限状态必须显式摆出来：没授权时扩展的跨域 fetch 一律失败，
                 浏览器又不会主动弹窗，用户只会看到一句「同步失败」无从下手。 */}
             {origin ? (
@@ -362,7 +376,7 @@ export function App() {
               <label for="an">应用名</label>
               <input id="an" type="text" value={appName} onInput={(e) => setAppName((e.target as HTMLInputElement).value)} />
             </div>
-            <p class="hint">文件会写到 /apps/{appName || 'hitomi-enhancer'}/ 下。</p>
+            <p class="hint hint-desc">文件会写到 /apps/{appName || 'hitomi-enhancer'}/ 下。</p>
             <div class="actions">
               <button disabled={!appKey || !!busy} onClick={() => void baiduAuth()}>
                 {busy === 'auth' ? '授权中…' : '授权并连接'}
