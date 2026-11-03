@@ -25,12 +25,8 @@ export function titleTextOf(slug: string): string {
   return isTitleEntry(slug) ? slug.slice(TITLE_PREFIX.length) : slug;
 }
 
-/**
- * 把作品标题包成列表条目。
- *
- * 先压掉连续空白与首尾空格：站点标题里常有 `\n` 与多空格（换行排版），
- * 原样存进去之后括号匹配、面板显示都会带上奇怪的空白。
- */
+// 把作品标题包成列表条目。
+// 先压掉连续空白与首尾空格：站点标题里常有 `\n` 与多空格（换行排版），原样存进去之后括号匹配、面板显示都会带上奇怪的空白。
 export function titleEntryOf(title: string): string {
   const text = (title ?? '').replace(/\s+/g, ' ').trim();
   return text ? TITLE_PREFIX + text : '';

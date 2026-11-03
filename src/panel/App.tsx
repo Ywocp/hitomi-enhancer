@@ -27,36 +27,19 @@ export interface AppProps {
   gallery: GalleryData | null;
   /** 当前页面上出现的所有标签（已带译名），高亮页的「页面标签」栏数据源 */
   pageTags: PageTag[];
-  /**
-   * 顶栏导航项（tags / artists / series / characters / languages…）。
-   *
-   * 只有收拢态且开着 ui.navMerge 时非空 —— 那时顶栏的 nav 被 CSS 隐掉了，
-   * 这些链接唯一的入口就是这里（顶栏的 ☰ 已被接管成面板开关）。
-   * 宽屏时传空数组，面板不显示这一块。
-   */
+  // 顶栏导航项（tags / artists / series / characters / languages…）。
+  // 只有收拢态且开着 ui.navMerge 时非空 —— 那时顶栏的 nav 被 CSS 隐掉了，这些链接唯一的入口就是这里（顶栏的 ☰ 已被接管成面板开关）。
   siteNav: { label: string; href: string }[];
-  /**
-   * 任意 slug → 译名。
-   *
-   * 为什么不能复用 pageTags：三栏里存的是用户历史累积的标签，绝大多数本页根本没出现，
-   * 在 pageTags 里 find 必然 miss，chip 就停在英文 slug 上（v0.6.2 的现象）。
-   * 词库/机翻表只有 content 侧持有，所以由那边注入这个查询函数。
-   */
+  // 任意 slug → 译名。为什么不能复用 pageTags：三栏里存的是用户历史累积的标签，绝大多数本页根本没出现，在 pageTags 里 find 必然 miss，
+  // chip 就停在英文 slug 上（v0.6.2 的现象）。
+  // 词库/机翻表只有 content 侧持有，所以由那边注入这个查询函数。
   labelTag: (slug: string) => string;
-  /**
-   * 任意 slug → 该标签在 hitomi 上的画廊列表路径（`/tag/…` / `/artist/…` / `/series/…`）。
-   *
-   * 为什么不在这里自己拼字符串：站点的命名空间是硬性的，裸名 slug 拼 `/tag/` 会 0 结果
-   * （实测 `/tag/ahegao-all.html` 空、`/tag/sigma-all.html` 空 —— 前者是 female:、后者是 artist）。
-   * 归一要用离线词库反查命名空间，词库只有 content 侧持有，所以同样由那边注入。
-   */
+  // 任意 slug → 该标签在 hitomi 上的画廊列表路径（`/tag/…` / `/artist/…` / `/series/…`）。
+  // 为什么不在这里自己拼字符串：站点的命名空间是硬性的，裸名 slug 拼 `/tag/` 会 0 结果（实测 `/tag/ahegao-all.html` 空、
+  // `/tag/sigma-all.html` 空 —— 前者是 female:、后者是 artist）。
   tagPath: (slug: string) => string;
-  /**
-   * 任意 slug → 它属于哪一类（tag / artist / series / character / group / circle / type / language）。
-   *
-   * 三栏里存的是历史累积的裸 slug，面板自己没法判断「`reimu hakurei` 是角色还是标签」——
-   * 这需要词库里的命名空间信息，只有 content 侧有。分组、以及分组后默认只铺「标签」组，都靠它。
-   */
+  // 任意 slug → 它属于哪一类（tag / artist / series / character / group / circle / type / language）。
+  // 三栏里存的是历史累积的裸 slug，面板自己没法判断「`reimu hakurei` 是角色还是标签」—— 这需要词库里的命名空间信息，只有 content 侧有。
   kindOf: (slug: string) => string;
   progress: DownloadProgress | null;
   mode: 'embedded' | 'drawer';
@@ -94,10 +77,8 @@ const HL_LISTS = [
 
 type HlList = (typeof HL_LISTS)[number]['key'];
 
-/**
- * 正在拖拽的标签。用模块变量而不是 dataTransfer 携带数据：拖拽的 MIME 在
- * resize/重渲染时可能被清空，且 Firefox 要求 setData，模块变量对所有浏览器一致。
- */
+// 正在拖拽的标签。用模块变量而不是 dataTransfer 携带数据：拖拽的 MIME 在 resize/重渲染时可能被清空，且 Firefox 要求 setData，
+// 模块变量对所有浏览器一致。
 let dragTag: { from: 'page' | HlList; slug: string } | null = null;
 
 function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
@@ -130,11 +111,8 @@ function toHalfWidth(v: string): string {
     .replace(/[\uFF0D\u2212\u2013\u2014]/g, '-');
 }
 
-/**
- * 数字输入框：输入过程只写本地字符串 state，失焦 / 回车才提交。
- * 这样中间态（空串、`-`）不会立刻被 normalizeSettings 的 clamp 改写成 1，
- * 用户才能把 8 删空后逐位敲出 300。外部值变化（导入配置 / 恢复默认）在未聚焦时同步回来。
- */
+// 数字输入框：输入过程只写本地字符串 state，失焦 / 回车才提交。
+// 这样中间态（空串、`-`）不会立刻被 normalizeSettings 的 clamp 改写成 1，用户才能把 8 删空后逐位敲出 300。
 function NumField(props: {
   value: number;
   min: number;
@@ -433,13 +411,10 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   const toggleIn = (list: string[], key: string) =>
     list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
 
-  /**
-   * 打开云同步设置页。
-   *
-   * 不能直接调 `chrome.runtime.openOptionsPage()`：content script 在 ISOLATED world 里拿到的
-   * chrome.runtime 是**裁剪过的**（实测只有 getURL / sendMessage / onMessage，没有
-   * openOptionsPage / reload），点了完全没反应也没报错。转发给 SW 执行。
-   */
+  // 打开云同步设置页。不能直接调 `chrome.runtime.openOptionsPage()`：
+  // content script 在 ISOLATED world 里拿到的 chrome.runtime 是**裁剪过的**（实测只有 getURL / sendMessage / onMessage，
+  // 没有 openOptionsPage / reload），点了完全没反应也没报错。
+  // 转发给 SW 执行。
   const openOptions = async (): Promise<void> => {
     const r = (await chrome.runtime
       .sendMessage({ type: 'hitomi-enhancer:open-options' })
@@ -456,28 +431,14 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
 
   /** 页面标签栏的数据源：只含本页出现的标签（三栏 chip 不用它，见 props.labelTag） */
   const allPageTags = props.pageTags;
-  /**
-   * 三栏 chip 的文案。
-   *
-   * `title:` 条目存的就是标题原文（见 shared/titlekey.ts），不能再进词库查译名 ——
-   * 词库是按标签 slug 建的，拿整串作品标题去查只会落空、并拖慢渲染。
-   */
+  // 三栏 chip 的文案。`title:` 条目存的就是标题原文（见 shared/titlekey.ts），不能再进词库查译名 —— 词库是按标签 slug 建的，
+  // 拿整串作品标题去查只会落空、并拖慢渲染。
   const labelOf = (slug: string): string => (isTitleEntry(slug) ? titleTextOf(slug) : props.labelTag(slug));
-  /**
-   * chip 右键 / 长按要打开的地址。
-   *
-   * 作品标题不是标签，站点没有「按标题列画廊」的路径，所以返回空串；
-   * 调用处看到空串就什么都不做（右键不弹自己的菜单、不拦浏览器原生菜单）。
-   */
+  /** chip 右键 / 长按要打开的地址。作品标题不是标签，站点没有「按标题列画廊」的路径，所以返回空串 */
   const linkOf = (slug: string): string => (isTitleEntry(slug) ? '' : props.tagPath(slug));
 
-  /**
-   * 三栏里的 slug 按类别分组（与「页面标签栏」同一套顺序与中文名）。
-   *
-   * 为什么要分组：三栏是历史累积的，一个用了半年的喜好栏里 tag / artist / character 全混着，
-   * 想找「某个画师」只能靠肉眼扫几百个 chip。分组之后还能默认只铺「标签」组 ——
-   * 画师名往往又长又重复，全铺出来会把真要挑的标签淹掉（与页面标签栏同一条判据）。
-   */
+  // 三栏里的 slug 按类别分组（与「页面标签栏」同一套顺序与中文名）。
+  // 为什么要分组：三栏是历史累积的，一个用了半年的喜好栏里 tag / artist / character 全混着，想找「某个画师」只能靠肉眼扫几百个 chip。
   const groupByKind = (slugs: string[]): { kind: string; slugs: string[] }[] => {
     const buckets = new Map<string, string[]>();
     for (const slug of slugs) {
@@ -528,12 +489,8 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
     else acc.push({ kind: t.kind, tags: [t] });
     return acc;
   }, []);
-  /**
-   * 页面标签栏默认只铺 `tag` 这一类。
-   *
-   * 列表页一张卡片上除了标签还有画师/系列/角色/类型/语言，全铺出来会淹掉真正要挑的
-   * 标签，而且画师名往往又长又重复。其余类别收在「展开全部」后面。
-   */
+  // 页面标签栏默认只铺 `tag` 这一类。
+  // 列表页一张卡片上除了标签还有画师/系列/角色/类型/语言，全铺出来会淹掉真正要挑的标签，而且画师名往往又长又重复。
   const defaultGroups = pageGroups.filter((g) => g.kind === 'tag');
   const pageCollapsed = pageGroups.length > defaultGroups.length;
 
@@ -876,10 +833,8 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                         }}
                         onContextMenu={(e) => {
                           // 桌面右键 = 打开该标签的画廊列表。
-                          // **不看 chipOpen**：左键才是有歧义的那个动作（移除 / 打开），
-                          // 右键在任何情况下都只可能是「打开」，没有理由关掉它 ——
-                          // 之前绑在开关上，用户右键发现是浏览器原生菜单，会以为没注册。
-                          // 作品标题没有可打开的地址：交还给浏览器原生菜单，不 preventDefault
+                          // 不看 chipOpen**：左键才是有歧义的那个动作（移除 / 打开），右键在任何情况下都只可能是「打开」，
+                          // 没有理由关掉它 —— 之前绑在开关上，用户右键发现是浏览器原生菜单，会以为没注册。
                           if (!linkOf(slug)) return;
                           e.preventDefault();
                           e.stopPropagation();

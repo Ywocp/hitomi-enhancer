@@ -23,8 +23,7 @@ interface GuardState {
 const w = window as unknown as { __heReaderGuard?: GuardState };
 const state: GuardState = (w.__heReaderGuard ??= {});
 
-// 自证注入：guard 是独立 content script，出问题时第一件要确认的就是「它到底跑没跑」。
-// 这个标记只写一次，可供 verify 与人工排查读取。
+// 自证注入：guard 是独立 content script，出问题时第一件要确认的就是「它到底跑没跑」。这个标记只写一次，可供 verify 与人工排查读取。
 try {
   document.documentElement.dataset.heGuard = '1';
 } catch {

@@ -1,7 +1,4 @@
-/**
- * MAIN world 探针：在页面上下文运行，读取 isolated world 拿不到的全局变量。
- * 只做采集与转发，不操作 DOM、不注入 UI。
- */
+/** MAIN world 探针：在页面上下文运行，读取 isolated world 拿不到的全局变量。只做采集与转发，不操作 DOM、不注入 UI。 */
 import { CHANNEL, type DownloadFile } from '../shared/types';
 
 interface RawFile {
@@ -66,8 +63,7 @@ function emit(): void {
   );
 }
 
-// galleryinfo 由页面脚本异步写入，且慢网时可能晚于 10s 才出现：
-// 轮询窗口给到 120s，收到 query 时也无条件重试一次（emit 幂等）。
+// galleryinfo 由页面脚本异步写入，且慢网时可能晚于 10s 才出现：轮询窗口给到 120s，收到 query 时也无条件重试一次（emit 幂等）。
 function tryEmit(): boolean {
   if (w.galleryinfo && typeof w.url_from_url_from_hash === 'function') {
     emit();

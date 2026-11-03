@@ -1,23 +1,4 @@
-/**
- * 广告拦截的 DNR 规则（动态规则，由 SW 按设置下发）。
- *
- * 为什么不用静态 rules.json：
- * 静态规则无法按设置开关，而用户需要「一键关掉」；动态规则可以在 settings 变化时
- * 即时增删，且和已有的 Referer 兜底规则（id 1）互不干扰。
- *
- * 为什么是「整域第三方全拦」而不是域名黑名单：
- * hitomi 的广告位由 Clocloak / ExoClick 系投放，**投放域名每天都在换壳**
- * （实测同一 zoneid 在不同日期分别是 chaseherbalpasty.com / janitorprecisiontrio.com /
- * saluteturortwiddling.com / darnobedienceupscale.com / gigglegrowlworrisome.com …）。
- * 实测 4 类页面（首页 / 列表 / 详情 / 阅读）的全部第三方请求都是广告，站内请求只落在
- * hitomi.la 与 *.gold-usergeneratedcontent.net（图片 CDN，必须放行），所以按
- * 「initiator 是 hitomi.la 且第三方」整类拦截既彻底又不需要维护域名表。
- *
- * 实测效果（Edge 156，动态规则 id 902）：首页第三方主机从 22 个降到 4 个，
- * 详情页广告 iframe（728x90 banner、offer 弹窗、5 个跟踪像素）全部消失。
- *
- * 不碰 stylesheet / font / main_frame —— 避免误伤站点将来可能引入的字体或跳转。
- */
+/** 广告拦截的 DNR 规则（动态规则，由 SW 按设置下发）。为什么不用静态 rules.json：静态规则无法按设置开关，而用户需要「一键关掉」 */
 
 const AD_RULE_ID_BASE = 100;
 
@@ -37,10 +18,7 @@ const BLOCKED_RESOURCE_TYPES = [
   'csp_report',
 ] as chrome.declarativeNetRequest.ResourceType[];
 
-/**
- * 路径特征兜底：拦掉已知的广告脚本路径。
- * 这些脚本的 `<script src>` 会留在 DOM 里（只是加载被拦），DOM 层清理靠 ads-dom.ts。
- */
+/** 路径特征兜底：拦掉已知的广告脚本路径。这些脚本的 `<script src>` 会留在 DOM 里（只是加载被拦），DOM 层清理靠 ads-dom.ts。 */
 const PATH_FILTERS = ['/lv/esnk/', 'adManager.js', 'ad-provider.js'];
 
 /** 动态规则 id 段：100 主规则，101-103 路径兜底。避开 id 1 的 Referer 规则 */
@@ -96,10 +74,7 @@ const SUBS_PER_RULE = 300;
 /** 订阅域名总数上限 */
 export const MAX_SUB_DOMAINS = MAX_SUB_RULES * SUBS_PER_RULE;
 
-/**
- * 归一化一个订阅里的主机名，返回 null 表示这条规则不该用。
- * 站内域一律丢弃——订阅清单里偶尔会误伤图片 CDN。
- */
+/** 归一化一个订阅里的主机名，返回 null 表示这条规则不该用。站内域一律丢弃——订阅清单里偶尔会误伤图片 CDN。 */
 export function normalizeDomain(raw: string): string | null {
   let d = raw.trim().toLowerCase();
   if (d.startsWith('*.')) d = d.slice(2);
@@ -113,15 +88,10 @@ export function normalizeDomain(raw: string): string | null {
   return d;
 }
 
-/**
- * 从一份订阅清单文本里抽出「域名型」规则。
- *
- * 只认三类写法，其余（元素隐藏 ##、例外 @@、正则 /…/、带通配的复杂规则）一律跳过：
- *   ||example.com^             EasyList / AdGuard 的域名锚定
- *   ||example.com^$third-party  同上，带选项
- *   example.com                Peter Lowe 纯域名表
- *   0.0.0.0 example.com        hosts 格式
- */
+// 从一份订阅清单文本里抽出「域名型」规则。
+// 只认三类写法，其余（元素隐藏 ##、例外 @@、正则 /…/、带通配的复杂规则）一律跳过：
+// ||example.com^ EasyList / AdGuard 的域名锚定 ||example.com^$third-party 同上，
+// 带选项 example.com Peter Lowe 纯域名表 0.0.0.0 example.com hosts 格式
 export function parseSubscription(text: string): string[] {
   const out = new Set<string>();
   for (const rawLine of text.split(/\r?\n/)) {
@@ -174,11 +144,8 @@ export function buildSubscriptionRules(domains: string[]): chrome.declarativeNet
   return rules;
 }
 
-/**
- * 本模块占用的动态规则 id（用于精准增删，不碰 id 1 的 Referer 规则）。
- * 固定返回整个 id 段：订阅条数会随清单变化，删规则时按满额删才不会留残条
- * （removeRuleIds 里不存在的 id 是无操作，安全）。
- */
+// 本模块占用的动态规则 id（用于精准增删，不碰 id 1 的 Referer 规则）。
+// 固定返回整个 id 段：订阅条数会随清单变化，删规则时按满额删才不会留残条（removeRuleIds 里不存在的 id 是无操作，安全）。
 export function adRuleIds(): number[] {
   const ids: number[] = [];
   for (let i = 0; i <= PATH_FILTERS.length; i++) ids.push(AD_RULE_ID_BASE + i);

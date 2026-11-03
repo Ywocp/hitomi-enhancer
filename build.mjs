@@ -1,11 +1,6 @@
-/**
- * 构建脚本。
- *
- * 走 esbuild 的 **CLI** 而不是 JS API：
- * JS API 会用管道 stdio 拉起原生二进制，在受限沙箱 / 部分 CI 里直接 `spawn EPERM`；
- * CLI 子进程用 `stdio:'inherit'`，任何环境都能跑，产物逐字节一致
- * （content 63185B / probe 963B / worker 8619B / background 2148B，与旧版 JS API 完全对齐）。
- */
+// 构建脚本。走 esbuild 的 **CLI** 而不是 JS API：JS API 会用管道 stdio 拉起原生二进制，在受限沙箱 / 部分 CI 里直接 `spawn EPERM`
+// CLI 子进程用 `stdio:'inherit'`，任何环境都能跑，产物逐字节一致（content 63185B / probe 963B / worker 8619B / background 2148B，
+// 与旧版 JS API 完全对齐）。
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -39,8 +34,7 @@ const BUILDS = [
     out: 'dist/options.js',
     extra: ['--format=iife', '--jsx=automatic', '--jsx-import-source=preact'],
   },
-  // 工具栏面板（点扩展图标弹出）。单独入口而不是塞进 options：
-  // popup 与设置页的布局约束完全不同（320px 宽、无滚动条、点一下就关），共用会互相拖累。
+  // 工具栏面板（点扩展图标弹出）。单独入口而不是塞进 options：popup 与设置页的布局约束完全不同（320px 宽、无滚动条、点一下就关），共用会互相拖累。
   {
     entry: 'src/popup/index.tsx',
     out: 'dist/popup.js',
@@ -80,23 +74,16 @@ await copyFile(join(root, 'src/options/options.css'), join(root, 'dist/options.c
 await copyFile(join(root, 'public/popup.html'), join(root, 'dist/popup.html'));
 await copyFile(join(root, 'src/popup/popup.css'), join(root, 'dist/popup.css'));
 
-/**
- * 扩展图标：右键菜单项、工具栏按钮、扩展管理页都用 manifest 的 `icons`。
- * 没有 icons 时，右键菜单里那一项只会显示通用拼图块 —— 用户认不出是哪个扩展。
- */
+// 扩展图标：右键菜单项、工具栏按钮、扩展管理页都用 manifest 的 `icons`。
+// 没有 icons 时，右键菜单里那一项只会显示通用拼图块 —— 用户认不出是哪个扩展。
 await mkdir(join(root, 'dist/icons'), { recursive: true });
 for (const size of [16, 32, 48, 128]) {
   await copyFile(join(root, `public/icons/icon-${size}.png`), join(root, `dist/icons/icon-${size}.png`));
 }
 
-/**
- * 捆绑词库（`public/dict.json`）。
- *
- * 用户要求「扩展默认带词库」：这份文件让首装开箱可用、断网可用，不必等一次 4 MB 下载。
- * 它由 `tools/build-bundled-dict.mjs` 从上游 db.text.json 预生成 —— **不在这里现算**，
- * 因为 4 MB 的源文件不该成为构建依赖（换台机器 clone 下来就没有）。
- * 文件不存在时跳过，运行期照旧联网拉取。
- */
+// 捆绑词库（`public/dict.json`）。
+// 它由 `tools/build-bundled-dict.mjs` 从上游 db.text.json 预生成 —— **不在这里现算**，
+// 因为 4 MB 的源文件不该成为构建依赖（换台机器 clone 下来就没有）。
 let dictNote = '（未捆绑，运行期联网拉取）';
 try {
   await copyFile(join(root, 'public/dict.json'), join(root, 'dist/dict.json'));

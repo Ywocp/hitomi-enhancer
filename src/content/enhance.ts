@@ -162,8 +162,7 @@ function galleryIdOf(card: HTMLElement): number {
 
 function setBadge(card: HTMLElement, pages: number): void {
   card.dataset.hePages = String(pages);
-  // 页数到位后让 filter 重跑一次：首轮过滤时页数还没回来，区间过滤会漏。
-  // scheduleRefilter 内部有节流，且只在设置了区间时才真的重扫。
+  // 页数到位后让 filter 重跑一次：首轮过滤时页数还没回来，区间过滤会漏。scheduleRefilter 内部有节流，且只在设置了区间时才真的重扫。
   scheduleRefilter();
   if (card.querySelector('.he-pages')) return;
   const h1 = card.querySelector('h1.lillie');
@@ -171,8 +170,7 @@ function setBadge(card: HTMLElement, pages: number): void {
   const em = document.createElement('em');
   em.className = 'he-pages';
   em.textContent = `(${pages})`;
-  // 统一成「(N) 标题」——与详情页 applyDetailPages 的写法一致。
-  // 必须插在 h1 的第一个子节点位置：插到链接之后会落到译文块后面，被挤到下一行。
+  // 统一成「(N) 标题」——与详情页 applyDetailPages 的写法一致。必须插在 h1 的第一个子节点位置：插到链接之后会落到译文块后面，被挤到下一行。
   h1.insertBefore(em, h1.firstChild);
 }
 
@@ -193,15 +191,9 @@ interface CharRow {
 /** 已经补过角色行的卡片（重复 runAll 时不再插第二行）；总开关关闭时整体作废，见 resetEnhance */
 let charsDone = new WeakSet<HTMLElement>();
 
-/**
- * 往卡片的 `.dj-desc` 表末尾插「角色」行。
- *
- * 站点自己在列表页**只渲染 Series / Type / Language / Tags 四行**（实测
- * `galleryblock/<id>.html`），而 `galleries/<id>.js` 里是有 `characters` 的 ——
- * 数据本来就在手边（页数那次请求顺带带回来），只是站点没画。
- *
- * 插完必须重跑上色与翻译：新插入的 `<a>` 不会自己带上 `he-fav` / `data-he-tr`。
- */
+// 往卡片的 `.dj-desc` 表末尾插「角色」行。
+// 站点自己在列表页**只渲染 Series / Type / Language / Tags 四行**（实测 `galleryblock/<id>.html`），
+// 而 `galleries/<id>.js` 里是有 `characters` 的 —— 数据本来就在手边（页数那次请求顺带带回来），只是站点没画。
 function injectCharRow(card: HTMLElement, chars: CharRow[]): void {
   if (chars.length === 0 || charsDone.has(card)) return;
   const table = card.querySelector<HTMLTableElement>('.dj-desc');
@@ -231,10 +223,7 @@ function injectCharRow(card: HTMLElement, chars: CharRow[]): void {
   charsNeedRefresh = true;
 }
 
-/**
- * 这一轮插了新行 → 让调用方补一次上色/翻译。
- * 不在 flush 里直接跑：那时可能还在 applyEnhance 的循环里，重入会把 DOM 搅乱。
- */
+/** 这一轮插了新行 → 让调用方补一次上色/翻译。不在 flush 里直接跑：那时可能还在 applyEnhance 的循环里，重入会把 DOM 搅乱。 */
 let charsNeedRefresh = false;
 
 export function takeCharsDirty(): boolean {
@@ -324,11 +313,9 @@ export function resetEnhance(): void {
   document.querySelectorAll<HTMLElement>('.he-dots-hidden').forEach((n) => n.classList.remove('he-dots-hidden'));
 }
 
-/**
- * 角色行的「已插过」记录是按 DOM 节点用 WeakSet 记的，节点被删掉后那张卡是同一个元素，
- * WeakSet 里还留着它 —— 重新打开开关时 injectCharRow 会以为插过了而跳过。
- * 关闭时整体作废（新建一个空 WeakSet），重新打开才会真的插回来。
- */
+// 角色行的「已插过」记录是按 DOM 节点用 WeakSet 记的，节点被删掉后那张卡是同一个元素，
+// WeakSet 里还留着它 —— 重新打开开关时 injectCharRow 会以为插过了而跳过。
+// 关闭时整体作废（新建一个空 WeakSet），重新打开才会真的插回来。
 function charsDoneRefreshClear(): void {
   charsDone = new WeakSet<HTMLElement>();
   charsNeedRefresh = false;
@@ -356,8 +343,7 @@ export function observePages(root: ParentNode, on: boolean): void {
           }
         }
       },
-      // 400px 只提前约半屏，视口外的卡片要等用户滚到附近才发请求 ——
-      // 实测「不滚动时 25 张卡只有 4 张有徽章」，用户看到的「页数显示有延迟」就是这个。
+      // 400px 只提前约半屏，视口外的卡片要等用户滚到附近才发请求 —— 实测「不滚动时 25 张卡只有 4 张有徽章」，用户看到的「页数显示有延迟」就是这个。
       // 放宽到 1200px 先覆盖上下各一屏多。
       { rootMargin: '1200px' }
     );
@@ -368,13 +354,8 @@ export function observePages(root: ParentNode, on: boolean): void {
   );
   cards.forEach((card) => observer!.observe(card));
 
-  // 再补一轮「整页预取」：首屏通常只有 25 张卡，与其等 IntersectionObserver 逐个入队，
-  // 不如一次全发出去。请求是 3KB 级的画廊元数据，分批跑，视口内的自然先回。
-  // 无缝加载追加的卡片会触发 MutationObserver → runAll()，同样会走到这里。
-  //
-  // **详情页必须跳过**：详情页的 `#related-content` 本身也带 `.gallery-content`，
-  // 里面是几十张「相关作品」卡片。一次性预取会把阅读器预热（`warmGallery` 的前几页图片）
-  // 挤在后面，用户点封面进浮层反而更慢 —— 徽章在详情页也没人看。
+  // 再补一轮「整页预取」：首屏通常只有 25 张卡，与其等 IntersectionObserver 逐个入队，不如一次全发出去。
+  // 详情页必须跳过**：详情页的 `#related-content` 本身也带 `.gallery-content`，里面是几十张「相关作品」卡片。
   const onDetail = !!document.querySelector('#gallery-brand');
   if (!onDetail) {
     // 计时基准取「卡片第一次出现」的时刻，而不是 observePages 第一次被调用：
@@ -385,11 +366,9 @@ export function observePages(root: ParentNode, on: boolean): void {
   }
 }
 
-/**
- * 角色行是异步插进来的（要等 fetch-pages 回来）。插完之后新链接必须补上色与翻译，
- * 否则用户看到的是英文原文 —— 这里用一个轻量 MutationObserver 盯着 `.he-chars-row`，
- * 插一个就通知一次，比在 flush 里直接重入 applyHighlight/translateTags 安全。
- */
+// 角色行是异步插进来的（要等 fetch-pages 回来）。
+// 插完之后新链接必须补上色与翻译，否则用户看到的是英文原文 —— 这里用一个轻量 MutationObserver 盯着 `.he-chars-row`，插一个就通知一次，
+// 比在 flush 里直接重入 applyHighlight/translateTags 安全。
 let charsObserver: MutationObserver | null = null;
 let charsRefreshTimer = 0;
 

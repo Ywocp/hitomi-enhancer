@@ -1,17 +1,5 @@
-/**
- * 工具栏面板（`popup.html`）。
- *
- * 为什么总开关必须搬到这里：manifest 一旦写了 `action.default_popup`，
- * `chrome.action.onClicked` **就永远不会触发**（Chromium 的硬规则，不是取舍）。
- * 旧版正是靠那个事件切总开关，所以这条改动是把开关「换个地方」，不是砍功能。
- *
- * 为什么不用 content script 注入这个面板：popup 有自己的扩展 origin 与正常大小的
- * 布局上下文，读写 `chrome.storage` 是直连的；而 content 侧要经过消息转发，
- * 面板还得处理「页面还没加载完」的各种边界。三层 UI 的分工就是按这个切的：
- *   工具栏面板 = 全局开关（不依赖页面）
- *   设置面板   = 与当前页面相关的配置
- *   设置页     = 高级配置（云同步授权要扩展 origin）
- */
+// 工具栏面板（`popup.html`）。
+// 为什么总开关必须搬到这里：manifest 一旦写了 `action.default_popup`，`chrome.action.onClicked` **就永远不会触发**（Chromium 的硬规则，不是取舍）。
 import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { loadSettings, normalizeSettings, saveSettings } from '../shared/settings';
@@ -57,13 +45,8 @@ export function App() {
     })();
   }, []);
 
-  /**
-   * 写设置。
-   *
-   * 走 saveSettings（整对象写回 monaco settings 键）而不是 `patch`：content 侧的
-   * `storage.onChanged` 只认 `changes.settings`，整对象写回能保证它一定收到一次，
-   * 也就一定重跑 runAll() / teardownExtension()。
-   */
+  // 写设置。走 saveSettings（整对象写回 monaco settings 键）而不是 `patch`：content 侧的 `storage.onChanged` 只认 `changes.settings`，
+  // 整对象写回能保证它一定收到一次，也就一定重跑 runAll() / teardownExtension()。
   async function commit(next: Settings) {
     const clean = normalizeSettings(next);
     setS(clean);

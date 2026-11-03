@@ -1,12 +1,6 @@
-/**
- * 翻译能力。只在扩展上下文（worker iframe）里调用：
- * content script 的 fetch 受页面 CORS 限制，扩展上下文可用 host_permissions 跨域。
- *
- * 优先级：Bing（cn.bing.com 的 ttranslatev3）→ Google（gtx，IP 被标记时 302）。
- * 2026-10 实测：部分网络下 Bing 的 ttranslatev3 返回 200 但 body 为空、Google 直接
- * 连接失败 —— 此时标签靠离线词库（src/shared/ehtag.ts），标题译文降级为不翻译，
- * 并由 translateText 的熔断机制避免反复重试拖慢页面。
- */
+// 翻译能力。只在扩展上下文（worker iframe）里调用：content script 的 fetch 受页面 CORS 限制，扩展上下文可用 host_permissions 跨域。
+// 2026-10 实测：部分网络下 Bing 的 ttranslatev3 返回 200 但 body 为空、Google 直接连接失败 —— 此时标签靠离线词库（src/shared/ehtag.ts），
+// 标题译文降级为不翻译，并由 translateText 的熔断机制避免反复重试拖慢页面。
 
 export type TranslateProvider = 'auto' | 'google' | 'bing';
 
@@ -109,10 +103,9 @@ export async function translateText(
   to: string,
   provider: TranslateProvider = 'auto'
 ): Promise<string> {
-  // 熔断：Bing 返回空 body + Google 被网络阻断时（本机实测 2026-10），
-  // 每条文本都会白跑「拉 /translator 页面 → POST 空 → Google 失败」三次请求，
-  // 列表页一次 15 个标题就是 45 次。连续 3 条整体失败后停 10 分钟，
-  // 期间直接抛错，调用方按「无译文」处理，不再拖慢页面。
+  // 熔断：Bing 返回空 body + Google 被网络阻断时（本机实测 2026-10），每条文本都会白跑「拉 /translator 页面 → POST 空 → Google 失败」三次请求，
+  // 列表页一次 15 个标题就是 45 次。
+  // 连续 3 条整体失败后停 10 分钟，期间直接抛错，调用方按「无译文」处理，不再拖慢页面。
   if (Date.now() < mtCooldownUntil) throw new Error('translate cooldown');
 
   const order: Array<'bing' | 'google'> = provider === 'bing' ? ['bing'] : provider === 'google' ? ['google'] : ['bing', 'google'];

@@ -63,12 +63,9 @@ export function App() {
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err' | 'info'; text: string }>({ kind: 'info', text: '' });
   const [busy, setBusy] = useState('');
   const [conflict, setConflict] = useState<ConflictSummary | null>(null);
-  /**
-   * 该 WebDAV 地址的 host 权限是否已授予。
-   *
-   * 为什么设置页要盯着这个：扩展只有 optional_host_permissions，没授权时跨域 fetch 一律
-   * 报 "Failed to fetch"，而浏览器不会自己弹窗 —— 用户只会看到「同步失败」。
-   */
+  // 该 WebDAV 地址的 host 权限是否已授予。
+  // 为什么设置页要盯着这个：扩展只有 optional_host_permissions，没授权时跨域 fetch 一律报 "Failed to fetch"，
+  // 而浏览器不会自己弹窗 —— 用户只会看到「同步失败」。
   const [perm, setPerm] = useState<'unknown' | 'granted' | 'missing'>('unknown');
 
   async function refresh() {
@@ -112,13 +109,8 @@ export function App() {
     };
   }, [provider, origin]);
 
-  /**
-   * 申请该地址的 host 权限。
-   *
-   * 必须在用户手势的调用栈里执行（点击 → 同步走到 permissions.request），
-   * 所以 save()/test() 一开始就调用它，不能等 await send(...) 回来再申请。
-   * 返回 false 表示用户拒绝或地址解析不了 —— 此时同步必然连不上，直接中止并提示。
-   */
+  // 申请该地址的 host 权限。
+  // 必须在用户手势的调用栈里执行（点击 → 同步走到 permissions.request），所以 save()/test() 一开始就调用它，不能等 await send(...) 回来再申请。
   async function requestHost(what: string): Promise<boolean> {
     if (provider !== 'webdav') return true;
     const pattern = originPatternOf(baseUrl);

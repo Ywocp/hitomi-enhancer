@@ -1,12 +1,10 @@
 
-// 零依赖 ZIP 打包（deflate）。本机没有 zip CLI，也不能用 PowerShell 5.1，
-// 所以直接用 Node 的 zlib 手写 local header + central directory。
+// 零依赖 ZIP 打包（deflate）。本机没有 zip CLI，也不能用 PowerShell 5.1，所以直接用 Node 的 zlib 手写 local header + central directory。
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-// 用法：node tools/make-zip.cjs <源目录> <输出.zip>
-// 本机没有 zip CLI，且用户禁用 PowerShell 5.1（Compress-Archive 走不了），
+// 用法：node tools/make-zip.cjs <源目录> <输出.zip> 本机没有 zip CLI，且用户禁用 PowerShell 5.1（Compress-Archive 走不了），
 // 所以用 Node 的 zlib 手写 local header + central directory。
 // 注意：walk 从源目录内部开始，所以 zip 里是平铺的 —— Chrome 装 zip 时要求 manifest.json 在根。
 const [, , srcDir, outFile] = process.argv;

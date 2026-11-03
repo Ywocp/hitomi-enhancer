@@ -1,8 +1,4 @@
-/**
- * 零依赖 ZIP 打包（store 模式）。
- * 图片本身已是压缩格式（webp/avif），deflate 只会白白烧 CPU，所以直接存原始字节。
- * 数据全部驻留内存：36 页 ≈ 14MB，超大图集（600+ 页）≈ 250MB，offscreen 可承受。
- */
+/** 零依赖 ZIP 打包（store 模式）。图片本身已是压缩格式（webp/avif），deflate 只会白白烧 CPU，所以直接存原始字节。 */
 
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);

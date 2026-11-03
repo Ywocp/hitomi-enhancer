@@ -42,15 +42,9 @@ interface EhtagDatabase {
   head?: { sha?: string; message?: string } | null;
 }
 
-/**
- * 裸名冲突时的命名空间优先级（越小越优先）。
- *
- * 排序理由：hitomi 详情页的标签主体是恋物标签（female / male / mixed / other），
- * 其次是语言、作品（parody）、角色、画师、社团；`reclass` / `rows` 是词库自己的
- * 元数据命名空间（rows 里放的是命名空间自身的中文名，如 female→女性），
- * 它们和真实标签撞名时几乎总是真实标签更该赢（例如裸名 `group` 是恋物标签「乱交」，
- * 不是 rows 里的「团队」），所以排在最后。
- */
+// 裸名冲突时的命名空间优先级（越小越优先）。
+// `reclass` / `rows` 是词库自己的元数据命名空间（rows 里放的是命名空间自身的中文名，如 female→女性），
+// 它们和真实标签撞名时几乎总是真实标签更该赢（例如裸名 `group` 是恋物标签「乱交」，不是 rows 里的「团队」），所以排在最后。
 const NS_PRIORITY = [
   'female',
   'male',
@@ -88,10 +82,7 @@ function priorityOf(ns: string): number {
   return i < 0 ? NS_PRIORITY.length : i;
 }
 
-/**
- * 归一化标签文本成查表 key：去掉 hitomi 的性别符号、压缩空白、转小写。
- * 站点上标签文本可能是 `apron ♀`、`Sole Male`、`sole  male` 这类写法。
- */
+/** 归一化标签文本成查表 key：去掉 hitomi 的性别符号、压缩空白、转小写。站点上标签文本可能是 `apron ♀`、`Sole Male`、`sole male` 这类写法。 */
 export function normalizeTagKey(raw: string): string {
   return raw
     .replace(/[♀♂]/g, '')
@@ -131,20 +122,9 @@ export function namespaceFromHref(href: string): string | undefined {
   return undefined;
 }
 
-/**
- * 把词库里的 `name` 归一成**纯文本**。
- *
- * 为什么必须有这一步：上游同时发布 `db.text.json` 与 `db.html.json`，两者结构同构，
- * 但 **html 版的 name 是 HTML 片段**：
- *
- *   "name": "<p><img src=\"...\" alt=\"裤袜图标\">连裤袜</p>"
- *
- * 而这两个源在 `EHTAG_SOURCES` 里是**主备关系**，主源拉取失败就会落到 html 版。
- * 以前直接把这个字符串塞进 DOM 的 textContent —— 用户看到的就是标签两侧各有一个
- * `<p>`（截图里那排 `<p>连裤袜</p>` 就是这么来的）。
- *
- * 同时也要处理 html 实体：`&amp;` / `&lt;` 在 textContent 里不会被解码。
- */
+// 把词库里的 `name` 归一成**纯文本**。
+// 为什么必须有这一步：上游同时发布 `db.text.json` 与 `db.html.json`，两者结构同构，但 **html 版的 name 是 HTML 片段**：
+// "name": "<p><img src=\"...\" alt=\"裤袜图标\">连裤袜</p>" 而这两个源在 `EHTAG_SOURCES` 里是**主备关系**，主源拉取失败就会落到 html 版。
 function stripHtml(raw: string): string {
   return raw
     // 图标的 alt 是「裤袜图标」这种描述，不是标签名；连同标签一起丢掉，别污染译文
@@ -186,12 +166,7 @@ function betterBare(
   return a.ns.localeCompare(b.ns) <= 0 ? a : b;
 }
 
-/**
- * 紧凑传输形状 → EhtagCache。
- *
- * 捆绑词库（`public/dict.json`）与云端同步下来的那份都是这个形状，
- * 两边共用同一套校验，避免「本地能读、云端读崩」。
- */
+/** 紧凑传输形状 → EhtagCache。捆绑词库（`public/dict.json`）与云端同步下来的那份都是这个形状，两边共用同一套校验，避免「本地能读、云端读崩」。 */
 export function fromDictPayload(raw: unknown, fallbackAt: number): EhtagCache | null {
   const p = raw as Partial<DictPayload> | null | undefined;
   const map = p?.m;
@@ -257,15 +232,7 @@ export function parseEhtagDatabase(raw: unknown, updatedAt: number): EhtagCache 
   return { updatedAt, count, map, ...(head ? { head } : {}) };
 }
 
-/**
- * 查表：有 namespace 先精确查全 slug，未命中再查裸名。
- * 词库未安装（null）时一律返回 undefined，调用方自然回落在在线机翻链路上。
- *
- * **出口再兜一次 HTML 剥离**：老的缓存（用户升级前存的 `ehtag:dict`）里可能还留着
- * html 版的 `<p><img…>连裤袜</p>`，云同步下来的那份也可能来自旧设备。
- * 解析时 stripHtml 只保护新数据，这里保护所有历史数据 —— 一次性把所有已有安装都治好，
- * 不必等用户手动更新词库。
- */
+/** 查表：有 namespace 先精确查全 slug，未命中再查裸名。词库未安装（null）时一律返回 undefined，调用方自然回落在在线机翻链路上。 */
 export function ehtagLookup(
   dict: EhtagCache | null,
   raw: string,

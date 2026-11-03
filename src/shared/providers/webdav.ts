@@ -73,8 +73,7 @@ async function davFetch(cfg: WebdavConfig, url: string, init: RequestInit = {}):
   } catch (e) {
     // 走到这里几乎只有两种可能，而浏览器给的原因一律是那句没信息量的 "Failed to fetch"：
     //  1. 扩展没拿到该站点的 host 权限（manifest 里只有 optional_host_permissions，
-    //     必须用户点「保存配置」时授权，否则跨域请求直接被拒）→ 让他回设置页重新授权；
-    //  2. 地址/证书/网络真的到不了。
+    // 必须用户点「保存配置」时授权，否则跨域请求直接被拒）→ 让他回设置页重新授权
     // 原文案直接把 "Failed to fetch" 抛给用户，他只会以为程序坏了，所以在这里补上可操作的话。
     const raw = e instanceof Error ? e.message : String(e);
     throw new SyncError(
@@ -222,8 +221,7 @@ export function createWebdavProvider(cfg: WebdavConfig): RemoteProvider {
         throw new SyncError('SERVER', `写入校验失败：本地 ${bytes} 字节，服务器 ${tmpLen} 字节`);
       }
 
-      // 临时文件已校验通过，再滚备份：把现存 sync.json 挪到 .1.bak。
-      // 顺序很重要——先滚备份再写临时文件的话，写失败就会只剩备份、没有正式文件。
+      // 临时文件已校验通过，再滚备份：把现存 sync.json 挪到 .1.bak。顺序很重要——先滚备份再写临时文件的话，写失败就会只剩备份、没有正式文件。
       await rotateBackups();
 
       const moveRes = await davFetch(cfg, tmpUrl, {
@@ -260,10 +258,8 @@ export function createWebdavProvider(cfg: WebdavConfig): RemoteProvider {
     lock: acquireLock,
     unlock: releaseLock,
 
-    /**
-     * 拉云端词库。**不做完整性校验**——2.76 MB 的 JSON 走一遍 parse 要 170ms，
-     * 校验交给消费方（`fromDictPayload` 有条数下限兜底），那边拿到 null 就当没有。
-     */
+    // 拉云端词库。**不做完整性校验**——2.76 MB 的 JSON 走一遍 parse 要 170ms，校验交给消费方（`fromDictPayload` 有条数下限兜底），
+    // 那边拿到 null 就当没有。
     async pullDict(): Promise<DictPayload | null> {
       const res = await davFetch(cfg, dictUrl(), { method: 'GET' });
       if (res.status === 404) return null;
@@ -278,10 +274,8 @@ export function createWebdavProvider(cfg: WebdavConfig): RemoteProvider {
       }
     },
 
-    /**
-     * 推云端词库。**不做 MOVE 原子替换**：词库是只读快照，覆盖到一半也只会得到
-     * 一份坏文件，下一次 pull 会当它不存在、由本地重新推 —— 代价远小于多一次往返。
-     */
+    // 推云端词库。**不做 MOVE 原子替换**：词库是只读快照，覆盖到一半也只会得到一份坏文件，下一次 pull 会当它不存在、
+    // 由本地重新推 —— 代价远小于多一次往返。
     async pushDict(dict: DictPayload): Promise<void> {
       await ensureDir();
       const body = JSON.stringify(dict);
@@ -308,12 +302,8 @@ export function createWebdavProvider(cfg: WebdavConfig): RemoteProvider {
     return m ? Number(m[1]) : null;
   }
 
-  /**
-   * 滚动备份：sync.json → sync.1.bak，sync.1.bak → sync.2.bak …
-   *
-   * 用 MOVE（服务端同目录改名，原子且便宜）而不是 COPY。服务端不实现 MOVE 时
-   * 整段静默跳过——备份只是保险，不能因为它挂掉主流程。
-   */
+  // 滚动备份：sync.json → sync.1.bak，sync.1.bak → sync.2.bak … 用 MOVE（服务端同目录改名，原子且便宜）而不是 COPY。
+  // 服务端不实现 MOVE 时整段静默跳过——备份只是保险，不能因为它挂掉主流程。
   async function rotateBackups(): Promise<void> {
     const name = (i: number) => (i === 0 ? SYNC_FILE_NAME : `${SYNC_FILE_NAME}.${i}.bak`);
     for (let i = SYNC_BAK_N; i >= 1; i--) {

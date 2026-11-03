@@ -60,11 +60,7 @@ let failedNames: string[] = [];
 let jobSaveTimer: ReturnType<typeof setTimeout> | null = null;
 /** 每次 launch 自增；收尾时用它丢弃上一轮任务迟到的回调 */
 let runToken = 0;
-/**
- * 失败页重试要原始 URL，而面板只发 galleryid。
- * worker iframe 是常驻的（不像 SW 会被回收），所以按 galleryid 缓存本次页面会话的清单就够；
- * 跨会话（刷新页面后）重试拿不到 URL，会如实报错要求重下一次。
- */
+/** 失败页重试要原始 URL，而面板只发 galleryid。worker iframe 是常驻的（不像 SW 会被回收），所以按 galleryid 缓存本次页面会话的清单就够 */
 const fileCache = new Map<
   number,
   { title: string; files: DownloadFile[]; format: 'webp' | 'avif'; archive: 'none' | 'zip'; volumeMB: number; concurrency: number }
@@ -118,11 +114,8 @@ async function fetchToBuffer(url: string): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(buf);
 }
 
-/**
- * Blob 的 MIME 决定**最终落盘的扩展名**（Chromium 会按 MIME 覆盖 filename 里写的后缀）。
- * 早先 `new Blob([data])` 不带 type，MIME 退化成 text/plain，于是 001.webp 被存成 001.txt，
- * 还会被 Edge 当成未知文本类型再问一次保存位置。这里按目标文件名反查真实类型。
- */
+// Blob 的 MIME 决定**最终落盘的扩展名**（Chromium 会按 MIME 覆盖 filename 里写的后缀）。
+// 早先 `new Blob([data])` 不带 type，MIME 退化成 text/plain，于是 001.webp 被存成 001.txt，还会被 Edge 当成未知文本类型再问一次保存位置。
 export function mimeFor(filename: string): string {
   const ext = /\.([a-z0-9]{2,5})$/i.exec(filename)?.[1]?.toLowerCase() ?? '';
   switch (ext) {
@@ -144,26 +137,15 @@ export function mimeFor(filename: string): string {
   }
 }
 
-/**
- * 浏览器/系统层拒绝落盘：这类错误与页面无关，重试多少次都失败，
- * 而每重试一次就会再走一遍下载流程（开着「下载前询问保存位置」时表现为反复弹另存为）。
- * 必须立刻停掉整个任务并给可操作提示，不能当成单页抖动去退避重试。
- */
+// 浏览器/系统层拒绝落盘：这类错误与页面无关，重试多少次都失败，而每重试一次就会再走一遍下载流程（开着「下载前询问保存位置」时表现为反复弹另存为）。
+// 必须立刻停掉整个任务并给可操作提示，不能当成单页抖动去退避重试。
 export function isFatalDownload(msg: string): boolean {
   return /FILE_FAILED|USER_CANCELED|FILE_ACCESS_DENIED|FILE_BLOCKED|FILE_NO_SPACE|FILE_VIRUS_INFECTED|保存对话框/i.test(
     msg
   );
 }
 
-/**
- * 「用户主动取消」的专用错误。
- *
- * 关键点：取消**不是失败**。取消时 chrome.downloads.cancel() 会让在等的 waitComplete 以
- * USER_CANCELED reject，而 isFatalDownload('USER_CANCELED') 为真 → 老代码把它当「浏览器拒绝保存」，
- * 于是用户主动取消后看到「失败 N 页」+ 一段「请关闭『下载前询问保存位置』」的误导提示。
- * 所以取消必须走一个 isFatalDownload 命中不到的独立错误：子类 + name 双保险
- * （instanceof 在跨 bundle / 重新打包时会失效，name 不会）。
- */
+/** 「用户主动取消」的专用错误。关键点：取消**不是失败**。 */
 export class CancelError extends Error {
   constructor(message = '用户已取消下载') {
     super(message);
@@ -181,11 +163,7 @@ const FATAL_DOWNLOAD_HINT =
 /** 字节已下满却这么久没有任何推进 → 认定被保存对话框/安全扫描卡死 */
 const STALL_LIMIT_MS = 12000;
 
-/**
- * 下载落盘看门狗的时间参数。
- * 自测要跑「卡死 12 秒」的场景不现实，所以把两个数值暴露出来供测试临时改小；
- * 线上没有任何代码会写它，默认值就是真实行为。
- */
+/** 下载落盘看门狗的时间参数。自测要跑「卡死 12 秒」的场景不现实，所以把两个数值暴露出来供测试临时改小 */
 export const __heDownloadTiming = { stallLimitMs: STALL_LIMIT_MS, pollMs: 700 };
 
 /** 只负责提交下载；Edge 对 zip 的安全扫描会让 promise 拖几分钟，必须限时 */
@@ -201,10 +179,7 @@ function submitDownload(blobUrl: string, filename: string): Promise<number | nul
   ]);
 }
 
-/**
- * zip 的落盘完成靠 onChanged 事件驱动收尾（promise 可能被安全扫描拖住）。
- * 提交后 4 秒拿不到 id 时，用 filenameRegex 轮询找回。
- */
+/** zip 的落盘完成靠 onChanged 事件驱动收尾（promise 可能被安全扫描拖住）。提交后 4 秒拿不到 id 时，用 filenameRegex 轮询找回。 */
 let pendingSaveId: number | null = null;
 
 chrome.downloads.onChanged.addListener((delta) => {
@@ -268,8 +243,7 @@ async function finalizeZip(): Promise<void> {
       urls.push(blobUrl);
       const id = await submitDownload(blobUrl, name);
       if (id != null) submitted++;
-      // 不在卷间等待落盘：Edge 对 zip 的安全扫描会把 in_progress 挂几分钟，
-      // 串行等待会让队列永远停在「打包中」。提交完即算交付。
+      // 不在卷间等待落盘：Edge 对 zip 的安全扫描会把 in_progress 挂几分钟，串行等待会让队列永远停在「打包中」。提交完即算交付。
       setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
     }
 
@@ -290,17 +264,9 @@ async function finalizeZip(): Promise<void> {
   }
 }
 
-/**
- * 等待一次下载落盘。
- *
- * 除了「complete / interrupted」，还必须处理第三种结局：**永远停在 in_progress**。
- * 典型场景是浏览器弹出「另存为」对话框（用户开了「下载前询问每个文件的保存位置」）
- * 或 Edge 的安全扫描卡住——此时 bytesReceived 已经等于 totalBytes，但 state 永不推进，
- * onChanged 也不会再来。早期版本没有停滞检测，于是 active 计数永远不回落、
- * 进度条永远停在 0，用户看到的就是「一直反复下载」。
- * 这里用轮询做看门狗：字节已满却持续 STALL_LIMIT_MS 没有推进，就按致命错误处理，
- * 让上层快速失败并给出可操作提示。
- */
+// 等待一次下载落盘。除了「complete / interrupted」，还必须处理第三种结局：**永远停在 in_progress**。
+// 典型场景是浏览器弹出「另存为」对话框（用户开了「下载前询问每个文件的保存位置」）或 Edge 的安全扫描卡住——此时 bytesReceived 已经等于 totalBytes，
+// 但 state 永不推进，onChanged 也不会再来。
 async function waitComplete(id: number): Promise<void> {
   const [existing] = await chrome.downloads.search({ id });
   if (cancelled) throw new CancelError();
@@ -322,8 +288,7 @@ async function waitComplete(id: number): Promise<void> {
       const state = delta.state?.current;
       if (state === 'complete') finish(resolve);
       else if (state === 'interrupted') {
-        // 取消时 downloads.cancel() 会让这里收到 USER_CANCELED；转成取消专用错误，
-        // 否则 runWithRetry 会把它当成「浏览器拒绝保存」写进 lastError。
+        // 取消时 downloads.cancel() 会让这里收到 USER_CANCELED；转成取消专用错误，否则 runWithRetry 会把它当成「浏览器拒绝保存」写进 lastError。
         if (cancelled) finish(() => reject(new CancelError()));
         else finish(() => reject(new Error(delta.error?.current ?? 'interrupted')));
       }
@@ -380,8 +345,7 @@ async function runWithRetry(job: Job, mode: 'none' | 'zip'): Promise<boolean> {
         const blobUrl = URL.createObjectURL(new Blob([data], { type: mimeFor(job.filename) }));
         try {
           const id = await submitDownload(blobUrl, `${archiveFolder}/${job.filename}`);
-          // 散图模式下 downloads.download 正常应在毫秒级返回 id；返回 null 说明浏览器根本没受理
-          // （例如它把请求挂到了「另存为」对话框上）。当成成功会让记录虚报，必须报错。
+          // 散图模式下 downloads.download 正常应在毫秒级返回 id；当成成功会让记录虚报，必须报错。
           if (id == null) throw new Error('提交下载超时：浏览器未受理该文件');
           await waitComplete(id);
         } finally {
@@ -416,10 +380,7 @@ async function runWithRetry(job: Job, mode: 'none' | 'zip'): Promise<boolean> {
 
 // ---------- 任务记录 / 断点续传 / 失败页重试 ----------
 
-/**
- * 兜底 galleryid：content 目前没带 galleryid 时会走这里。
- * 用标题的 FNV-1a 保证同一作品每轮映射到同一个键，避免所有任务挤在 dl:job:0 上互相覆盖。
- */
+/** 兜底 galleryid：content 目前没带 galleryid 时会走这里。用标题的 FNV-1a 保证同一作品每轮映射到同一个键，避免所有任务挤在 dl:job:0 上互相覆盖。 */
 export function fallbackGalleryId(title: string): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < title.length; i++) {
@@ -429,10 +390,7 @@ export function fallbackGalleryId(title: string): number {
   return h || 1;
 }
 
-/**
- * 文件名按「原图序位」生成（001.webp），断点续传与失败页重试全靠它对上号，
- * 所以位宽/扩展名规则必须稳定，别按 DOM 顺序或下载完成顺序编号。
- */
+/** 文件名按「原图序位」生成（001.webp），断点续传与失败页重试全靠它对上号，所以位宽/扩展名规则必须稳定，别按 DOM 顺序或下载完成顺序编号。 */
 export function buildJobs(files: DownloadFile[]): Job[] {
   const usable = files.filter((f) => f.url);
   const width = String(usable.length).length < 3 ? 3 : String(usable.length).length;
@@ -443,11 +401,9 @@ export function buildJobs(files: DownloadFile[]): Job[] {
   }));
 }
 
-/**
- * 同一轮里同一 filename 只保留第一次出现。
- * 续传 skip 计算、pump 补位、以及启动竞态叠加都可能把同一个名字塞进队列两次，
- * 两遍就是同一张图下两次、zip 里两个同名条目（覆盖成一个，包却少了一页）。
- */
+// 同一轮里同一 filename 只保留第一次出现。
+// 续传 skip 计算、pump 补位、以及启动竞态叠加都可能把同一个名字塞进队列两次，两遍就是同一张图下两次、zip 里两个同名条目（覆盖成一个，
+// 包却少了一页）。
 export function dedupeJobs(jobs: Job[]): Job[] {
   const seen = new Set<string>();
   const out: Job[] = [];
@@ -459,10 +415,7 @@ export function dedupeJobs(jobs: Job[]): Job[] {
   return out;
 }
 
-/**
- * 出队并去重：返回下一个「本轮还没启动过」的任务；队列抽干或剩下的全是重复名时返回 null。
- * seen 由 launch 每轮重置，并预先装入 okNames（续传跳过 / 已成功的页不再跑）。
- */
+/** 出队并去重：返回下一个「本轮还没启动过」的任务；队列抽干或剩下的全是重复名时返回 null。 */
 export function takeNextJob(q: Job[], seen: Set<string>): Job | null {
   while (q.length > 0) {
     const job = q.shift()!;
@@ -482,15 +435,9 @@ export interface ResumeDecision {
   reason: 'disabled' | 'no-record' | 'format-mismatch' | 'zip-needs-raw-bytes' | 'applied';
 }
 
-/**
- * 纯函数：算出哪些页可以凭历史记录跳过。
- *
- * zip 模式的取舍（重要）：打包需要**每一页的原始字节**，而 worker 只在内存 entries 里持有它们，
- * 落盘的只有最终 zip（分卷后连 zip 都不完整），单页原始字节从来没落过盘。
- * 所以 zip 下「跳过几页、只重打剩下的」在物理上不成立——skip 掉的页没有字节可打包。
- * 除非调用方提供 landed 探测（将来做磁盘页缓存才谈得上），否则一律忽略续传、全量重跑：
- * 宁可多下一遍，也不能交出一个缺页的压缩包。
- */
+// 纯函数：算出哪些页可以凭历史记录跳过。
+// zip 模式的取舍（重要）：打包需要**每一页的原始字节**，而 worker 只在内存 entries 里持有它们，落盘的只有最终 zip（分卷后连 zip 都不完整），
+// 单页原始字节从来没落过盘。
 export function planResume(
   jobs: { filename: string }[],
   record: Pick<DownloadJobRecord, 'format' | 'okNames'> | null | undefined,
@@ -521,24 +468,15 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * 把 `hitomi/作品名` 这样的相对目录拼成同时匹配两种分隔符的正则片段。
- *
- * 这里踩过一个坑：chrome.downloads 返回的 filename 在 Windows 上是**反斜杠**
- * （`C:\Users\x\Downloads\hitomi\作品\001.webp`），而 archiveFolder 用正斜杠。
- * 早期直接拼 `${folder}/` 导致 filenameRegex 一条都匹配不上 → 落盘探测永远返回空集
- * → 续传永远算不出可跳过的页 → 每次都全量重下（用户反馈的「反复下载」）。
- */
+// 把 `hitomi/作品名` 这样的相对目录拼成同时匹配两种分隔符的正则片段。
+// 这里踩过一个坑：chrome.downloads 返回的 filename 在 Windows 上是**反斜杠** （`C:\Users\x\Downloads\hitomi\作品\001.webp`），
+// 而 archiveFolder 用正斜杠。
 export function folderPattern(folder: string): string {
   return folder.split('/').map(escapeRegExp).join('[\\\\/]');
 }
 
-/**
- * 散图落盘探测：一次 search 拿到该作品目录下所有下载项（不按页循环，600 页也只有一次 IPC）。
- * 只认 state==='complete' 且文件仍在磁盘的条目：正在写的 .crdownload、被用户删掉的、
- * 以及因浏览器弹「另存为」而卡住的半成品都不能算「已落盘」。
- * 探测失败就返回 undefined，调用方退回「信任记录」。
- */
+// 散图落盘探测：一次 search 拿到该作品目录下所有下载项（不按页循环，600 页也只有一次 IPC）。
+// 只认 state==='complete' 且文件仍在磁盘的条目：正在写的 .crdownload、被用户删掉的、以及因浏览器弹「另存为」而卡住的半成品都不能算「已落盘」。
 export async function makeLandedProbe(folder: string): Promise<((name: string) => boolean) | undefined> {
   try {
     const items = await chrome.downloads.search({ filenameRegex: folderPattern(folder) });
@@ -601,10 +539,8 @@ function scheduleJobSave(): void {
   }, JOB_SAVE_INTERVAL);
 }
 
-/**
- * 任务历史：**同一 galleryid 只留最后一条**——记录本身代表该作品最新状态，
- * 多留只会让面板出现同 id 的重复行，看不出时间线。最新在前，长度 = historyLimit，0 则清空不记录。
- */
+// 任务历史：**同一 galleryid 只留最后一条**——记录本身代表该作品最新状态，多留只会让面板出现同 id 的重复行，看不出时间线。
+// 最新在前，长度 = historyLimit，0 则清空不记录。
 async function pushHistory(rec: DownloadJobRecord, token: number): Promise<void> {
   if (token !== runToken) return;
   try {
@@ -640,8 +576,7 @@ async function finishJob(token: number, status: 'done' | 'failed' | 'cancelled')
 }
 
 function pump(mode: 'none' | 'zip', token: number = runToken): void {
-  // 防重入：每个 onFulfilled 都会回来补位，而外层 while 可能还在跑；
-  // 不加闸就可能在同一帧里启动两倍于 effective 的请求。
+  // 防重入：每个 onFulfilled 都会回来补位，而外层 while 可能还在跑；不加闸就可能在同一帧里启动两倍于 effective 的请求。
   if (pumping) return;
   pumping = true;
   try {
@@ -739,8 +674,7 @@ async function launch(opts: LaunchOptions): Promise<void> {
   if (only) {
     jobs = allJobs.filter((j) => only.has(j.filename));
     failedNames = failedNames.filter((n) => only.has(n));
-    // zip 重试必须另存新名字：conflictAction 是 overwrite，同名会把上一轮的完整包
-    // 覆盖成「只有失败页」的残包，等于二次损坏。
+    // zip 重试必须另存新名字：conflictAction 是 overwrite，同名会把上一轮的完整包覆盖成「只有失败页」的残包，等于二次损坏。
     if (opts.archive === 'zip') archiveFolder = `${archiveFolder}${RETRY_FOLDER_SUFFIX}`;
     if (jobs.length === 0) {
       jobFinished = true;
@@ -780,11 +714,8 @@ async function launch(opts: LaunchOptions): Promise<void> {
   pump(opts.archive, token);
 }
 
-/**
- * 抢占启动权：**必须在任何 await 之前同步调用**。
- * 返回 false 表示已有任务在跑，或另一个 start-download / retry-failed 正在启动途中
- * （后者正是「点两下就下两遍」的来源，光看 running 挡不住）。
- */
+// 抢占启动权：**必须在任何 await 之前同步调用**。
+// 返回 false 表示已有任务在跑，或另一个 start-download / retry-failed 正在启动途中（后者正是「点两下就下两遍」的来源，光看 running 挡不住）。
 function acquireLaunch(): boolean {
   if (running || launching) return false;
   launching = true;
@@ -831,11 +762,7 @@ async function startDownload(
   }
 }
 
-/**
- * 失败页重试：只重跑记录里的 failedNames。
- * 原始 URL 不在记录里（契约只存文件名），所以只能靠 fileCache；拿不到就明确报错，
- * 而不是悄悄退化成「全量重下」——那会覆盖用户的续传进度。
- */
+/** 失败页重试：只重跑记录里的 failedNames。原始 URL 不在记录里（契约只存文件名），所以只能靠 fileCache */
 async function retryFailedPages(
   galleryid: number
 ): Promise<{ ok: boolean; error?: string; retried?: number }> {

@@ -23,11 +23,8 @@ export interface PageStats {
   languages: Record<string, number>;
 }
 
-/**
- * 当前页面出现的一个标签，供面板「页面标签栏」渲染。
- * 由 content 侧扫描 DOM 得出（面板不直接碰 DOM），slug 是 `SLUG_RE` 抓到的裸名
- * （`female:apron` 会剥成 `apron`），与手输 / 拾取写入的格式一致。
- */
+// 当前页面出现的一个标签，供面板「页面标签栏」渲染。
+// 由 content 侧扫描 DOM 得出（面板不直接碰 DOM），slug 是 `SLUG_RE` 抓到的裸名（`female:apron` 会剥成 `apron`），与手输 / 拾取写入的格式一致。
 export interface PageTag {
   slug: string;
   /** 已翻译的展示文本；词库没命中时等于 slug */
@@ -93,10 +90,7 @@ export const LANGUAGES = [
 ] as const;
 
 export interface Settings {
-  /**
-   * 扩展总开关。关闭后页内增强、下载按钮、翻译、广告拦截全部停用；
-   * 由工具栏点击扩展图标切换（chrome.action.onClicked），也可在面板配置页切换。
-   */
+  /** 扩展总开关。关闭后页内增强、下载按钮、翻译、广告拦截全部停用；由工具栏点击扩展图标切换（chrome.action.onClicked），也可在面板配置页切换。 */
   enabled: boolean;
   filter: {
     enabled: boolean;
@@ -106,10 +100,8 @@ export interface Settings {
     /** 0 = 不限 */
     minPages: number;
     maxPages: number;
-    /**
-     * @deprecated v0.5.0 起改用 `highlight.blocked`（标签语义统一收进高亮页）。
-     * 旧值会在加载时一次性迁移过去，之后这里恒为空数组，仅为兼容老配置的读写路径保留。
-     */
+    // @deprecated v0.5.0 起改用 `highlight.blocked`（标签语义统一收进高亮页）。
+    // 旧值会在加载时一次性迁移过去，之后这里恒为空数组，仅为兼容老配置的读写路径保留。
     blacklist: string[];
     /** 本页全被过滤时自动跳下一页 */
     autoNext: boolean;
@@ -119,42 +111,22 @@ export interface Settings {
     disliked: string[];
     /** 屏蔽：命中即隐藏整张卡片（列表页）。优先级高于 disliked / favorite */
     blocked: string[];
-    /**
-     * 网页标签拾取：'off' 关闭；其余把页面上点到的标签写入对应列表。
-     * 拾取期间点标签不跳转（面板可随时切走）。
-     */
+    /** 网页标签拾取：'off' 关闭；其余把页面上点到的标签写入对应列表。 */
     picking: 'off' | 'favorite' | 'disliked' | 'blocked';
-    /**
-     * 三栏 chip 的点击语义。
-     *
-     * false（默认）：整枚 chip 点一下就从这一栏移除 —— 沿用 v0.5.0 以来的习惯。
-     * true：chip 主体点一下在新标签页打开该标签的画廊列表，尾部「×」才是移除。
-     *
-     * 为什么默认关：移除是不可撤销的破坏性动作，老用户的手感已经形成；
-     * 而「打开画廊列表」是幂等动作（不喜欢关掉标签页即可），所以新的点击语义只给显式打开的人，
-     * 同时把移除收到小目标上，本身就是防误触。
-     */
+    // 三栏 chip 的点击语义。false（默认）：整枚 chip 点一下就从这一栏移除 —— 沿用 v0.5.0 以来的习惯。
+    // 为什么默认关：移除是不可撤销的破坏性动作，老用户的手感已经形成
     chipOpen: boolean;
   };
   enhance: {
     expandTags: boolean;
     showPages: boolean;
-    /**
-     * 列表页「点画廊」是否在新标签页打开 —— 封面与标题都算。
-     *
-     * 与已删除的 previewNewTab 的关系：那个只管封面一个 <a>，标题那个 <a> 自己不带 class
-     * （lillie 挂在父级 h1 上），选择器一直没命中过，等于半残。这里统一成一个开关覆盖两处，
-     * 不再保留两个语义重叠的选项。
-     */
+    // 列表页「点画廊」是否在新标签页打开 —— 封面与标题都算。
+    // 与已删除的 previewNewTab 的关系：那个只管封面一个 <a>，标题那个 <a> 自己不带 class （lillie 挂在父级 h1 上），选择器一直没命中过，等于半残。
     openGalleryInNewTab: boolean;
     pageJump: boolean;
     /** 无缝加载：滚到列表底部自动抓下一页并追加卡片，取代旧的滚轮快滑翻页 */
     seamless: boolean;
-    /**
-     * 无缝加载自动追加的页数（1-50，默认 10）。
-     * 语义是**总页数**：设 10 表示「第 1 页 + 自动追加 9 页」= 一共看到 10 页（250 张卡片）。
-     * 到顶后由末页的「加载下一页」按钮手动再加，不受此值限制。
-     */
+    /** 无缝加载自动追加的页数（1-50，默认 10）。语义是**总页数**：设 10 表示「第 1 页 + 自动追加 9 页」= 一共看到 10 页（250 张卡片）。 */
     seamlessPages: number;
     /** 接管「在线阅读」，用扩展的浮层阅读器 */
     readerOverlay: boolean;
@@ -184,10 +156,7 @@ export interface Settings {
     /** 标签翻译优先查 EhTagTranslation 离线词库，未命中才回落在线机翻 */
     offlineDict: boolean;
   };
-  /**
-   * 广告拦截：DNR 整域拦第三方 + DOM 层清残留节点。
-   * 开关写进 storage 后由 SW 增删动态规则，页面侧同步清理已渲染的广告位。
-   */
+  /** 广告拦截：DNR 整域拦第三方 + DOM 层清残留节点。开关写进 storage 后由 SW 增删动态规则，页面侧同步清理已渲染的广告位。 */
   adblock: {
     enabled: boolean;
     /** 叠加公用广告过滤订阅（EasyList / AdGuard Base / Peter Lowe） */
@@ -201,11 +170,7 @@ export interface Settings {
   reader: {
     /** 默认长条滚动：点封面/缩略图直接上下滑动读，符合用户「点画廊即滑动阅读」的习惯 */
     mode: 'paged' | 'scroll';
-    /**
-     * page=整页适配（默认）：宽高同时受限，一屏正好看完整一页，长条滚动时每页占一屏；
-     * width=按宽度铺满（长页会被拉得很高，桌面端一屏看不全）；height=按视口高度；
-     * original=原始像素（容器可滚动、可拖拽平移）。
-     */
+    /** page=整页适配（默认）：宽高同时受限，一屏正好看完整一页，长条滚动时每页占一屏；width=按宽度铺满（长页会被拉得很高，桌面端一屏看不全） */
     fit: 'page' | 'width' | 'height' | 'original';
     /** 预加载页数 1-50，默认 10（详情页预热与滚动窗口都用它） */
     preload: number;
@@ -215,51 +180,23 @@ export interface Settings {
   ui: {
     /** 桌面常驻侧栏默认展开 */
     sidebarOpen: boolean;
-    /**
-     * 收拢态把顶栏的 languages / tags / artists / characters 并入面板。
-     *
-     * 站点只在 768px 以下收拢，769–1060 是死区；本扩展把收拢断点提到
-     * NAV_COMPACT_MAX=960 覆盖这个死区。这个开关决定「收拢后那四个链接去哪儿」：
-     * true（默认）= 搬进侧栏面板的「站内导航」区并从顶栏移除，给按钮与搜索框让出整行；
-     * false = 保持站点原样（导航藏进 ☰ 下拉）。
-     * 桌面窄窗与移动端共用同一判据，不另设断点 —— 用户明确要求「一起改」。
-     */
+    /** 收拢态把顶栏的 languages / tags / artists / characters 并入面板。站点只在 768px 以下收拢，769–1060 是死区 */
     navMerge: boolean;
   };
-  /**
-   * 工具栏面板（点扩展图标弹出的 popup）。
-   *
-   * 为什么单独一层：页内侧栏只能管「当前页面」，而总开关、广告拦截、翻译开关
-   * 这些是全局的；以前总开关只能靠点图标盲切，用户看不出还开着哪些功能。
-   */
+  /** 工具栏面板（点扩展图标弹出的 popup）。为什么单独一层：页内侧栏只能管「当前页面」，而总开关、广告拦截、翻译开关这些是全局的 */
   toolbar: {
-    /**
-     * 「不常用功能」区展示哪些开关（有序 id 列表，见 TOOLBAR_TOGGLES）。
-     *
-     * 为什么用 id 列表而不是每个开关一个 boolean：以后增删开关只改 TOOLBAR_TOGGLES
-     * 一处，不需要动 Settings 契约；未知 id 渲染时被忽略，所以删开关不会让老配置炸。
-     */
+    // 「不常用功能」区展示哪些开关（有序 id 列表，见 TOOLBAR_TOGGLES）。
+    // 为什么用 id 列表而不是每个开关一个 boolean：以后增删开关只改 TOOLBAR_TOGGLES 一处，不需要动 Settings 契约
     quick: string[];
   };
-  /**
-   * dlsite / fanza → hitomi 索引桥接（v0.7.0）。
-   *
-   * hitomi 没有模糊检索：`<area>/<key>-all.nozomi` 的 key 必须逐字符精确且大小写敏感，
-   * 服务端 search.html 永远返回 NO RESULTS（检索是纯前端）。所以站点上的日文社团名
-   * 到 hitomi 的 romaji slug 之间必须有一个解析器，这三个字段就是它的行为开关。
-   */
+  // dlsite / fanza → hitomi 索引桥接（v0.7.0）。
+  // hitomi 没有模糊检索：`<area>/<key>-all.nozomi` 的 key 必须逐字符精确且大小写敏感，服务端 search.html 永远返回 NO RESULTS（检索是纯前端）。
   bridge: {
     enabled: boolean;
-    /**
-     * 注入点。'detail' = 只在作品页（社团名只在作品页有）；
-     * 'detailList' = 作品页 + 列表页卡片（列表页拿不到社团名，只能按作品名模糊解析，
-     * 准确率明显更低，所以默认 'detail'）。
-     */
+    // 注入点。'detail' = 只在作品页（社团名只在作品页有）
+    // 'detailList' = 作品页 + 列表页卡片（列表页拿不到社团名，只能按作品名模糊解析，准确率明显更低，所以默认 'detail'）。
     inject: 'detail' | 'detailList';
-    /**
-     * 解析出唯一候选时是否直接跳转。
-     * false（默认）一律列候选让用户点 —— 跳错到别人的作品比多点一次糟得多。
-     */
+    /** 解析出唯一候选时是否直接跳转。false（默认）一律列候选让用户点 —— 跳错到别人的作品比多点一次糟得多。 */
     autoJump: boolean;
     /** 跳转时带哪种语言后缀：chinese = 对齐 index-chinese 视图；all = 结果更全但混语种 */
     language: 'chinese' | 'all';
@@ -308,15 +245,7 @@ export const DEFAULT_SETTINGS: Settings = {
   bridge: { enabled: true, inject: 'detail', autoJump: false, language: 'chinese' },
 };
 
-/**
- * 工具栏面板里可以放进的开关清单。
- *
- * 为什么是一张表而不是在 popup 里硬编码：popup 只负责按 `settings.toolbar.quick`
- * 的顺序渲染，增删开关只改这里。`section` 只是给 popup 分组用的展示字段。
- *
- * `get` / `set` 都收「整个 Settings」再返回新对象，这样 popup 不需要知道
- * 嵌套路径（`s.adblock.enabled` 这种），也就不会因为将来搬动字段而失效。
- */
+/** 工具栏面板里可以放进的开关清单。为什么是一张表而不是在 popup 里硬编码：popup 只负责按 `settings.toolbar.quick` 的顺序渲染，增删开关只改这里。 */
 export interface ToolbarToggle {
   id: string;
   label: string;
@@ -426,21 +355,12 @@ export interface EhtagCache {
   count: number;
   /** key 为小写全 slug（female:apron）或裸名（apron），value 为中文名 */
   map: Record<string, string>;
-  /**
-   * 上游仓库的 commit sha 前 12 位（可选）。
-   *
-   * 用来判断「云端那份词库到底是不是同一版」：单看 updatedAt 只能比时间，
-   * 而两台设备各自拉过同一个 commit 时时间戳不同、内容却完全一样，容易来回推。
-   */
+  // 上游仓库的 commit sha 前 12 位（可选）。
+  // 用来判断「云端那份词库到底是不是同一版」：单看 updatedAt 只能比时间，而两台设备各自拉过同一个 commit 时时间戳不同、内容却完全一样，容易来回推。
   head?: string;
 }
 
-/**
- * 捆绑词库 / 云端词库的传输形状（紧凑键名）。
- *
- * 为什么不直接存 EhtagCache：这个结构要经网络与 crx 传输，字段名长一倍就是 1 MB 的差别；
- * 而且紧凑键名能让人一眼看出「这是打包产物，不是手写数据」。
- */
+/** 捆绑词库 / 云端词库的传输形状（紧凑键名）。为什么不直接存 EhtagCache：这个结构要经网络与 crx 传输，字段名长一倍就是 1 MB 的差别 */
 export interface DictPayload {
   /** updatedAt */
   u: number;

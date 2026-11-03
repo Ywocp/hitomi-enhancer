@@ -510,12 +510,9 @@ function loadScrollPage(fig: HTMLElement): void {
   fig.insertBefore(im, fig.firstChild);
 }
 
-/**
- * 千页级长图流：同时在内存里保留的 <img> 数量上限。
- * 1000+ 页全量驻留会让解码后的位图吃掉数百 MB，滚动反而更卡，
- * 所以只保留当前页附近的窗口，远端页把 img 摘掉、退回占位态（滚回来会重新加载，
- * 命中浏览器 HTTP 缓存所以很快）。
- */
+// 千页级长图流：同时在内存里保留的 <img> 数量上限。
+// 1000+ 页全量驻留会让解码后的位图吃掉数百 MB，滚动反而更卡，所以只保留当前页附近的窗口，远端页把 img 摘掉、退回占位态（滚回来会重新加载，
+// 命中浏览器 HTTP 缓存所以很快）。
 const MAX_LIVE_IMGS = 120;
 /** 按加载顺序记录已加载页的下标，用于淘汰 */
 const livePages: number[] = [];
@@ -616,8 +613,7 @@ function syncScrollIndex(): void {
   if (n === 0) return;
 
   const mid = streamEl.scrollTop + streamEl.clientHeight / 2;
-  // offsetTop 随 data-index 单调递增，用二分代替线性扫描：
-  // 1000+ 页时每帧读上千次 offsetTop 会反复强制重排，这是千页卡顿的主因之一。
+  // offsetTop 随 data-index 单调递增，用二分代替线性扫描：1000+ 页时每帧读上千次 offsetTop 会反复强制重排，这是千页卡顿的主因之一。
   let lo = 0;
   let hi = n - 1;
   let best = 0;
@@ -668,11 +664,8 @@ function applyNaturalSize(): void {
   if (w > 0) root.style.setProperty('--he-nat-w', `${w}px`);
 }
 
-/**
- * 把「一屏可用高度」写进 --he-page-h，供整页适配（fit=page）使用。
- * 用长图流容器的实测高度而不是 100vh：浮层顶部有工具条，100vh 会让单页超出一屏，
- * 正是「单页显示不全」的成因。窗口尺寸变化时重算，已渲染的图会自动跟随（纯 CSS 变量）。
- */
+// 把「一屏可用高度」写进 --he-page-h，供整页适配（fit=page）使用。
+// 用长图流容器的实测高度而不是 100vh：浮层顶部有工具条，100vh 会让单页超出一屏，正是「单页显示不全」的成因。
 function syncPageHeight(): void {
   if (!root) return;
   const h = streamEl?.clientHeight || stage?.clientHeight || window.innerHeight;
@@ -1046,8 +1039,7 @@ async function handleEntryClick(a: HTMLAnchorElement): Promise<void> {
         g = await galleryGetter();
       } else {
         // guard 存下的 pending 点击可能在 setGalleryGetter 之前就到这里（两者都在模块顶层执行，
-        // 顺序稍一错开就会拿到 null，然后直接退回原生 —— 那正是「有时加载到原生阅读」）。
-        // 这里等一小会儿，给主脚本把取数函数接上。
+        // 顺序稍一错开就会拿到 null，然后直接退回原生 —— 那正是「有时加载到原生阅读」）。这里等一小会儿，给主脚本把取数函数接上。
         g = await new Promise<GalleryData | null>((resolve) => {
           const started = Date.now();
           const timer = window.setInterval(() => {
@@ -1101,13 +1093,9 @@ function hasGallery(): boolean {
   return !!g && g.files.length > 0;
 }
 
-/**
- * 主脚本就绪后正式接管。
- *
- * 与 `guard.ts`（document_start 注入）的交接：guard 在主脚本还不存在时先无条件拦下一次点击、
- * 把节点存进 `window.__heReaderGuard.pending`。这里接管时先置 `mainReady`（guard 立刻退场），
- * 再把那次 pending 的点击补上 —— 否则用户点了没反应，比跳原生还糟。
- */
+// 主脚本就绪后正式接管。与 `guard.ts`（document_start 注入）的交接：guard 在主脚本还不存在时先无条件拦下一次点击、
+// 把节点存进 `window.__heReaderGuard.pending`。
+// 这里接管时先置 `mainReady`（guard 立刻退场），再把那次 pending 的点击补上 —— 否则用户点了没反应，比跳原生还糟。
 export function primeReaderHook(): void {
   enabledReader = DEFAULT_SETTINGS.enhance.readerOverlay;
   const guard = (window as unknown as { __heReaderGuard?: { mainReady?: boolean; pending?: { el: HTMLAnchorElement } } })

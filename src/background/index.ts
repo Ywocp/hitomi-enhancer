@@ -20,14 +20,8 @@ import {
 
 const CHANNEL = 'hitomi-enhancer';
 
-/**
- * 静态 rule_resources 在某些加载路径下不会注册，这里用动态规则兜底：
- * CDN 只认精确的 hitomi.la Referer，缺了会 404。
- *
- * 注意：这条规则**不跟随总开关**（与 id>=100 的广告规则不同）。
- * CDN 防盗链对页面本身同样生效 —— 撤掉它，原站自己的封面与阅读页图片全变 404，
- * 「关闭增强」反而把站点弄坏了。属于「修浏览器行为」而不是「增强功能」。
- */
+// 静态 rule_resources 在某些加载路径下不会注册，这里用动态规则兜底：CDN 只认精确的 hitomi.la Referer，缺了会 404。
+// 注意：这条规则**不跟随总开关**（与 id>=100 的广告规则不同）。
 const REFERER_RULE = {
   id: 1,
   priority: 10,
@@ -73,13 +67,9 @@ const SUBS_TTL_MS = 24 * 60 * 60 * 1000;
 
 let subsInflight: Promise<SubsCache> | null = null;
 
-/**
- * 拉取所有公用订阅并解析成域名表。
- *
- * 走的是 EasyList / AdGuard / Peter Lowe 的公开清单（跟 uBlock、AdBlock、AdGuard
- * 用的是同一批订阅），只取其中「域名型」规则，元素隐藏 / 例外 / 正则规则全部丢弃
- * ——DNR 的 block 规则只能按域名/路径拦，解析不了 CSS 选择器。
- */
+// 拉取所有公用订阅并解析成域名表。
+// 走的是 EasyList / AdGuard / Peter Lowe 的公开清单（跟 uBlock、AdBlock、AdGuard 用的是同一批订阅），只取其中「域名型」规则，
+// 元素隐藏 / 例外 / 正则规则全部丢弃 ——DNR 的 block 规则只能按域名/路径拦，解析不了 CSS 选择器。
 async function fetchSubscriptions(force: boolean): Promise<SubsCache> {
   const cfg = await chrome.storage.local.get(['settings', ADBLOCK_SUBS_KEY]);
   const s = normalizeSettings(cfg.settings);
@@ -173,14 +163,9 @@ async function syncAdRules(): Promise<void> {
 
 // ---------- 扩展总开关（工具栏图标） ----------
 
-/**
- * 用 badge 显示 OFF，让「关掉了」这件事在图标上可见。
- *
- * 总开关本身的点击入口在工具栏面板（popup.html）里：manifest 一旦写了
- * `action.default_popup`，`chrome.action.onClicked` 就永远不会触发 —— 这是 Chromium
- * 的硬规则，不是取舍。所以这里只负责「把当前状态画到图标上」，
- * popup 改设置 → storage.onChanged → 这里刷新 badge，链路是通的。
- */
+// 用 badge 显示 OFF，让「关掉了」这件事在图标上可见。
+// 总开关本身的点击入口在工具栏面板（popup.html）里：manifest 一旦写了 `action.default_popup`，
+// `chrome.action.onClicked` 就永远不会触发 —— 这是 Chromium 的硬规则，不是取舍。
 async function refreshMasterState(): Promise<void> {
   try {
     const cfg = await chrome.storage.local.get('settings');
@@ -225,8 +210,7 @@ function buildContextMenus(): void {
   // 每次重建前先清空：扩展升级后旧的 id 可能语义已变，残留项比没有更糟
   menu.removeAll(() => {
     void chrome.runtime.lastError;
-    // 主项：菜单里会显示扩展图标 + 这个标题。点在标签链接上用它自己的 slug，
-    // 点空白处用当前页的代表标签（详情页优先系列）—— 两者都由 content 决定。
+    // 主项：菜单里会显示扩展图标 + 这个标题。点在标签链接上用它自己的 slug，点空白处用当前页的代表标签（详情页优先系列）—— 两者都由 content 决定。
     menu.create(
       {
         id: 'he-open-tag',
@@ -305,8 +289,7 @@ async function fetchPages(
     }
   };
 
-  // 并发 3 时 25 张卡要跑 9 轮往返，徽章是「一张张往外冒」的；
-  // 提到 6 让首屏一轮半就跑完（服务端对 meta 请求不敏感，实测无 429）
+  // 并发 3 时 25 张卡要跑 9 轮往返，徽章是「一张张往外冒」的；提到 6 让首屏一轮半就跑完（服务端对 meta 请求不敏感，实测无 429）
   for (let i = 0; i < uniq.length; i += 6) {
     await Promise.all(uniq.slice(i, i + 6).map(one));
   }
@@ -335,12 +318,8 @@ const EHTAG_SOURCES = [
 /** 并发点击「更新词库」时复用同一个请求，避免重复拉 4MB */
 let dictInflight: Promise<EhtagCache> | null = null;
 
-/**
- * 读扩展自带的捆绑词库（`dist/dict.json`，由 `tools/build-bundled-dict.mjs` 生成）。
- *
- * 用户要求「扩展默认带词库」：首装开箱可用、断网可用，不必等一次 4 MB 的下载。
- * 它只在这一步用一次，写入 storage 之后所有读取路径照旧走 storage。
- */
+// 读扩展自带的捆绑词库（`dist/dict.json`，由 `tools/build-bundled-dict.mjs` 生成）。
+// 用户要求「扩展默认带词库」：首装开箱可用、断网可用，不必等一次 4 MB 的下载。
 async function loadBundledDict(): Promise<EhtagCache | null> {
   try {
     const res = await fetch(chrome.runtime.getURL('dict.json'), { cache: 'no-store' });
@@ -362,8 +341,7 @@ async function downloadDict(): Promise<EhtagCache> {
       }
       const text = await res.text();
       const cache = parseEhtagDatabase(JSON.parse(text), Date.now());
-      // 写入 storage 会触发 content 的 storage.onChanged：那边会重载词库、
-      // 剪掉被词库覆盖的机翻条目、并重跑一轮翻译 —— 所以这里不需要额外通知。
+      // 写入 storage 会触发 content 的 storage.onChanged：那边会重载词库、剪掉被词库覆盖的机翻条目、并重跑一轮翻译 —— 所以这里不需要额外通知。
       await chrome.storage.local.set({ [EHTAG_KEY]: cache });
       return cache;
     } catch (e) {
@@ -384,10 +362,7 @@ async function updateDict(): Promise<EhtagCache> {
 
 // ---------- 词库自动拉取 / 定期更新 ----------
 
-/**
- * 首装为空：扩展包里不带任何词条，`ehtag:dict` 由这里在安装后第一次拉取写入。
- * 之后每 24h 检查一次，过期才真正下载（4.3MB，别白拉）。
- */
+/** 首装为空：扩展包里不带任何词条，`ehtag:dict` 由这里在安装后第一次拉取写入。之后每 24h 检查一次，过期才真正下载（4.3MB，别白拉）。 */
 const DICT_TTL_MS = 24 * 60 * 60 * 1000;
 /** 失败退避：1 小时内不再重试，避免每次 SW 唤醒都去撞一遍网络 */
 const DICT_RETRY_MS = 60 * 60 * 1000;
@@ -406,16 +381,8 @@ async function readDictCache(): Promise<EhtagCache | undefined> {
   return cfg[EHTAG_KEY] as EhtagCache | undefined;
 }
 
-/**
- * 缺词补拉：遇到词库没收录的标签时，立刻去 GitHub 问一次有没有新版。
- *
- * 和 24h TTL 的关系：TTL 管「定期检查」，这里管「缺词时的即时检查」，共用同一个
- * `updateDict()`，不会重复下载。限流 60 分钟 —— 缺词是常态（新作品随时出现），
- * 不限流就变成每次翻页都去拉 4 MB。
- *
- * **fire-and-forget**：调用方（content）不等它，这一轮该机翻就机翻。
- * 词库拿回来了会写 storage → 触发 onChanged → 那边再重译一遍。
- */
+// 缺词补拉：遇到词库没收录的标签时，立刻去 GitHub 问一次有没有新版。
+// 和 24h TTL 的关系：TTL 管「定期检查」，这里管「缺词时的即时检查」，共用同一个 `updateDict()`，不会重复下载。
 const ENSURE_GAP_MS = 60 * 60 * 1000;
 let lastEnsureAt = 0;
 let ensureInflight: Promise<void> | null = null;
@@ -454,8 +421,7 @@ async function maybeAutoRefreshDict(): Promise<void> {
     const now = Date.now();
     const hasDict = !!cache && (cache.count ?? 0) > 0;
 
-    // 首装 / 词库丢了：先用扩展自带的捆绑词库把地基填上。
-    // 这一步是纯本地的，不能让用户对着「词库未安装」等一次 4 MB 下载。
+    // 首装 / 词库丢了：先用扩展自带的捆绑词库把地基填上。这一步是纯本地的，不能让用户对着「词库未安装」等一次 4 MB 下载。
     if (!hasDict) {
       const bundled = await loadBundledDict();
       // 写完不 return：让下面的 TTL 判断跑一遍。捆绑词库的 updatedAt 是**构建时间**，
@@ -463,9 +429,8 @@ async function maybeAutoRefreshDict(): Promise<void> {
       if (bundled) await chrome.storage.local.set({ [EHTAG_KEY]: bundled });
     }
 
-    // 捆绑词库也算「已安装」，所以走到这里的 hasDict 一定是旧的 cache 值；
-    // 重新读一次，把刚写进去的捆绑词库纳入 TTL 判断（否则首装必拉一次 4 MB，
-    // 但捆绑词库已经够用，没必要在用户不知情时占 4 MB 流量）。
+    // 捆绑词库也算「已安装」，所以走到这里的 hasDict 一定是旧的 cache 值
+    // 重新读一次，把刚写进去的捆绑词库纳入 TTL 判断（否则首装必拉一次 4 MB，但捆绑词库已经够用，没必要在用户不知情时占 4 MB 流量）。
     const nowDict = hasDict ? cache! : await readDictCache();
     if (nowDict && now - nowDict.updatedAt < DICT_TTL_MS) return;
     const lastErr = errCfg[DICT_ERROR_KEY] as DictError | undefined;
@@ -486,11 +451,9 @@ async function maybeAutoRefreshDict(): Promise<void> {
   }
 }
 
-/**
- * manifest 没有申请 `alarms` 权限（申请会让安装时多一条权限提示），
- * 所以这里用「SW 启动时惰性检查」代替定时器：MV3 的 SW 在浏览过程中会被
- * 频繁唤醒，实际检查频率足够；拉取本身有 24h TTL + 1h 退避兜底。
- */
+// manifest 没有申请 `alarms` 权限（申请会让安装时多一条权限提示），所以这里用「SW 启动时惰性检查」代替定时器：MV3 的 SW 在浏览过程中会被频繁唤醒，
+// 实际检查频率足够
+// 拉取本身有 24h TTL + 1h 退避兜底。
 const alarmsApi = (chrome as unknown as { alarms?: typeof chrome.alarms }).alarms;
 
 async function scheduleDictAlarm(): Promise<void> {
@@ -513,13 +476,8 @@ if (alarmsApi?.onAlarm) {
 
 // ---------- 设置页入口 ----------
 
-/**
- * 打开 options.html。
- *
- * 两条路都走：先 `openOptionsPage()`（复用已开的那一页），失败或没反应再
- * `tabs.create` 硬开一个。`openOptionsPage` 在解压加载的扩展里偶尔静默失败
- * （没有窗口上下文时），只靠它会表现成「按钮点了没反应」。
- */
+// 打开 options.html。两条路都走：先 `openOptionsPage()`（复用已开的那一页），失败或没反应再 `tabs.create` 硬开一个。
+// `openOptionsPage` 在解压加载的扩展里偶尔静默失败（没有窗口上下文时），只靠它会表现成「按钮点了没反应」。
 async function openOptions(): Promise<string> {
   const url = chrome.runtime.getURL('options.html');
   try {
@@ -539,17 +497,9 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
       sendResponse({ windowId: sender.tab?.windowId ?? null });
       return false;
 
-    /**
-     * 打开云同步设置页。
-     *
-     * 为什么不让面板直接 `chrome.runtime.openOptionsPage()`：content script 运行在
-     * ISOLATED world，**拿到的 chrome.runtime 是裁剪过的**（实测只有 getURL/sendMessage/
-     * onMessage 这些，没有 openOptionsPage / reload）。面板按钮点了没反应就是这个原因。
-     * 消息转发到 SW 再调，那边是完整 API。
-     *
-     * 兜底：SW 的 openOptionsPage 在「扩展刚装好 / 无窗口上下文」时可能不弹窗也不报错，
-     * 所以再补一条 `chrome.tabs.create`（需要 tabs 权限吗？不需要 —— create 只用 url 就够）。
-     */
+    // 打开云同步设置页。为什么不让面板直接 `chrome.runtime.openOptionsPage()`：content script 运行在 ISOLATED world，
+    // **拿到的 chrome.runtime 是裁剪过的**（实测只有 getURL/sendMessage/ onMessage 这些，没有 openOptionsPage / reload）。
+    // 面板按钮点了没反应就是这个原因。
     case `${CHANNEL}:open-options`:
       void openOptions().then(
         (detail) => sendResponse({ ok: true, detail }),
@@ -557,10 +507,7 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
       );
       return true;
 
-    /**
-     * 缺词补拉。content 侧翻到词库没收录的标签时发过来，fire-and-forget：
-     * 那边不等结果，这一轮该机翻就机翻；词库拿回来会写 storage 触发重译。
-     */
+    /** 缺词补拉。content 侧翻到词库没收录的标签时发过来，fire-and-forget：那边不等结果，这一轮该机翻就机翻；词库拿回来会写 storage 触发重译。 */
     case `${CHANNEL}:dict-ensure`:
       void ensureDict().finally(() => sendResponse({ ok: true }));
       return true;
@@ -709,8 +656,7 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
 
 void syncAdRules();
 void refreshMasterState();
-// 右键菜单每次 SW 唤醒都重建一遍：MV3 的 SW 会被回收，onInstalled 之后可能再没跑过，
-// 而 removeAll+create 是幂等的，成本可以忽略。
+// 右键菜单每次 SW 唤醒都重建一遍：MV3 的 SW 会被回收，onInstalled 之后可能再没跑过，而 removeAll+create 是幂等的，成本可以忽略。
 buildContextMenus();
 // 首装为空 → 这里补一次；之后靠 24h TTL 判过期（SW 每次唤醒都会走到）
 void maybeAutoRefreshDict();

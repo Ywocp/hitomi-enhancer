@@ -1,10 +1,6 @@
-/**
- * 站点上「进阅读」的入口选择器（guard 与 reader 共用一份）。
- *
- * 放在 shared 而不是 reader.ts，是因为拦截脚本 `src/content/guard.ts` 必须在
- * `document_start` 就注册 capture 监听，不能为了一个常量去 import 整个阅读器
- * （那会把浮层的全部代码提前拉进页面，且引入对 DOM 的依赖）。
- */
+// 站点上「进阅读」的入口选择器（guard 与 reader 共用一份）。
+// 放在 shared 而不是 reader.ts，是因为拦截脚本 `src/content/guard.ts` 必须在 `document_start` 就注册 capture 监听，
+// 不能为了一个常量去 import 整个阅读器（那会把浮层的全部代码提前拉进页面，且引入对 DOM 的依赖）。
 export const READER_ENTRY_SELECTOR = [
   // 站点自己的「在线阅读」按钮与所有 /reader/ 链接
   'a[href*="/reader/"]',
@@ -19,12 +15,7 @@ export const READER_ENTRY_SELECTOR = [
   '.thumbnail-container a',
 ].join(', ');
 
-/**
- * 缩略图在第几张 → 作为阅读起始页。
- *
- * 只有「列表里的缩略图」才带页码；封面 / Read Online 按钮 / 标题链接一律从第 1 页开始
- * （它们所在容器里还混着别的元素，按兄弟序号算会错位）。
- */
+/** 缩略图在第几张 → 作为阅读起始页。只有「列表里的缩略图」才带页码 */
 export function entryStartIndex(a: Element): number {
   const list = a.closest('ul, ol');
   if (!list) return 0;

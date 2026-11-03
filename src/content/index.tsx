@@ -33,9 +33,8 @@ const BTN_ID = 'hitomi-enh-btn';
 const PAGE_STYLE_ID = 'hitomi-enhancer-page-css';
 const DESKTOP_MIN = 1460; // 站点内容固定 1060px，加上侧栏 360 与左右留白，低于此宽度会挤压布局
 const SIDEBAR_WIDTH = 360;
-// 顶栏收拢阈值：站点把 .navbar 写死 1060px，但 logo(≈114) + nav(≈470，含本扩展的「增强」项)
-// + 搜索区(≈320) 需要 ~904px 才排得下。窄于这个宽度站点不会收拢（它自己的断点是 768px），
-// 结果 nav 与搜索区互相挤压、页面还会出横向滚动条 —— 这里自己补一个断点。
+// 顶栏收拢阈值：站点把 .navbar 写死 1060px，但 logo(≈114) + nav(≈470，含本扩展的「增强」项) + 搜索区(≈320) 需要 ~904px 才排得下。
+// 窄于这个宽度站点不会收拢（它自己的断点是 768px），结果 nav 与搜索区互相挤压、页面还会出横向滚动条 —— 这里自己补一个断点。
 const NAV_COMPACT_MAX = 960;
 
 let settings: Settings = structuredClone(DEFAULT_SETTINGS);
@@ -51,17 +50,7 @@ let anchorPos = { top: 0, left: 0 };
 let cachedWindowId: number | null = null;
 /** 面板「页面标签栏」的数据源：每轮 runAll 从 DOM 重算，面板只读 */
 let pageTags: PageTag[] = [];
-/**
- * 顶栏导航项（languages / tags / artists / series / characters…）。
- *
- * 收拢态（< NAV_COMPACT_MAX）站点把整个 nav 藏进 ☰ 下拉。开了 ui.navMerge 就把这些
- * 链接搬进侧栏面板，☰ 则改当我们面板的开关（见 hijackDropButton）—— 顶栏只留
- * logo + ☰ + 搜索框，窄屏不再有「点 ☰ 才看到 tags/artists」这一层。
- *
- * 存 {label, href} 而不是直接搬 DOM 节点：面板是 Shadow DOM 里的 Preact 树，
- * 搬真实节点会让站点自己的事件绑定与 :hover 规则一起失效，而且面板每次 render
- * 会重新挂载子节点。这里只复制「文字 + 地址」这两个语义字段。
- */
+/** 顶栏导航项（languages / tags / artists / series / characters…）。收拢态（< NAV_COMPACT_MAX）站点把整个 nav 藏进 ☰ 下拉。 */
 let siteNav: { label: string; href: string }[] = [];
 const galleryWaiters: ((g: GalleryData) => void)[] = [];
 
@@ -214,16 +203,7 @@ function adoptSiteFont(shadow: ShadowRoot): void {
 
 // ---------- 侧栏 ----------
 
-/**
- * 同一页面里是否已经有「另一个实例」注入的侧栏。
- *
- * 为什么会发生：解压加载的扩展在没有 `key` 字段时，Chromium 用「绝对路径的哈希」当扩展 ID。
- * 于是 `release/hitomi-enhancer-0.6.3` 与 `-0.6.4` 是两个不同 ID 的扩展，两份 content script
- * 同时跑，页面上出现两个侧栏、两个顶栏按钮，点的还是不同的那一份 —— 用户看到的就是
- * 「新旧两个版本同时加载」。manifest 里已经加了固定的 `key`（ID 恒为
- * `bmgllbgdcpldpfiodneegaldgbfbaacb`），但用户机器上可能还残留着旧的那一份，
- * 所以运行期也要拦住：检测到别人的侧栏就不再重复注入，并在 dataset 里留痕。
- */
+/** 同一页面里是否已经有「另一个实例」注入的侧栏。为什么会发生：解压加载的扩展在没有 `key` 字段时，Chromium 用「绝对路径的哈希」当扩展 ID。 */
 function foreignSidebar(): HTMLElement | null {
   for (const el of document.querySelectorAll<HTMLElement>(`#${SIDEBAR_ID}`)) {
     if (el !== sidebarEl) return el;
@@ -268,18 +248,8 @@ function applySidebarLayout(): void {
   document.body.classList.toggle('he-sticky', !isReaderPage());
 }
 
-/**
- * 顶栏收拢 / 画廊宽度自适应。
- * 站点自己只在 768px 以下收拢，769–1060 是死区（导航与搜索区互相挤压、还出横向滚动条）；
- * 这里用两个根级 class 打补丁，返回是否发生了变化，便于调用方决定要不要重排按钮。
- */
-/**
- * 把顶栏导航读成 {label, href} 列表。
- *
- * 只取一级 li 里的主链接（`li > a` 或 `li#lang > a`），跳过下拉里的子项 ——
- * 语言下拉是 `#lang-list` 动态填的 30 多个语种，搬进面板会把面板撑爆。
- * 这就是「并入面板」而不是「镜像整棵导航树」的原因。
- */
+/** 顶栏收拢 / 画廊宽度自适应。这里用两个根级 class 打补丁，返回是否发生了变化，便于调用方决定要不要重排按钮。 */
+/** 把顶栏导航读成 {label, href} 列表。这就是「并入面板」而不是「镜像整棵导航树」的原因。 */
 function collectSiteNav(): { label: string; href: string }[] {
   const out: { label: string; href: string }[] = [];
   for (const li of document.querySelectorAll<HTMLLIElement>('.navbar nav > ul > li')) {
@@ -301,8 +271,7 @@ function applyResponsiveLayout(): boolean {
   // 收拢 + 用户开了 navMerge：顶栏 nav 整块隐掉（连 .active 下拉也不给），链接改从面板进。
   // 两个条件都写在 class 上，CSS 只认 class，不需要在 content 里反复改内联样式。
   html.classList.toggle('he-nav-merged', compact && settings.ui.navMerge);
-  // 宽屏或用户关掉这一项时要清空：否则面板会一直挂着一份过期的「站内导航」，
-  // 而顶栏的 nav 明明已经可见了（重复入口，用户会以为面板里的才是新的）。
+  // 宽屏或用户关掉这一项时要清空：否则面板会一直挂着一份过期的「站内导航」，而顶栏的 nav 明明已经可见了（重复入口，用户会以为面板里的才是新的）。
   siteNav = compact && settings.ui.navMerge ? collectSiteNav() : [];
   // 宽屏才放开 1060px 上限：窄屏站点自己就是整条视口，加了也没区别，但会让 sticky 计算更抖
   html.classList.toggle('he-fluid', window.innerWidth >= NAV_COMPACT_MAX);
@@ -438,8 +407,7 @@ function injectButton(): void {
   li.appendChild(a);
 
   if (mobile) {
-    // 收拢态下按钮不插了：站点原版的 ☰ 已经被接管成面板入口（hijackDropButton），
-    // 顶栏 40px 高、右侧还有搜索按钮，再塞一个中文字条会挤成一团。
+    // 收拢态下按钮不插了：站点原版的 ☰ 已经被接管成面板入口（hijackDropButton），顶栏 40px 高、右侧还有搜索按钮，再塞一个中文字条会挤成一团。
     hijackDropButton(drop!);
     return;
   }
@@ -450,17 +418,8 @@ function injectButton(): void {
   a.style.cssText = 'padding:0 12px;line-height:40px;color:#fff;text-decoration:none;display:block;';
 }
 
-/**
- * 收拢态把站点原版的 ☰（三条横杠）接管成面板入口。
- *
- * 为什么不用自己那枚「增强」文字按钮：手机上顶栏只有 40px 高、右侧还要留搜索按钮，
- * 再塞一个中文字条会挤成一团；而且用户的原话是「要原版那三条横杠的按钮展开」——
- * ☰ 是站点自己的视觉语言，38×28 也天然适合手指点。
- *
- * 接管必须抢在站点自己的 click 之前：站点在 .drop-button 上绑了「展开 nav」的处理，
- * 而收拢 + navMerge 时 nav 已经搬进面板，展开它只会得到一条空下拉。用捕获阶段
- * + stopPropagation 把原生行为掐掉，只留我们的 togglePanel。
- */
+// 收拢态把站点原版的 ☰（三条横杠）接管成面板入口。
+// 为什么不用自己那枚「增强」文字按钮：手机上顶栏只有 40px 高、右侧还要留搜索按钮，再塞一个中文字条会挤成一团
 let hijackedDrop: HTMLElement | null = null;
 let hijackHandler: ((e: MouseEvent) => void) | null = null;
 
@@ -492,10 +451,7 @@ function hijackDropButton(drop: HTMLElement): void {
 
 // ---------- 下载按钮接管 / 进度 ----------
 
-/**
- * 隐藏 iframe 加载扩展 worker 页面（完整 chrome API，含 downloads）：
- * 取图、ZIP 打包、落盘、翻译请求都在这里执行。
- */
+/** 隐藏 iframe 加载扩展 worker 页面（完整 chrome API，含 downloads）：取图、ZIP 打包、落盘、翻译请求都在这里执行。 */
 function ensureWorker(): void {
   if (document.getElementById('hitomi-enhancer-worker')) return;
   const iframe = document.createElement('iframe');
@@ -515,10 +471,7 @@ function setTextIfChanged(el: Element, text: string): void {
   if (el.textContent !== text) el.textContent = text;
 }
 
-/**
- * 按钮文案必须写进 `#dl-button > h1`。
- * 直接改 `#dl-button.textContent` 会把 h1 抹掉，字号、行高、间距随站点样式一起失效。
- */
+/** 按钮文案必须写进 `#dl-button > h1`。直接改 `#dl-button.textContent` 会把 h1 抹掉，字号、行高、间距随站点样式一起失效。 */
 function setDlLabel(text: string): void {
   const btn = document.querySelector<HTMLElement>('#dl-button');
   if (!btn) return;
@@ -626,11 +579,9 @@ function ensureProgressDom(bar: HTMLElement): ProgressDom | null {
   return { wrap, fill, text };
 }
 
-/**
- * 维护 jQuery UI 的 indeterminate 表现（原站起手 `progressbar({value:false})`）：
- * 根节点 toggleClass('ui-progressbar-indeterminate')，value div 内 append/remove `.ui-progressbar-overlay`。
- * 幂等：节点已存在就不再插第二个。
- */
+// 维护 jQuery UI 的 indeterminate 表现（原站起手 `progressbar({value:false})`）：根节点 toggleClass('ui-progressbar-indeterminate')，
+// value div 内 append/remove `.ui-progressbar-overlay`。
+// 幂等：节点已存在就不再插第二个。
 function syncIndeterminate(wrap: HTMLElement, fill: HTMLElement, on: boolean): void {
   if (wrap.classList.contains('ui-progressbar-indeterminate') !== on) {
     wrap.classList.toggle('ui-progressbar-indeterminate', on);
@@ -647,10 +598,8 @@ function syncIndeterminate(wrap: HTMLElement, fill: HTMLElement, on: boolean): v
   }
 }
 
-/**
- * 是否处于 indeterminate：原站「开始即 indeterminate，拿到第一个百分比后转 determinate」。
- * 打包阶段（phase==='zipping'）没有页级进度，也算 indeterminate；出错/取消后不再流动。
- */
+// 是否处于 indeterminate：原站「开始即 indeterminate，拿到第一个百分比后转 determinate」。
+// 打包阶段（phase==='zipping'）没有页级进度，也算 indeterminate
 function isIndeterminate(p: DownloadProgress): boolean {
   if (!p.active || p.cancelled) return false;
   if (p.phase === 'zipping') return true;
@@ -663,19 +612,13 @@ function requestCancelDownload(): void {
   void chrome.runtime.sendMessage({ type: `${CHANNEL}:cancel-download` }).catch(() => undefined);
 }
 
-/**
- * 按钮什么时候该让位：运行中，以及结束后的 3 秒结果闪现期。
- * 闪现期也让位是为了不出现「进度条一行 + 按钮一行」两段一样的文案；
- * 闪现收尾后按钮回来，正好接上原站「隐藏进度条、显示 Download」的收尾顺序。
- */
+/** 按钮什么时候该让位：运行中，以及结束后的 3 秒结果闪现期。闪现期也让位是为了不出现「进度条一行 + 按钮一行」两段一样的文案 */
 function dlButtonShouldHide(): boolean {
   return !!progress?.active || dlFlashing;
 }
 
-/**
- * 把 #dl-button 藏起来，让位给同位置的 #progressbar（用户要的「按钮变成进度条」）。
- * 用 class 控制而不是写内联 display，结束删掉 class 就能还原站点原本的 display。
- */
+// 把 #dl-button 藏起来，让位给同位置的 #progressbar（用户要的「按钮变成进度条」）。
+// 用 class 控制而不是写内联 display，结束删掉 class 就能还原站点原本的 display。
 function syncDlButtonVisibility(hide: boolean): void {
   const btn = document.querySelector<HTMLElement>('#dl-button');
   if (!btn) return;
@@ -684,11 +627,8 @@ function syncDlButtonVisibility(hide: boolean): void {
   }
 }
 
-/**
- * 进度条上的「取消下载」入口，只在运行中存在（非 active 连节点都不留，保证空闲态干净）。
- * 桌面靠 `#progressbar.he-dl-active:hover .he-dl-cancel{display:block}` 出按钮，鼠标移出即消失；
- * 触屏没有 hover，由 hookProgressBar 的「点条即取消」兜底。
- */
+// 进度条上的「取消下载」入口，只在运行中存在（非 active 连节点都不留，保证空闲态干净）。
+// 桌面靠 `#progressbar.he-dl-active:hover .he-dl-cancel{display:block}` 出按钮，鼠标移出即消失
 function syncCancelButton(bar: HTMLElement, active: boolean): void {
   let btn = bar.querySelector<HTMLButtonElement>(':scope > .he-dl-cancel');
   if (active) {
@@ -713,10 +653,7 @@ function syncCancelButton(bar: HTMLElement, active: boolean): void {
   }
 }
 
-/**
- * 触屏判定：真机优先看 pointerType，拿不到时回落到 `(hover: none)` 媒体查询。
- * 桌面点击进度条**不**取消（避免误触），只有触屏点条本体才取消。
- */
+/** 触屏判定：真机优先看 pointerType，拿不到时回落到 `(hover: none)` 媒体查询。桌面点击进度条**不**取消（避免误触），只有触屏点条本体才取消。 */
 function isTouchLike(e: PointerEvent): boolean {
   if (e.pointerType) return e.pointerType === 'touch';
   return !window.matchMedia('(hover: hover)').matches;
@@ -790,16 +727,9 @@ function syncPageProgress(): void {
   }
 }
 
-/**
- * 下载按钮的点击处理器。
- *
- * 为什么放在模块级而不是 hookDlButton 里的闭包：总开关关了再开时
- * hookDlButton 会重新挂一次，闭包版每次都是新函数 → 同一个按钮上叠两个监听，
- * 点一下开始两次下载。函数身份固定后 addEventListener 自己去重。
- *
- * 开关判定也必须在处理器里：teardown 保留了监听（站点不会重建按钮，删了监听
- * 将来没机会重挂），全靠这一行让 OFF 之后点击直通原站。
- */
+// 下载按钮的点击处理器。为什么放在模块级而不是 hookDlButton 里的闭包：总开关关了再开时 hookDlButton 会重新挂一次，
+// 闭包版每次都是新函数 → 同一个按钮上叠两个监听，点一下开始两次下载。
+// 开关判定也必须在处理器里：teardown 保留了监听（站点不会重建按钮，删了监听将来没机会重挂），全靠这一行让 OFF 之后点击直通原站。
 function onDlClick(e: MouseEvent): void {
   if (!settings.enabled) return;
   const btn = document.querySelector<HTMLElement>('#dl-button');
@@ -821,8 +751,7 @@ function hookDlButton(): void {
 
   if (btn.dataset.heHooked !== '1') {
     btn.dataset.heHooked = '1';
-    // 原站是 <a href="…zip">，我们把 href 摘掉改走自己的下载器。
-    // 必须有备份：总开关关闭时要把这个链接原样还回去，否则「下载」按钮彻底变成死点击。
+    // 原站是 <a href="…zip">，我们把 href 摘掉改走自己的下载器。必须有备份：总开关关闭时要把这个链接原样还回去，否则「下载」按钮彻底变成死点击。
     const href = btn.getAttribute('href');
     if (href) btn.dataset.heHref = href;
     btn.removeAttribute('href');
@@ -839,10 +768,7 @@ function hookDlButton(): void {
 
 // ---------- 广告拦截 ----------
 
-/**
- * DOM 层清广告残留（DNR 负责拦下载，见 src/shared/ads.ts）。
- * 每轮 runAll 都跑一次：站点会在滚动/交互后继续插广告位，幂等调用开销可忽略。
- */
+/** DOM 层清广告残留（DNR 负责拦下载，见 src/shared/ads.ts）。每轮 runAll 都跑一次：站点会在滚动/交互后继续插广告位，幂等调用开销可忽略。 */
 function applyAdblock(): void {
   const on = settings.adblock.enabled;
   if (!on) {
@@ -859,10 +785,7 @@ function applyAdblock(): void {
 
 // ---------- 过滤 / 增强 / 翻译 ----------
 
-/**
- * 把下载相关注入物还原成站点原样：按钮回来、进度条隐藏、取消按钮/斜条纹/标题提示都清掉。
- * 总开关关闭时调用，保证「关掉扩展 = 页面回到原站」。
- */
+/** 把下载相关注入物还原成站点原样：按钮回来、进度条隐藏、取消按钮/斜条纹/标题提示都清掉。总开关关闭时调用，保证「关掉扩展 = 页面回到原站」。 */
 function resetDownloadUi(): void {
   const btn = document.querySelector<HTMLElement>('#dl-button');
   btn?.classList.remove('he-dl-hidden');
@@ -876,18 +799,8 @@ function resetDownloadUi(): void {
   if (bar.title) bar.removeAttribute('title');
 }
 
-/**
- * 总开关（settings.enabled）关闭时，把页面上所有注入物撤掉。
- *
- * 用户报的「OFF 关不掉」不是单个开关没生效，而是**撤不干净**：
- * 老版本只删了顶栏按钮和侧栏，其余九类注入物（样式表、根级 class、高亮色、
- * 页数徽章、折叠状态、译文、追加的卡片、下载按钮 href、worker iframe）全都留在页面上。
- * 这里按「谁注入、谁撤」逐项列全，顺序上先撤样式后撤 DOM —— 反过来的话
- * 撤 DOM 的过程中样式还在生效，用户会看到一闪的错位。
- *
- * 每个模块各自可能抛错，所以逐块 try：一处失败不能让后面的还原被跳过，
- * 否则又回到「关了一半」的老问题上。
- */
+// 总开关（settings.enabled）关闭时，把页面上所有注入物撤掉。
+// 每个模块各自可能抛错，所以逐块 try：一处失败不能让后面的还原被跳过，否则又回到「关了一半」的老问题上。
 function teardownExtension(): void {
   const html = document.documentElement;
 
@@ -939,12 +852,10 @@ function teardownExtension(): void {
     /* 同上 */
   }
 
-  // 4) 下载按钮：href 还回去、去掉我们挂的 hook 标记与内联样式，
-  //    否则「下载」在关闭后依然点了没反应（被 preventDefault 吃掉）。
+  // 4) 下载按钮：href 还回去、去掉我们挂的 hook 标记与内联样式，否则「下载」在关闭后依然点了没反应（被 preventDefault 吃掉）。
   const dl = document.querySelector<HTMLElement>('#dl-button');
   if (dl) {
-    // href 只还一次：dataset 里有备份就写回并清标记；没有就说明本来就没 href，
-    // 此时删标记会让站点自己重画按钮时重新接管（比留着钩子更接近原站）。
+    // href 只还一次：dataset 里有备份就写回并清标记；没有就说明本来就没 href，此时删标记会让站点自己重画按钮时重新接管（比留着钩子更接近原站）。
     if (dl.dataset.heHref) {
       dl.setAttribute('href', dl.dataset.heHref);
       delete dl.dataset.heHref;
@@ -959,8 +870,7 @@ function teardownExtension(): void {
     if (card.style.display) card.style.display = '';
   });
 
-  // 6) 根级 class 与调试观测点
-  // ☰ 的接管也要还回去：否则关掉扩展后三条横杠点了没反应（站点自己的下拉打不开）
+  // 6) 根级 class 与调试观测点 ☰ 的接管也要还回去：否则关掉扩展后三条横杠点了没反应（站点自己的下拉打不开）
   releaseDropButton();
   html.classList.remove('he-reading', 'he-compact-nav', 'he-fluid', 'he-nav-merged');
   document.body.classList.remove('he-sidebar-on', 'he-sticky');
@@ -999,8 +909,7 @@ function runAll(): void {
     if (!masterOn) {
       masterOn = true;
       delete document.documentElement.dataset.heOff;
-      // 重新打开时必须把 teardownExtension() 撤掉的那一整套重新装回去，
-      // 不能只补侧栏和按钮 —— 少了 worker iframe 就没法下载，
+      // 重新打开时必须把 teardownExtension() 撤掉的那一整套重新装回去，不能只补侧栏和按钮 —— 少了 worker iframe 就没法下载，
       // 少了 installTagPicker 拾取就失效，少了 hookDlButton 下载按钮回到原站直链。
       injectPageCss();
       injectPageStyle();
@@ -1015,10 +924,8 @@ function runAll(): void {
 
     injectPageCss();
     injectPageStyle();
-    // 顶栏收拢 / 画廊宽度自适应：必须在 injectButton 之前跑，
-    // 否则按钮会先按旧的断点挂进（可能隐藏的）nav 里。
-    // 返回值只表示「收拢态变了」，但 siteNav 与 navMerge 都可能让面板要重绘，
-    // 所以这里无条件 paint() 一次（代价可忽略，面板是 Preact diff）。
+    // 顶栏收拢 / 画廊宽度自适应：必须在 injectButton 之前跑，否则按钮会先按旧的断点挂进（可能隐藏的）nav 里。
+    // 返回值只表示「收拢态变了」，但 siteNav 与 navMerge 都可能让面板要重绘，所以这里无条件 paint() 一次（代价可忽略，面板是 Preact diff）。
     if (applyResponsiveLayout()) injectButton();
     applyAdblock();
     const res = applyFilter(document, settings);
@@ -1027,8 +934,7 @@ function runAll(): void {
 
     applyHighlight(document, settings.highlight);
     applyEnhance(document, settings.enhance);
-    // 页面标签栏的数据源：必须在 applyEnhance 之后扫（标签折叠/展开都会改 DOM），
-    // 且要排在 paint 之前，否则面板拿到的还是上一轮的标签。
+    // 页面标签栏的数据源：必须在 applyEnhance 之后扫（标签折叠/展开都会改 DOM），且要排在 paint 之前，否则面板拿到的还是上一轮的标签。
     pageTags = collectPageTags(document).map((t) => ({
       ...t,
       label: tagLabelOf(t.slug, t.kind, settings.translate),
@@ -1038,8 +944,7 @@ function runAll(): void {
     hookReadOnline(settings.enhance.readerOverlay);
 
     void applyTranslations(document, settings.translate).then(() => {
-      // 自动翻译标签表是异步读出来的（`loadAuto()` 在首轮 runAll 之后才落地），
-      // 上面算 pageTags 时它可能还是空的 → chip 会停在原始 slug 上。
+      // 自动翻译标签表是异步读出来的（`loadAuto()` 在首轮 runAll 之后才落地），上面算 pageTags 时它可能还是空的 → chip 会停在原始 slug 上。
       // 翻译流程跑完后再补一次文案，词库没收录的标签也能显示机翻译名。
       pageTags = pageTags.map((t) => ({
         ...t,
@@ -1132,12 +1037,8 @@ chrome.runtime.onMessage.addListener((msg: { type?: string }, _sender, sendRespo
   return false;
 });
 
-/**
- * 右键菜单的目标 URL。
- *
- * 优先用右键点到的那个标签链接；点空白处时退化成「当前页的代表标签」——
- * 列表页取第一张卡片的第一个标签，详情页优先取系列（parody），没有就取第一个标签。
- */
+// 右键菜单的目标 URL。优先用右键点到的那个标签链接
+// 点空白处时退化成「当前页的代表标签」—— 列表页取第一张卡片的第一个标签，详情页优先取系列（parody），没有就取第一个标签。
 function menuTagTarget(linkUrl: string): string | null {
   const slugOf = (href: string): string | null => {
     const m = /\/(tag|artist|series|character|group|circle)\/(.+?)-all\.html/i.exec(href);
@@ -1174,8 +1075,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     runAll();
     applySidebarLayout();
   }
-  // 工具栏面板（popup）里的「在页面上打开设置面板」：popup 没有权限直接操作我们的
-  // Shadow DOM，只能写一个时间戳键，由这条监听负责真正 toggle。
+  // 工具栏面板（popup）里的「在页面上打开设置面板」：popup 没有权限直接操作我们的 Shadow DOM，只能写一个时间戳键，由这条监听负责真正 toggle。
   // 用时间戳而不是布尔：连点两次要都能生效，布尔第二次就变成「没变化」了。
   if (changes['ui:openPanelAt']) {
     const btn = document.getElementById(BTN_ID);
@@ -1206,12 +1106,8 @@ async function main(): Promise<void> {
     .catch(() => undefined);
 
   // 总开关关着时不要注入任何东西。
-  // 老版本 main() 是无条件 inject 一串再跑 runAll() 的，runAll() 里那句
-  // 「if (!settings.enabled) teardown」只能删掉它自己知道的那几样，
+  // 老版本 main() 是无条件 inject 一串再跑 runAll() 的，runAll() 里那句「if (!settings.enabled) teardown」只能删掉它自己知道的那几样，
   // 于是页面上永远留着顶栏按钮、侧栏与两张样式表 —— 这就是「OFF 关不掉」。
-  // 顺带把 installTagPicker 也放到开关之后：拾取器是常驻捕获监听，
-  // 关着还装上去，用户点标签仍会被它拦下来（pickSettings 为 null 时会直通，
-  // 但白挂一个 capture 监听没有意义）。
   const on = settings.enabled;
   hookReadOnline(on && settings.enhance.readerOverlay);
   if (on) {
@@ -1237,8 +1133,7 @@ async function main(): Promise<void> {
   let lastCardCount = -1;
   const mo = new MutationObserver(() => {
     if (scheduled) return;
-    // 关着时不要排定时器：站点在列表页一直在改 DOM，
-    // 排了也不会做事，只是白白每秒被唤醒几十次。
+    // 关着时不要排定时器：站点在列表页一直在改 DOM，排了也不会做事，只是白白每秒被唤醒几十次。
     if (!settings.enabled) return;
     scheduled = window.setTimeout(() => {
       scheduled = 0;
@@ -1295,8 +1190,7 @@ async function main(): Promise<void> {
       if (sidebarEl && path.includes(sidebarEl)) return;
       const btn = document.getElementById(BTN_ID);
       if (btn && path.includes(btn)) return;
-      // ☰ 是收拢态的入口，点它属于「开/关」而不是「点到外面」——
-      // 不排除的话 togglePanel 先开、这条再关，表现为点了没反应。
+      // ☰ 是收拢态的入口，点它属于「开/关」而不是「点到外面」—— 不排除的话 togglePanel 先开、这条再关，表现为点了没反应。
       if (hijackedDrop && path.includes(hijackedDrop)) return;
       drawerOpen = false;
       applySidebarLayout();
@@ -1308,19 +1202,13 @@ async function main(): Promise<void> {
 
 // 阅读入口的拦截必须在**第一次 await 之前**就挂上。
 // 内容脚本是 document_end 注入，而站点在 85ms 就把「在线阅读」按钮塞进 DOM、
-// `loadSettings()` 又要等一次 chrome.storage.local.get（实测 200ms 上下）——
-// 这 200ms 里旧代码一条监听都没有，点下去就是一次原生 reader 跳转，
-// 用户看到的就是「有时会加载到原生阅读」。这里先按默认配置注册 capture 监听，
-// 等 settings 到位后 runAll() 里的 hookReadOnline() 再用真实配置覆盖。
-// 顺序要紧：取数函数必须先接上，否则 primeReaderHook() 里消费 guard 留下的那次 pending 点击时
-// 会拿到 null 而直接退回原生 reader（这正是「有时加载到原生阅读」的第二条路径）。
+// `loadSettings()` 又要等一次 chrome.storage.local.get（实测 200ms 上下）—— 这 200ms 里旧代码一条监听都没有，点下去就是一次原生 reader 跳转，
+// 用户看到的就是「有时会加载到原生阅读」。
 setGalleryGetter(() => requestGallery(1500));
 primeReaderHook();
 
-/**
- * 列表页的「角色」行是异步插进来的（站点自己不渲染，靠 galleries/<id>.js 里的 characters）。
- * 插完必须补一次上色 + 翻译，否则新链接既没颜色也是英文原文。
- */
+// 列表页的「角色」行是异步插进来的（站点自己不渲染，靠 galleries/<id>.js 里的 characters）。
+// 插完必须补一次上色 + 翻译，否则新链接既没颜色也是英文原文。
 setCharsRefresh(() => {
   try {
     applyHighlight(document, settings.highlight);

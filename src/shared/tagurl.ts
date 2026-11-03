@@ -38,14 +38,7 @@ const NS_PATH: Record<string, string> = {
 /** 同一个裸名在多个命名空间下都存在时的裁决顺序：性别标签最常见，其次作品/角色/画师。 */
 const NS_ORDER = ['female', 'male', 'mixed', 'other', 'language', 'type', 'parody', 'character', 'artist', 'group'];
 
-/**
- * 词库命名空间 → 面板 kind 名。
- *
- * 关键：**female / male / mixed / other / language / type 全部归到 `tag`**。
- * 面板的「标签」这一类本来就包含性别标签与语言/类型 —— 它们在站点上都挂在 `/tag/` 下
- * （`/tag/female%3Aahegao-all.html`）。不归过来的话，用户最常加的 `female:*` 会被判成
- * 未知类别，从「默认只铺标签组」的视图里消失（实测就是这条把「点页面标签加入喜好」断言打挂的）。
- */
+/** 词库命名空间 → 面板 kind 名。关键：**female / male / mixed / other / language / type 全部归到 `tag`**。 */
 function normalizeKind(ns: string): string {
   if (ns === 'parody' || ns === 'series') return 'series';
   if (ns === 'circle' || ns === 'group') return 'group';
@@ -54,13 +47,7 @@ function normalizeKind(ns: string): string {
   return 'tag';
 }
 
-/**
- * slug → 它属于哪一类（给面板三栏分组用）。
- *
- * 与 `tagUrl` 共用同一份命名空间归一：能拼出 `/artist/…` 的 slug，分组时就该落在「画师」里。
- * 返回的面板 kind 名与 `collectPageTags` 同口径：tag / artist / series / character /
- * group / type / language。
- */
+/** slug → 它属于哪一类（给面板三栏分组用）。与 `tagUrl` 共用同一份命名空间归一：能拼出 `/artist/…` 的 slug，分组时就该落在「画师」里。 */
 export function kindOfTag(slug: string, map: Record<string, string> | null): string {
   const raw = (slug ?? '').trim();
   if (!raw) return 'tag';
@@ -81,12 +68,7 @@ function splitNs(slug: string): { ns: string; name: string } | null {
   return { ns: slug.slice(0, i).toLowerCase(), name: slug.slice(i + 1) };
 }
 
-/**
- * 把 slug 归一到站点能认的路径。
- *
- * @param slug 面板里的裸 slug 或带命名空间的 slug
- * @param map  词库的 `map`（`EhtagCache.map`）；没有词库时传 null，裸名一律回落 /tag/
- */
+/** 把 slug 归一到站点能认的路径。@param slug 面板里的裸 slug 或带命名空间的 slug @param map 词库的 `map`（`EhtagCache.map`） */
 export function tagUrl(slug: string, map: Record<string, string> | null): string {
   const raw = (slug ?? '').trim();
   if (!raw) return '';
@@ -113,12 +95,8 @@ export function tagUrl(slug: string, map: Record<string, string> | null): string
   }
 
   const seg = NS_PATH[ns] ?? 'tag';
-  // 站点只认 female: 与 male: 这两个前缀（实测 alltags 页 423 个 /tag/ 链接里，
-  // 带前缀的只有 male:31 + female:34，其余 358 个都是裸名）。
-  //   /tag/female%3Aahegao-all.html → 25 张；/tag/ahegao-all.html → 0 张
-  //   /tag/other%3Afull%20color-all.html → 0 张；/tag/full%20color-all.html → 25 张
-  // 所以 mixed / other / language / type 一律走裸名。
-  // 而 /series/、/artist/、/group/、/character/ 的路径段本身已经表达了命名空间，也不加前缀。
+  // 站点只认 female: 与 male: 这两个前缀（实测 alltags 页 423 个 /tag/ 链接里，带前缀的只有 male:31 + female:34，其余 358 个都是裸名）。
+  // /tag/full%20color-all.html → 25 张所以 mixed / other / language / type 一律走裸名。
   const prefixed = seg === 'tag' && (ns === 'female' || ns === 'male');
   const path = prefixed ? `${ns}:${name}` : name;
   return `/${seg}/${encodeURIComponent(path)}-all.html`;

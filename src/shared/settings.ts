@@ -100,18 +100,11 @@ export function normalizeSettings(raw: unknown): Settings {
   return merged;
 }
 
-/**
- * v0.4.2 新增「整页适配」并把它设为默认。
- * 老用户 storage 里存的是 width（桌面端长条滚动时单页被拉得超出屏幕，用户报「单页显示不全」），
- * 用一次性标记把 width 跟到 page；用户之后自己改成宽度/高度/原始就不再覆盖。
- */
+// v0.4.2 新增「整页适配」并把它设为默认。
+// 老用户 storage 里存的是 width（桌面端长条滚动时单页被拉得超出屏幕，用户报「单页显示不全」），用一次性标记把 width 跟到 page
 const SCROLL_MIGRATED_KEY = 'readerScrollMigrated';
 const FIT_MIGRATED_KEY = 'readerFitMigrated';
-/**
- * v0.5.0：标签语义统一收进高亮页（喜好 / 厌恶 / 屏蔽）。
- * 老的 `filter.blacklist` 一次性并入 `highlight.blocked`，之后 filter.blacklist 恒清空。
- * 只做一次 —— 用户之后自己清空屏蔽列表不会被旧值再灌回来。
- */
+/** v0.5.0：标签语义统一收进高亮页（喜好 / 厌恶 / 屏蔽）。老的 `filter.blacklist` 一次性并入 `highlight.blocked`，之后 filter.blacklist 恒清空。 */
 const BLOCKED_MIGRATED_KEY = 'highlightBlockedMigrated';
 
 export async function loadSettings(): Promise<Settings> {

@@ -117,10 +117,7 @@ export function createBaiduProvider(cfg: BaiduConfig, sink: BaiduTokenSink): Rem
   const dirPath = () => `/apps/${cfg.appName || SYNC_DIR_NAME}/`;
   const filePath = () => `${dirPath()}${SYNC_FILE_NAME}`;
 
-  /**
-   * 一次性 refresh_token：必须原子写回。刷新成功但写回失败时抛 AUTH，
-   * 因为内存里的新 token 已经生效、存储里的旧 token 已作废，继续用会一直 401。
-   */
+  /** 一次性 refresh_token：必须原子写回。刷新成功但写回失败时抛 AUTH，因为内存里的新 token 已经生效、存储里的旧 token 已作废，继续用会一直 401。 */
   async function doRefresh(): Promise<void> {
     if (!refresh) throw new SyncError('AUTH', '没有 refresh_token，需要重新授权');
     const q = new URLSearchParams({

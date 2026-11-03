@@ -46,23 +46,12 @@ export interface SyncDoc {
   rev: number;
   tags: Record<string, TagEntry>;
   settings: Record<string, SettingEntry>;
-  /**
-   * 词库里查不到、被在线机翻过的标签译文（详见 `AutoTagEntry`）。
-   * 老文档没有这个字段是合法的，读取时按空表处理。
-   */
+  /** 词库里查不到、被在线机翻过的标签译文（详见 `AutoTagEntry`）。老文档没有这个字段是合法的，读取时按空表处理。 */
   autoTags: Record<string, AutoTagEntry>;
 }
 
-/**
- * 自动翻译的标签条目。
- *
- * 与词库译文**刻意分开存放**：词库是权威数据（随订阅更新，用户可重建），
- * 自动翻译是本地补救（机器翻译，随时可能被词库取代）。分开的好处是
- * 词库一更新就能精确地把被覆盖的条目删掉，而不必去猜某条译文来自哪一侧。
- *
- * key 用 `${目标语言}|${slug}`，因为同一标签在不同目标语言下的译文不同，
- * 用户切换语言后两种译文都要能各自命中。
- */
+// 自动翻译的标签条目。与词库译文**刻意分开存放**：词库是权威数据（随订阅更新，用户可重建），自动翻译是本地补救（机器翻译，随时可能被词库取代）。
+// key 用 `${目标语言}|${slug}`，因为同一标签在不同目标语言下的译文不同，用户切换语言后两种译文都要能各自命中。
 export interface AutoTagEntry {
   /** 译文 */
   v: string;
@@ -236,13 +225,7 @@ export function diffTags(prev: Settings | null, next: Settings): Record<string, 
   return out;
 }
 
-/**
- * 让 meta 追上当前本地状态：**只在真正不同时才打新时间戳**。
- * 每次推送前都会跑一遍，所以即便某次 `storage.onChanged` 丢了也不会漏同步。
- *
- * `autoTags` 传当前本地的自动翻译表（`tagAuto`）：新增/改译文打新时间戳，
- * 本地消失的条目写成墓碑（`v:''`），这样别的设备也会跟着删掉。
- */
+/** 让 meta 追上当前本地状态：**只在真正不同时才打新时间戳**。每次推送前都会跑一遍，所以即便某次 `storage.onChanged` 丢了也不会漏同步。 */
 export function reconcileMeta(
   settings: Settings,
   meta: SyncMeta,
@@ -287,10 +270,7 @@ export function reconcileMeta(
   return { meta: { ...meta, tags, settings: sets, autoTags: autos }, changed: true };
 }
 
-/**
- * 反推出「meta 所描述的那份标签状态」，供 `diffTags` 使用。
- * 墓碑不进 Settings，所以这里只保留非 none 的项。
- */
+/** 反推出「meta 所描述的那份标签状态」，供 `diffTags` 使用。墓碑不进 Settings，所以这里只保留非 none 的项。 */
 function settingsAsPrev(tags: Record<string, TagEntry>): Settings {
   const base = structuredClone(DEFAULT_SETTINGS);
   const out: Record<TagList, string[]> = { favorite: [], disliked: [], blocked: [] };
@@ -369,10 +349,7 @@ function rankOf(l: TagState): number {
   return i < 0 ? TAG_PRIORITY.length : i; // 墓碑排最后
 }
 
-/**
- * 首次合并（**不传播删除**）：两边都保留，墓碑不生效。
- * 同栏取较新；不同栏取较新，再同则按 屏蔽 > 厌恶 > 喜好。
- */
+/** 首次合并（**不传播删除**）：两边都保留，墓碑不生效。同栏取较新；不同栏取较新，再同则按 屏蔽 > 厌恶 > 喜好。 */
 export function mergeFirstTag(a: TagEntry | undefined, b: TagEntry | undefined): TagEntry | undefined {
   if (!a) return b;
   if (!b) return a;
@@ -403,10 +380,7 @@ export interface MergeResult {
   autoTags: Record<string, AutoTagEntry>;
 }
 
-/**
- * 合并两份文档。`local` 是本机刚算好的（时间戳已校正），`remote` 是云端的。
- * 结果里 `updatedAt` 取三者最大、`rev` 取两者最大 +1。
- */
+/** 合并两份文档。`local` 是本机刚算好的（时间戳已校正），`remote` 是云端的。结果里 `updatedAt` 取三者最大、`rev` 取两者最大 +1。 */
 export function mergeDocs(local: SyncDoc, remote: SyncDoc | null, opts: MergeOptions): MergeResult {
   const tags: Record<string, TagEntry> = {};
   const sets: Record<string, SettingEntry> = {};
@@ -513,23 +487,15 @@ export function applyDoc(base: Settings, doc: SyncDoc): Settings {
   return applySettings(applyTags(base, doc.tags), doc.settings);
 }
 
-/**
- * 把合并后的自动翻译表还原成「扁平存储表」：key 是 `autoTagKey()` 的形式，墓碑不进结果。
- */
+/** 把合并后的自动翻译表还原成「扁平存储表」：key 是 `autoTagKey()` 的形式，墓碑不进结果。 */
 export function applyAutoTags(entries: Record<string, AutoTagEntry>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, ent] of Object.entries(entries)) if (ent.v !== '') out[k] = ent.v;
   return out;
 }
 
-/**
- * 词库更新后剪掉被词库覆盖的自动翻译，并返回被剪掉的键。
- *
- * 用户要求：「当词库更新了这个 tags，那么就删除翻译的 tags 不再上传」。
- * `lookup(slug)` 返回词库译文（查不到返回 undefined）；命中即视为已被权威数据取代。
- * 剪枝要变成一次**墓碑写入**才会上传到云端，所以调用方应把返回的 keys 交给
- * `reconcileMeta` 的 autoTags（本地表里已经没有它们 → 自动生成墓碑）。
- */
+// 词库更新后剪掉被词库覆盖的自动翻译，并返回被剪掉的键。
+// 剪枝要变成一次**墓碑写入**才会上传到云端，所以调用方应把返回的 keys 交给 `reconcileMeta` 的 autoTags（本地表里已经没有它们 → 自动生成墓碑）。
 export function pruneAutoTagsByDict(
   local: Record<string, string>,
   lookup: (slug: string) => string | undefined,
@@ -553,10 +519,7 @@ export function pruneAutoTagsByDict(
 
 const SKEW_LIMIT_MS = 5 * 60 * 1000;
 
-/**
- * 本机时间不可全信：若服务端比本地「新」，本地时间戳一律压到服务端 +1；
- * 若本地超前服务端超过 5 分钟，也压到服务端 +1。返回校正后的 now。
- */
+/** 本机时间不可全信：若服务端比本地「新」，本地时间戳一律压到服务端 +1；若本地超前服务端超过 5 分钟，也压到服务端 +1。 */
 export function correctClock(localNow: number, serverUpdatedAt: number): number {
   if (!serverUpdatedAt) return localNow;
   if (serverUpdatedAt >= localNow) return serverUpdatedAt + 1;

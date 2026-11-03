@@ -50,10 +50,7 @@ function runWarm(urls: string[]): void {
   }
 }
 
-/**
- * 预热一个作品的头部若干页。重复调用同一作品是幂等的。
- * @param count 预取页数，默认 6，上限 WARM_MAX
- */
+/** 预热一个作品的头部若干页。重复调用同一作品是幂等的。 */
 export function warmGallery(g: GalleryLike | null | undefined, count = 6): void {
   const files = g?.files ?? [];
   if (files.length === 0) return;

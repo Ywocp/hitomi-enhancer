@@ -1,11 +1,6 @@
-/**
- * WebDAV 站点 origin 解析（v0.6.3 新增）。
- *
- * 为什么单独成一个纯函数：manifest 里只有 optional_host_permissions，跨域 fetch 必须
- * 先拿到用户对该 origin 的授权（chrome.permissions.request 的 origins 要写成
- * `origin/*` 形式，多一个路径段就会整条失效）。设置页要拿它去请求权限，自测要覆盖它，
- * 所以从 UI 里拆出来，不碰 chrome API。
- */
+// WebDAV 站点 origin 解析（v0.6.3 新增）。
+// 为什么单独成一个纯函数：manifest 里只有 optional_host_permissions，
+// 跨域 fetch 必须先拿到用户对该 origin 的授权（chrome.permissions.request 的 origins 要写成 `origin/*` 形式，多一个路径段就会整条失效）。
 
 /**
  * 从用户填的 baseUrl 取 origin；解析不了（或不是 http/https）返回 null。

@@ -95,14 +95,8 @@ function persistAuto(): void {
   }, 1200);
 }
 
-/**
- * 词库更新后，剪掉已经被词库覆盖的机翻条目。
- *
- * 用户要求：「当词库更新了这个 tags，那么就删除翻译的 tags 不再上传」。
- * 删除后本地表里没有这些 key，云同步侧的 `reconcileMeta` 会把它们写成墓碑，
- * 其它设备随之删除。词库查询不区分目标语言（词库只提供简体中文），
- * 所以目标语言不是 zh-Hans 时不剪——那边词库本来就不参与。
- */
+// 词库更新后，剪掉已经被词库覆盖的机翻条目。
+// 词库查询不区分目标语言（词库只提供简体中文），所以目标语言不是 zh-Hans 时不剪——那边词库本来就不参与。
 function pruneAutoByDict(next: EhtagCache | null): void {
   if (!next?.map) return;
   let dropped = 0;
@@ -126,11 +120,7 @@ function pruneAutoByDict(next: EhtagCache | null): void {
 
 // ---------- 离线词库（EhTagTranslation） ----------
 
-/**
- * 词库常驻内存：第一次从 chrome.storage.local 异步读一遍，之后只读内存。
- * 模块加载时就发起读请求（不 await），首屏渲染不等它；用到词库的 translateTags
- * 里再 await 同一个 Promise —— 没装词库就是一次空读，随即回落在线机翻。
- */
+/** 词库常驻内存：第一次从 chrome.storage.local 异步读一遍，之后只读内存。模块加载时就发起读请求（不 await），首屏渲染不等它 */
 let dict: EhtagCache | null = null;
 let dictReady: Promise<void> | null = null;
 /** 最近一次翻译用的配置，词库热更新后据此重跑一轮 */
@@ -158,16 +148,8 @@ function dictFor(s: Settings['translate']): EhtagCache | null {
   return s.offlineDict && s.target === 'zh-Hans' ? dict : null;
 }
 
-/**
- * 面板「页面标签栏」用的纯查表：给一个标签 slug（裸名）返回展示文本。
- *
- * 只查本地数据（离线词库 + 自动翻译标签表），不发起任何网络请求 ——
- * 面板每轮渲染都要给几十上百个 chip 配文字，走在线机翻会把面板拖死。
- * 词库没装 / 未命中 / 目标语言不是 zh-Hans → 再看自动翻译表 → 都没有则原样返回 slug。
- *
- * 顺序与页面上完全一致（词库优先、机翻次之）：面板 chip 的文案必须和页面上
- * 那个标签的文案一样，否则用户点 chip 会觉得点错了东西。
- */
+// 面板「页面标签栏」用的纯查表：给一个标签 slug（裸名）返回展示文本。
+// 顺序与页面上完全一致（词库优先、机翻次之）：面板 chip 的文案必须和页面上那个标签的文案一样，否则用户点 chip 会觉得点错了东西。
 export function tagLabelOf(slug: string, kind: string, s: Settings['translate']): string {
   const local = dictFor(s);
   if (local) {
@@ -180,14 +162,9 @@ export function tagLabelOf(slug: string, kind: string, s: Settings['translate'])
   return autoTags[autoKey(slug, s.target)] ?? slug;
 }
 
-/**
- * 面板三栏 chip 的跳转目标：slug → 该标签在 hitomi 上的画廊列表路径。
- *
- * 命名空间归一交给 `tagUrl`（裸名拼 /tag/ 会 0 结果，实测 ahegao 属 female、sigma 属 artist），
- * 归一要靠词库反查，所以这个函数必须和 `tagLabelOf` 一样留在 content 侧、由面板回调进来。
- * 词库是「用户偏好」而不是「翻译结果」，所以**不受 translate.target 限制** ——
- * 即使用户把目标语言切成英文、或用机翻，命名空间归一照样要用词库。
- */
+// 面板三栏 chip 的跳转目标：slug → 该标签在 hitomi 上的画廊列表路径。
+// 命名空间归一交给 `tagUrl`（裸名拼 /tag/ 会 0 结果，实测 ahegao 属 female、sigma 属 artist），归一要靠词库反查，
+// 所以这个函数必须和 `tagLabelOf` 一样留在 content 侧、由面板回调进来。
 export function tagPathOf(slug: string, s: Settings['translate']): string {
   if (!s.offlineDict) return tagUrl(slug, null);
   return tagUrl(slug, dict?.map ?? null);
@@ -221,8 +198,7 @@ async function fetchTranslations(texts: string[], s: Settings['translate']): Pro
       const got = Object.entries(res.map).filter(([, v]) => v);
       for (const [k, v] of got) cache[cacheKey(k, s.target)] = v;
       persistCache();
-      // 一条都没回来 = 在线机翻在本机不可用（Bing 空 body / Google 连不通）。
-      // 打标记给面板与回归脚本看，避免把「网络不可达」误判成「译文渲染坏了」。
+      // 一条都没回来 = 在线机翻在本机不可用（Bing 空 body / Google 连不通）。打标记给面板与回归脚本看，避免把「网络不可达」误判成「译文渲染坏了」。
       if (got.length === 0 && missing.length > 0) el.dataset.heMt = 'off';
       else delete el.dataset.heMt;
     }
@@ -267,14 +243,9 @@ export function translateUi(on: boolean): void {
 
 // ---------- 标签 ----------
 
-/**
- * 详情页 / 列表页里「算标签」的链接。
- *
- * 以前这里写死 `/tag/`，于是 `/character/…`、`/artist/…`、`/group/…`、`/series/…`
- * 一条都进不来 —— 实测详情页「角色」行（`ul#characters`）里的
- * `/character/reimu%20hakurei-all.html` 从来没被翻译过，就是这么漏的。
- * 现在按「路径段」而不是「单个 kind」圈定，与 filter.ts 的 SLUG_RE 覆盖同一批命名空间。
- */
+// 详情页 / 列表页里「算标签」的链接。
+// 以前这里写死 `/tag/`，于是 `/character/…`、`/artist/…`、`/group/…`、
+// `/series/…` 一条都进不来 —— 实测详情页「角色」行（`ul#characters`）里的 `/character/reimu%20hakurei-all.html` 从来没被翻译过，就是这么漏的。
 const TAG_SELECTOR =
   '.relatedtags a, .artist-list a, .series-list a, #tags a, ' +
   '.gallery-info a[href*="/tag/"], .gallery-info a[href*="/character/"], ' +
@@ -282,11 +253,8 @@ const TAG_SELECTOR =
   '.gallery-info a[href*="/series/"], .gallery-info a[href*="/circle/"], ' +
   '.dj-desc .he-chars a';
 
-/**
- * 面板点「更新词库」后 background 会写 `ehtag:dict`，这里同步内存副本，
- * 并把页面上已翻译标签的标记清掉重跑一轮 —— 不用刷新页面就能看到新词库。
- * 在线结果缓存（translateCache）不动，未命中词库的标签行为不变。
- */
+// 面板点「更新词库」后 background 会写 `ehtag:dict`，这里同步内存副本，并把页面上已翻译标签的标记清掉重跑一轮 —— 不用刷新页面就能看到新词库。
+// 在线结果缓存（translateCache）不动，未命中词库的标签行为不变。
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes[EHTAG_KEY]) return;
   dict = (changes[EHTAG_KEY].newValue as EhtagCache | undefined) ?? null;
@@ -300,13 +268,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (lastSettings?.tags) void translateTags(document, lastSettings);
 });
 
-/**
- * 改写标签文本前，把原文存进 data-he-orig。
- *
- * 为什么必须存：translateTags 是直接改 textContent 的（标签锚点里只有纯文本），
- * 译文一写下去原文就没了 —— 总开关关闭时只能靠这份备份还原。
- * 只记第一次：同一轮里可能被词库更新重译多次，后面的 `raw` 已经是中文了。
- */
+// 改写标签文本前，把原文存进 data-he-orig。
+// 为什么必须存：translateTags 是直接改 textContent 的（标签锚点里只有纯文本），译文一写下去原文就没了 —— 总开关关闭时只能靠这份备份还原。
 function keepOrig(a: HTMLAnchorElement, raw: string): void {
   if (!a.dataset.heOrig) a.dataset.heOrig = raw;
 }
@@ -425,14 +388,7 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
     }
   }
 
-  // 观测点：本页标签的词库命中情况。`off` = 词库未安装/未启用/目标语言不是简中，
-  // `hit:N` = N 个标签由离线词库直出。面板与 tools/verify.mjs 都读这个标记，
-  // 用来区分「汉化来自词库」与「汉化来自在线机翻」，避免网络故障时误判。
-  //
-  // 计数必须**从 DOM 现状重数**，不能用本轮的 dictHits：已经译过的标签在循环开头就被
-  // `if (a.dataset.heTr) continue` 跳过，第二轮之后 dictHits 恒为 0，会把 hit:N 覆盖成
-  // hit:0（表现为「命中了 556 个但标记显示 0」）。MutationObserver 会反复调用本函数，
-  // 所以这个坑一定会踩到。
+  // 观测点：本页标签的词库命中情况。面板与 tools/verify.mjs 都读这个标记，用来区分「汉化来自词库」与「汉化来自在线机翻」，避免网络故障时误判。
   let dictFinal = 0;
   let autoFinal = 0;
   for (const a of nodes) {
@@ -460,8 +416,7 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
       el.textContent = hit + mark;
       el.title = text;
       el.dataset.heTr = 'auto';
-      // 在线机翻结果额外落一份进「自动翻译的标签表」：这份要参与云同步，
-      // 且词库更新后能被精确剪掉（见 pruneAutoByDict）。
+      // 在线机翻结果额外落一份进「自动翻译的标签表」：这份要参与云同步，且词库更新后能被精确剪掉（见 pruneAutoByDict）。
       const k = autoKey(text, s.target);
       if (autoTags[k] !== hit) {
         autoTags[k] = hit;
@@ -485,10 +440,7 @@ function hasTrans(host: HTMLElement): boolean {
   return !!host.querySelector(':scope > .he-tr-title');
 }
 
-/**
- * 译文必须放在标题元素**内部**：
- * 列表卡片 h1.lillie 有 padding-left:300px 的色带，放到外面会顶到卡片最左侧。
- */
+/** 译文必须放在标题元素**内部**：列表卡片 h1.lillie 有 padding-left:300px 的色带，放到外面会顶到卡片最左侧。 */
 function makeTransNode(text: string): HTMLElement {
   const span = document.createElement('span');
   span.className = 'he-tr-title';

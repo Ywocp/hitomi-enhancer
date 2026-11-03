@@ -70,8 +70,7 @@ export function exprMatch(expr: string, candidates: string[]): boolean {
 /** 命中屏蔽标签？与筛选开关无关，独立判定 */
 function isBlocked(info: CardInfo, blocked: string[]): boolean {
   if (blocked.length === 0) return false;
-  // exprMatch 让屏蔽项也支持 `a & b` / `a | b`（与喜好/厌恶同一套语法）；
-  // hitList 兜住 `kind:name` 与裸名互相匹配的情况。
+  // exprMatch 让屏蔽项也支持 `a & b` / `a | b`（与喜好/厌恶同一套语法）；hitList 兜住 `kind:name` 与裸名互相匹配的情况。
   return hitList2(info.slugs, blocked) || blocked.some((e) => exprMatch(e, info.slugs));
 }
 
@@ -124,13 +123,10 @@ export function applyFilter(root: ParentNode, settings: Settings): ApplyResult {
   return { stats, hidden, allHidden: cards.length > 0 && stats.visible === 0 };
 }
 
-/**
- * 页数过滤为什么需要这个：`card.dataset.hePages` 是 enhance.ts 的 `setBadge()`
- * 在**异步** `fetch-pages` 回来后才写的，而 `runAll()` 里 `applyFilter()` 先于
- * `applyEnhance()` 跑 —— 首轮过滤时页数全是 0，`keepCard()` 里 `info.pages > 0`
- * 整段跳过，于是「页数区间」形同虚设。这里让 enhance 在写完页数后回调一次，
- * 用节流合并成一批重过滤，避免每来一页就全量扫一遍 DOM。
- */
+// 页数过滤为什么需要这个：`card.dataset.hePages` 是 enhance.ts 的 `setBadge()` 在**异步** `fetch-pages` 回来后才写的，
+// 而 `runAll()` 里 `applyFilter()` 先于 `applyEnhance()` 跑 —— 首轮过滤时页数全是 0，`keepCard()` 里 `info.pages > 0` 整段跳过，
+// 于是「页数区间」形同虚设。
+// 这里让 enhance 在写完页数后回调一次，用节流合并成一批重过滤，避免每来一页就全量扫一遍 DOM。
 const REFILTER_MS = 250;
 let lastFilterSettings: Settings | null = null;
 let refilterTimer = 0;
@@ -159,13 +155,9 @@ export function scheduleRefilter(): void {
 const TAG_LINK_SELECTOR =
   '.relatedtags a, .artist-list a, .series-list a, #related-content a, .gallery-content .relatedtags a';
 
-/**
- * 可拾取的「作品标题」锚点（拾取模式与拖拽源都用它）。
- *
- * 用户要求「指定画廊（高亮或屏蔽标题）也能加入/拖入收藏或厌恶栏」：
- * 之前 `markPicking()` 只给标签链接加 `.he-pick`，标题在网页上完全没有拾取入口 ——
- * 点了没反应，看上去就是「功能没生效」。
- */
+// 可拾取的「作品标题」锚点（拾取模式与拖拽源都用它）。
+// 用户要求「指定画廊（高亮或屏蔽标题）也能加入/拖入收藏或厌恶栏」：之前 `markPicking()` 只给标签链接加 `.he-pick`，
+// 标题在网页上完全没有拾取入口 —— 点了没反应，看上去就是「功能没生效」。
 const TITLE_PICK_SELECTOR = '.gallery-content > div > h1.lillie > a, #gallery-brand > a';
 
 /** applyHighlight 每次都会带最新的 highlight 设置，这里留一份给点击处理用 */
@@ -201,8 +193,7 @@ async function onPickClick(e: MouseEvent): Promise<void> {
     const info = tagSlugOf(a);
     if (info) slug = info.slug;
   } else if (titleA) {
-    // 标题的「slug」= `title:` + 去空白后的完整标题文本。
-    // 先取 clone 再剔掉译文 span 与页数徽章，否则会把中文译文也一起存进去。
+    // 标题的「slug」= `title:` + 去空白后的完整标题文本。先取 clone 再剔掉译文 span 与页数徽章，否则会把中文译文也一起存进去。
     const clone = titleA.cloneNode(true) as HTMLElement;
     clone.querySelectorAll('.he-tr-title, .he-pages, .he-detail-pages').forEach((n) => n.remove());
     const entry = titleEntryOf(clone.textContent ?? '');
@@ -248,15 +239,9 @@ export function installTagPicker(): void {
   // 捕获阶段：必须抢在站点自己的跳转处理之前
   document.addEventListener('click', (e) => void onPickClick(e), true);
 
-  /**
-   * 标题锚点拖动时，把「标题条目」塞进 dataTransfer。
-   *
-   * 为什么不能像标签那样让面板从 URL 反解：标签的 href 里就带 slug
-   * （`/tag/apron-all.html`），而作品的 href 是 `/doujinshi/xxx-123.html` ——
-   * 编号里没有任何标题信息，URL 是不可逆的。所以在拖动源头把文本带上。
-   * 自定义 MIME 在同一个浏览器的拖拽过程中会原样送达；`text/plain` 作为兜底
-   * （某些平台会丢自定义类型），两者都写成 `title:` 开头，面板一眼能认。
-   */
+  // 标题锚点拖动时，把「标题条目」塞进 dataTransfer。
+  // 为什么不能像标签那样让面板从 URL 反解：标签的 href 里就带 slug （`/tag/apron-all.html`），
+  // 而作品的 href 是 `/doujinshi/xxx-123.html` —— 编号里没有任何标题信息，URL 是不可逆的。
   document.addEventListener(
     'dragstart',
     (e) => {
@@ -286,8 +271,7 @@ export function markPicking(mode: Settings['highlight']['picking']): void {
     a.classList.toggle('he-pick-fav', mode === 'favorite');
     a.classList.toggle('he-pick-dis', mode === 'disliked');
     a.classList.toggle('he-pick-blk', mode === 'blocked');
-    // 桌面端拖拽：`<a>` 本来就原生可拖（拖出来的是它的 href），
-    // 面板按 URL 解析 slug 即可，这里不需要额外挂 draggable/dragstart。
+    // 桌面端拖拽：`<a>` 本来就原生可拖（拖出来的是它的 href），面板按 URL 解析 slug 即可，这里不需要额外挂 draggable/dragstart。
   };
   document.querySelectorAll<HTMLElement>(TAG_LINK_SELECTOR).forEach(paint);
   // 标题也要可拾取（用户要求「高亮或屏蔽标题的指定画廊」也能加入三栏）
@@ -321,13 +305,8 @@ const TAG_SCOPE = TAG_SCOPE_CONTAINERS.split(', ')
   .map((c) => `${c} a`)
   .join(', ');
 
-/**
- * 作品标题的锚点（用户指定：`作品/html/body/div[1]/div[5]/div[1]/h1/a`）。
- *
- * 列表卡片是 `.gallery-content > div > h1.lillie > a`；详情页标题是 `#gallery-brand > a`。
- * 两处都是「作品名」，都该参与高亮。**不含译文 span**（`.he-tr-title` 在 h1 里、不在 a 里，
- * 所以按 a 取 textContent 只会拿到原文，正合适 —— 用户填的关键字多半是原文）。
- */
+// 作品标题的锚点（用户指定：`作品/html/body/div[1]/div[5]/div[1]/h1/a`）。
+// **不含译文 span**（`.he-tr-title` 在 h1 里、不在 a 里，所以按 a 取 textContent 只会拿到原文，正合适 —— 用户填的关键字多半是原文）。
 const TITLE_SCOPE = '.gallery-content > div > h1.lillie > a, #gallery-brand > a';
 
 export function applyHighlight(root: ParentNode, s: Settings['highlight']): void {
@@ -370,27 +349,16 @@ export function applyHighlight(root: ParentNode, s: Settings['highlight']): void
   applyTitleHighlight(root, s);
 }
 
-/**
- * 作品标题也参与高亮 / 屏蔽（用户要求把 `.visual-title > h1 > a` 纳入可高亮范围）。
- *
- * 标题不是标签：它是一整串自由文本（`Dekapai Megane Chin Ochi Hon (Heaven Burns Red) [Digital]`）。
- * 所以不能用 `exprMatch` 的「等值 / 后缀」语义，改成**子串包含**：
- * 用户填 `heaven burns red` 就命中所有标题里含这串字的作品。
- *
- * 三档语义与标签一致：屏蔽 = 划线灰底并且**隐藏整张卡**（由 `applyFilter` 用 `slugs` 单独判，
- * 这里只管上色；标题里的关键字命中屏蔽时也要藏卡，见 `titleBlocked()`）。
- */
+// 作品标题也参与高亮 / 屏蔽（用户要求把 `.visual-title > h1 > a` 纳入可高亮范围）。
+// 所以不能用 `exprMatch` 的「等值 / 后缀」语义，改成**子串包含**：用户填 `heaven burns red` 就命中所有标题里含这串字的作品。
 /** 只保留标签类条目（去掉 `title:` 前缀的作品标题条目） */
 function tagOnly(list: string[]): string[] {
   return list.filter((e) => !isTitleEntry(e));
 }
 
-/**
- * 参与「标题子串匹配」的条目：`title:` 条目去掉前缀，裸条目原样参与。
- *
- * 为什么裸条目也算：v0.6.9 起用户手输的关键字（`heaven burns red`）就靠子串命中标题，
- * 直接砍掉会让既有列表失效 —— 加前缀只是给「点选/拖入」一个精确通道，不改变老语义。
- */
+// 参与「标题子串匹配」的条目：`title:` 条目去掉前缀，裸条目原样参与。
+// 为什么裸条目也算：v0.6.9 起用户手输的关键字（`heaven burns red`）就靠子串命中标题，
+// 直接砍掉会让既有列表失效 —— 加前缀只是给「点选/拖入」一个精确通道，不改变老语义。
 function titleMatchList(list: string[]): string[] {
   return list.map(titleTextOf);
 }
@@ -446,16 +414,7 @@ export function titleBlocked(card: HTMLElement, blocked: string[]): boolean {
   );
 }
 
-/**
- * 扫出当前页面出现的所有标签，供面板「页面标签栏」渲染。
- *
- * 列表页取全部已渲染卡片（含无缝加载追加的）的标签链接并集并计次；
- * 详情页取该作品自己的标签（`#related-content` / `.artist-list` / `.series-list`）。
- * 面板不碰 DOM，只吃这份数据，所以这里统一把 `kind` 与出现次数算好。
- *
- * 译名不在这里查表 —— content 侧拿不到词库时不该拖慢面板渲染，
- * 由调用方（index.tsx）用已经在内存里的 `ehtagLookup` 补齐 `label`。
- */
+/** 扫出当前页面出现的所有标签，供面板「页面标签栏」渲染。面板不碰 DOM，只吃这份数据，所以这里统一把 `kind` 与出现次数算好。 */
 export function collectPageTags(root: ParentNode = document): Array<{ slug: string; kind: string; count: number }> {
   const out = new Map<string, { slug: string; kind: string; count: number }>();
   root.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((a) => {
@@ -464,8 +423,7 @@ export function collectPageTags(root: ParentNode = document): Array<{ slug: stri
     const kind = m[1].toLowerCase();
     const name = decode(m[2]);
     if (!name) return;
-    // 只收真正展示标签的容器，避免把顶栏导航 / 分页链接也算进来。
-    // 与 applyHighlight 共用 TAG_SCOPE：否则会出现「页面上色了、面板里没有」的错位。
+    // 只收真正展示标签的容器，避免把顶栏导航 / 分页链接也算进来。与 applyHighlight 共用 TAG_SCOPE：否则会出现「页面上色了、面板里没有」的错位。
     if (!a.closest(TAG_SCOPE_CONTAINERS)) return;
     const cur = out.get(name);
     if (cur) cur.count += 1;
@@ -567,12 +525,8 @@ export function injectPageCss(): void {
   document.head.appendChild(style);
 }
 
-/**
- * 撤掉页面级样式表。
- *
- * 必须真删节点，不能只「以后不再注入」：<style> 一旦进了文档，规则就一直生效。
- * 用户报的「点了 OFF 扩展还在起作用」里，列表卡的几何加固与标签配色都来自这里。
- */
+// 撤掉页面级样式表。必须真删节点，不能只「以后不再注入」：<style> 一旦进了文档，规则就一直生效。
+// 用户报的「点了 OFF 扩展还在起作用」里，列表卡的几何加固与标签配色都来自这里。
 export function removePageCss(): void {
   document.getElementById('hitomi-enhancer-css')?.remove();
 }
@@ -580,13 +534,7 @@ export function removePageCss(): void {
 /** 拾取模式的视觉 class（he-pick* 与高亮的 he-fav/he-dis/he-blk 是两套） */
 const PICK_CLASS = ['he-pick', 'he-pick-fav', 'he-pick-dis', 'he-pick-blk', 'he-pick-flash'];
 
-/**
- * 清掉全部上色与拾取状态。
- *
- * 三处来源都要覆盖：标签上色、标题上色（同一套 HL_CLASS、选择器不同）、拾取提示（he-pick*）。
- * 清完把 pickSettings 置空 —— 捕获阶段的点击处理器读的就是它的 picking，
- * 置空后自然直通，不会继续吞点击去改配置。
- */
+/** 清掉全部上色与拾取状态。三处来源都要覆盖：标签上色、标题上色（同一套 HL_CLASS、选择器不同）、拾取提示（he-pick*）。 */
 export function clearHighlight(root: ParentNode = document): void {
   root.querySelectorAll<HTMLElement>('.he-fav, .he-dis, .he-blk, .he-pick, .he-pick-flash').forEach((el) => {
     el.classList.remove(...HL_CLASS, ...PICK_CLASS);
@@ -598,18 +546,8 @@ export function clearHighlight(root: ParentNode = document): void {
 /** 判定「标题被挤走」的阈值：h1 盒左边界比卡片左边界多出这么多像素就算异常 */
 const LAYOUT_TOLERANCE_PX = 40;
 
-/**
- * 布局自检（v0.6.3 加的）。
- *
- * 为什么需要：列表页出现过「封面铺开、标题色带被推到右边」的错位，但扩展自身在干净
- * profile 下复现不出来 —— 真凶是环境里的别的东西。用户不会开 F12，发现问题时也只能
- * 说「排版乱了」，没法定位。这里在每轮 runAll 后量一次前几张卡，把诊断写进
- * documentElement.dataset.heLayoutWarn（只在 F12 可见，不打扰界面），用户下次一句话
- * 反馈就能拿到具体数字。
- *
- * 只量前 3 张：错位一旦发生是全局性的（同一套样式影响所有卡），量更多没有额外信息，
- * 反而在 200 张卡的无缝列表里白跑循环。
- */
+// 布局自检（v0.6.3 加的）。
+// 为什么需要：列表页出现过「封面铺开、标题色带被推到右边」的错位，但扩展自身在干净 profile 下复现不出来 —— 真凶是环境里的别的东西。
 export function checkCardLayout(): void {
   try {
     const html = document.documentElement;

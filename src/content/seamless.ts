@@ -28,11 +28,8 @@ const BLOCK_EXT = '.html';
 const TRIGGER_PX = 900;
 /** 追加前的最小间隔，避免连续触发 */
 const MIN_GAP_MS = 700;
-/**
- * 自动加载页数的兜底值（真实上限来自 settings.enhance.seamlessPages）。
- * 注意语义：设置项是**总页数**（含当前页），内部的 `cap` 是「还能再追加几页」，
- * 换算关系 cap = 总页数 - 1，对外观测点 `heSeamlessCap` 一律报总页数。
- */
+// 自动加载页数的兜底值（真实上限来自 settings.enhance.seamlessPages）。
+// 注意语义：设置项是**总页数**（含当前页），内部的 `cap` 是「还能再追加几页」，换算关系 cap = 总页数 - 1，对外观测点 `heSeamlessCap` 一律报总页数。
 const DEFAULT_CAP = 10;
 interface ListState {
   tag: string;
@@ -57,15 +54,9 @@ let cap = DEFAULT_CAP;
 let appliedCap = -1;
 /** 上一轮拉取失败，末页按钮要显示「重试」 */
 let lastFailed = false;
-/**
- * 我们自己追加进 .gallery-content 的卡片节点。
- *
- * 为什么要留这份引用：站点的分页列表本来就只该有第 1 页的 25 张，
- * 追加是无缝加载的副作用 —— 关掉无缝加载（或关掉总开关）时页面必须回到
- * 「只有第 1 页」的样子，否则用户看到的是「关了还在，只是不再追加」。
- * 按节点引用删而不是按「第 26 张之后全删」——站点会在滚动时自己重排列表，
- * 位置靠不住，引用才靠得住。
- */
+// 我们自己追加进 .gallery-content 的卡片节点。
+// 为什么要留这份引用：站点的分页列表本来就只该有第 1 页的 25 张，
+// 追加是无缝加载的副作用 —— 关掉无缝加载（或关掉总开关）时页面必须回到「只有第 1 页」的样子，否则用户看到的是「关了还在，只是不再追加」。
 const appended: HTMLElement[] = [];
 /** 底部页码条 `<ul>` 的原始 HTML 快照（首次改它之前存下，用于还原） */
 let pagerSnapshot: string | null = null;
@@ -85,13 +76,9 @@ function cdnDomain(): string {
   return 'ltn.hitomi.la';
 }
 
-/**
- * 从 location 反解出 nozomi 需要的几个字段。
- * **逐行对齐** `galleryblock.js:fetch_nozomi()`（:82-143），不要"更宽容"：
- * 站点的规则是先把 filepath 按 `-` 切，再把前面各段依次合并到 elements[1]，
- * 直到只剩两段 —— 这样 `female:yuri`、`sole male`（解码后含空格）等
- * 自带分隔符的 tag 才不会被切坏。首页（空 filepath）等价于 index-all。
- */
+// 从 location 反解出 nozomi 需要的几个字段。
+// **逐行对齐** `galleryblock.js:fetch_nozomi()`（:82-143），不要"更宽容"：站点的规则是先把 filepath 按 `-` 切，再把前面各段依次合并到 elements[1]，
+// 直到只剩两段 —— 这样 `female:yuri`、`sole male`（解码后含空格）等自带分隔符的 tag 才不会被切坏。
 export function parseListState(href: string): ListState | null {
   let filepath = href.replace(/^[a-z]+:\/\/[^/]+/i, '').replace(/^\/+/, '');
   try {
@@ -211,18 +198,9 @@ function container(): HTMLElement | null {
   return document.querySelector<HTMLElement>('.gallery-content');
 }
 
-/**
- * 页面上「一共多少页」；拿不到返回 0（表示未知，不设上限）。
- *
- * 为什么要扫**两条**页码条、而且只增不减：
- *  站点是分两批画页码的 —— 实测（document_start 打点）t≈272ms 时底部只有 `1,2,3`，
- *  到 t≈1482ms 才补成 `1,2,3,...,7908`。而我们 `syncPager()` 会**重写底部那条**，
- *  于是「在 272~1482ms 之间读过一次」就会把 3 当成总页数写进 DOM，
- *  下一次再读到的就是我们自己写的 `1,2,3` —— 自锁成「总共 3 页」，
- *  `loadNext()` 立刻判 `page + loadedPages >= total`，第 3 页就报「已经是最后一页」。
- *  顶部那条 `.page-top` 我们从不改，所以它一定能读到站点的真值；
- *  再加一个单调上限，任何一次读到更大的值都记住，永不回退。
- */
+// 页面上「一共多少页」；拿不到返回 0（表示未知，不设上限）。
+// 为什么要扫**两条**页码条、而且只增不减：站点是分两批画页码的 —— 实测（document_start 打点）t≈272ms 时底部只有 `1,2,3`，
+// 到 t≈1482ms 才补成 `1,2,3,...,7908`。
 let knownTotal = 0;
 
 function totalPages(): number {
@@ -241,11 +219,8 @@ function totalPages(): number {
   return max;
 }
 
-/**
- * 第 N 页的地址，对齐站点 `paging.js:paging_string()`：
- * `basename + extension`，`page !== 1` 时才拼 `?page=N`（首页特例是 `/`）。
- * 直接由当前 pathname 推，不碰 query —— 站点自己的分页链接也是这么生成的。
- */
+// 第 N 页的地址，对齐站点 `paging.js:paging_string()`：`basename + extension`，`page !== 1` 时才拼 `?page=N`（首页特例是 `/`）。
+// 直接由当前 pathname 推，不碰 query —— 站点自己的分页链接也是这么生成的。
 export function pageHref(n: number): string {
   const base = location.pathname || '/';
   return n === 1 ? base : `${base}?page=${n}`;
@@ -260,15 +235,9 @@ let pagerHtml = '';
 /** 上一次我们亲手写进页码条的 HTML（用来区分「站点写的」与「我们写的」） */
 let ourPagerHtml = '';
 
-/**
- * 把底部页码条重画成「当前实际加载到的页」。
- *
- * **逐行复刻** `paging.js:insert_paging()`：`1`（cur>1）→ `...`（cur>4）→
- * `cur-2`（cur>3）→ `cur-1`（cur>2）→ **`cur`（纯文本，站点的「当前页」标记就是没有 `<a>`）**
- * → `cur+1` → `cur+2` → `...`+`last`（cur+3<=last）。
- *
- * 只重写 `<ul>.innerHTML`，不动容器本身 —— 容器上挂着本扩展的跳页框 `input.he-jump`。
- */
+// 把底部页码条重画成「当前实际加载到的页」。
+// **逐行复刻** `paging.js:insert_paging()`：`1`（cur>1）→ `...`（cur>4）→ `cur-2`（cur>3）→ `cur-1`（cur>2）→ **`cur`（纯文本，
+// 站点的「当前页」标记就是没有 `<a>`）** → `cur+1` → `cur+2` → `...`+`last`（cur+3<=last）。
 /** 页码条看起来已经是站点画完的样子（避免存下 `1,2,3` 这种半成品快照） */
 function lookComplete(ul: HTMLElement): boolean {
   if (ul.querySelectorAll('li').length === 0) return false;
@@ -282,12 +251,7 @@ function syncPager(cur: number, last: number): void {
   const ul = pagerUl();
   if (!ul) return;
   // 快照必须在「站点已经把页码条画完整」之后才存。
-  // 两个坑都要躲开：① 首屏 runAll() 可能早于 galleryblock.js，那时 <ul> 还是空的，
-  // 存下来再还原等于把页码条清空；② 站点分两批画（先 `1,2,3`、1.4s 后才补 `...,7908`），
-  // 存到半成品的话，restorePager() 会把「只有 3 页」的假象还原回去。
-  // 判据：里面有省略号 `...`（真·长分页必有），或者已经有指向 page>=3 的链接。
-  // 还要排除「我们自己刚写进去的那份」：站点只重写 <ul>.innerHTML、不换节点，
-  // 所以拿「当前内容是否等于上次我们写入的」就能分辨谁写的。
+  // 两个坑都要躲开：① 首屏 runAll() 可能早于 galleryblock.js，那时 <ul> 还是空的，存下来再还原等于把页码条清空
   if (pagerSnapshot === null && ul.innerHTML !== ourPagerHtml && lookComplete(ul)) {
     pagerSnapshot = ul.innerHTML;
   }
@@ -335,13 +299,7 @@ function hideMore(): void {
   document.querySelector('.he-more')?.remove();
 }
 
-/**
- * 撤掉我们追加过的所有卡片，把列表还原成「只有站点自己的第 1 页」。
- *
- * 顺手复位计数与 dataset：`loadedPages` 不清零的话，重新打开开关时
- * 会以为已经追加了 N 页，直接从第 N+2 页开始抓，中间那几页永远不出现。
- * seenIds 也要放开这些 id —— 它们已经不在页面上了，不能继续算「见过」。
- */
+/** 撤掉我们追加过的所有卡片，把列表还原成「只有站点自己的第 1 页」。seenIds 也要放开这些 id —— 它们已经不在页面上了，不能继续算「见过」。 */
 function dropAppended(): void {
   if (appended.length === 0) {
     loadedPages = 0;
@@ -361,10 +319,7 @@ function dropAppended(): void {
   delete document.documentElement.dataset.heSeamless;
 }
 
-/**
- * 卡片列表末尾、底部页码条之前的「加载下一页」块。
- * 只在「已到自动加载上限」或「已到最后一页」时出现，其余情况移除。
- */
+/** 卡片列表末尾、底部页码条之前的「加载下一页」块。只在「已到自动加载上限」或「已到最后一页」时出现，其余情况移除。 */
 function renderMore(startPage: number): void {
   const box = container();
   if (!box) return;
@@ -407,8 +362,7 @@ function onMoreClick(e: MouseEvent): void {
   const btn = (e.target as Element | null)?.closest?.('.he-more-btn');
   if (!btn || (btn as HTMLButtonElement).disabled) return;
   e.preventDefault();
-  // 手动补一页：上限 +1，之后滚动仍按新上限自动加载。
-  // cap 是「还能再追加几页」，对外暴露的 heSeamlessCap 是总页数，所以要 +1。
+  // 手动补一页：上限 +1，之后滚动仍按新上限自动加载。cap 是「还能再追加几页」，对外暴露的 heSeamlessCap 是总页数，所以要 +1。
   cap = loadedPages + 1;
   document.documentElement.dataset.heSeamlessCap = String(cap + 1);
   lastFailed = false;
@@ -447,10 +401,7 @@ function flipLazyImages(root: ParentNode): number {
   return flipped;
 }
 
-/**
- * 追加下一页。
- * @param manual true = 用户点了末页按钮（忽略 cap，同时把 cap 抬到 +1）
- */
+/** 追加下一页。@param manual true = 用户点了末页按钮（忽略 cap，同时把 cap 抬到 +1） */
 async function loadNext(manual = false): Promise<void> {
   if (!enabled || busy) return;
   const box = container();
@@ -551,12 +502,7 @@ export function initSeamless(): void {
   document.addEventListener('click', onMoreClick, true);
 }
 
-/**
- * 开启/关闭无缝加载，并更新自动加载页数。
- * @param on    总开关（settings.enhance.seamless）
- * @param pages 自动加载的**总页数**（settings.enhance.seamlessPages，1-50）。
- *              注意是总页数不是额外页数：设 10 = 当前页 + 自动追加 9 页 = 一共 10 页。
- */
+/** 开启/关闭无缝加载，并更新自动加载页数。注意是总页数不是额外页数：设 10 = 当前页 + 自动追加 9 页 = 一共 10 页。 */
 export function setSeamless(on: boolean, pages = DEFAULT_CAP): void {
   enabled = on;
   if (!on) {
@@ -571,8 +517,7 @@ export function setSeamless(on: boolean, pages = DEFAULT_CAP): void {
 
   // 面板里改了页数要当场上限，不用刷新页面。
   const wanted = Math.max(1, Math.min(50, Math.round(pages) || DEFAULT_CAP));
-  // 内部 cap 记的是「最多再追加几页」，所以要减掉已经显示的第 1 页；
-  // 对外暴露的 heSeamlessCap 是总页数（cap + 1），跟设置项语义一致。
+  // 内部 cap 记的是「最多再追加几页」，所以要减掉已经显示的第 1 页；对外暴露的 heSeamlessCap 是总页数（cap + 1），跟设置项语义一致。
   const capOf = (total: number): number => Math.max(0, total - 1);
   // 只在「设置值真的变了」时把 cap 拉回设置值。
   // 不能用 loadedPages < cap 之类的关系去推 —— 用户点过末页按钮后 cap 已大于设置值，
@@ -583,8 +528,7 @@ export function setSeamless(on: boolean, pages = DEFAULT_CAP): void {
   }
   document.documentElement.dataset.heSeamlessCap = String(cap + 1);
 
-  // runAll() 会被 MutationObserver 反复调用，而追加卡片本身又会触发它 ——
-  // 所以不能无条件重置计数，否则刚追加一页就被清零、一直从第 2 页重抓。
+  // runAll() 会被 MutationObserver 反复调用，而追加卡片本身又会触发它 —— 所以不能无条件重置计数，否则刚追加一页就被清零、一直从第 2 页重抓。
   // 只有真的换了页面（href 变了）才重置。
   if (lastHref !== location.href) {
     lastHref = location.href;
@@ -611,9 +555,7 @@ export function setSeamless(on: boolean, pages = DEFAULT_CAP): void {
     // 为什么排三次而不是一次：这几次打点的含义各不相同，缺一个就会漏。
     //  - 600ms  站点卡片的懒加载图还没换真图，页面高度偏矮，「到底了」是误判
     //  - 1600ms 图陆续到位；站点的 galleryblock.js 也在这附近才补完页码条
-    //  - 3200ms 兜底网络慢的情况
-    //
-    // 更关键的一种情况：浏览器恢复滚动位置到页底时不会派发 scroll 事件，
+    // - 3200ms 兜底网络慢的情况更关键的一种情况：浏览器恢复滚动位置到页底时不会派发 scroll 事件，
     // 于是 onScroll 永远不触发 —— 用户刷新一个已经滚到底的列表页，无缝加载就不工作了。
     for (const delay of [600, 1600, 3200]) {
       window.setTimeout(() => {

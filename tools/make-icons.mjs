@@ -1,14 +1,6 @@
-/**
- * 生成扩展图标（16/32/48/128 PNG，零依赖，只用 node:zlib）。
- *
- * 为什么要自己画：`chrome.contextMenus` 的菜单项图标**取自 manifest 的 `icons`**——
- * 没有 icons 时，右键菜单里那一项就是通用拼图块，用户根本认不出是哪个扩展。
- *
- * 设计沿用站点封面的「叠页」意象：深色背板 + 两页错位书页，配色取站点的
- * #272733（背板）/ #cc9999（标题色带）/ #ffffff。
- *
- * 用法：node tools/make-icons.mjs
- */
+// 生成扩展图标（16/32/48/128 PNG，零依赖，只用 node:zlib）。
+// 为什么要自己画：`chrome.contextMenus` 的菜单项图标**取自 manifest 的 `icons`**—— 没有 icons 时，右键菜单里那一项就是通用拼图块，
+// 用户根本认不出是哪个扩展。
 import { deflateSync } from 'node:zlib';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';

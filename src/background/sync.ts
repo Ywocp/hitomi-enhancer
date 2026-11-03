@@ -75,13 +75,9 @@ const DEFAULT_LABEL: Record<ProviderId | 'off', string> = {
   baidu: '百度网盘（实验性）',
 };
 
-/**
- * 回写本地期间挡住 onChanged，避免把自己写的数据又标成待同步。
- *
- * 用「到什么时候为止」而不是布尔：`storage.onChanged` 是异步派发的，回写函数返回时
- * 事件可能还没到，布尔锁会被提前解开，于是自己写的数据又被计成 pending，
- * 下一次自动同步再推一遍 —— 无限循环。
- */
+// 回写本地期间挡住 onChanged，避免把自己写的数据又标成待同步。
+// 用「到什么时候为止」而不是布尔：`storage.onChanged` 是异步派发的，回写函数返回时事件可能还没到，布尔锁会被提前解开，
+// 于是自己写的数据又被计成 pending，下一次自动同步再推一遍 —— 无限循环。
 let quietUntil = 0;
 const QUIET_MS = 1500;
 /** 同一时刻只跑一个同步，后来的直接复用 */
@@ -259,12 +255,8 @@ export async function syncTest(): Promise<{ ok: boolean; detail: string }> {
 
 const BAIDU_REDIRECT = 'https://hitomi-enhancer.invalid/baidu-callback';
 
-/**
- * 起授权流程：返回要打开的授权页 URL，同时把 state 记到 meta 里防 CSRF。
- *
- * 用 `launchWebAuthFlow` 拿回调；百度要求 `redirect_uri` 必须是开放平台里登记过的，
- * 这里用一个固定的占位域名（`*.invalid` 不会真的解析），实际靠拦截 URL 变化取 code。
- */
+// 起授权流程：返回要打开的授权页 URL，同时把 state 记到 meta 里防 CSRF。
+// 百度要求 `redirect_uri` 必须是开放平台里登记过的，这里用一个固定的占位域名（`*.invalid` 不会真的解析），实际靠拦截 URL 变化取 code。
 export async function baiduBeginAuth(): Promise<{ ok: boolean; url?: string; error?: string; redirect?: string }> {
   const meta = await loadMeta();
   if (meta.provider !== 'baidu') return { ok: false, error: '先把同步后端切到百度网盘' };
@@ -312,20 +304,14 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/**
- * 首连之外的主流程。`firstPolicy` 只在首次连接（`needsResolve` 未定）时使用。
- *
- * 「先拉后推」：先 `pull` 拿 etag，再 `push(ifMatch)`。中间被别人改过就是一个
- * `CONFLICT`，这时重放一次（重新拉+重新合并）最多 3 轮，不改策略。
- */
+/** 首连之外的主流程。`firstPolicy` 只在首次连接（`needsResolve` 未定）时使用。「先拉后推」：先 `pull` 拿 etag，再 `push(ifMatch)`。 */
 async function runSync(
   meta: SyncMeta,
   provider: RemoteProvider,
   opts: { firstPolicy?: 'merge' | 'local' | 'remote'; reason: string }
 ): Promise<SyncReport> {
   const settings = await loadSettings();
-  // 词库已经收录的自动翻译，同步前先剪掉 —— 剪在 buildDoc 之前，墓碑才能搭这一轮的车一起上云；
-  // 剪在 push 之后就得等用户下次改设置才传得出去
+  // 词库已经收录的自动翻译，同步前先剪掉 —— 剪在 buildDoc 之前，墓碑才能搭这一轮的车一起上云；剪在 push 之后就得等用户下次改设置才传得出去
   const autoTags = await pruneAutoByDict(await readAutoTags());
 
   let cur = meta;
@@ -430,9 +416,8 @@ async function runSync(
     }
     return { ok: false, error: '云端一直被其它设备改写，请稍后再试' };
   } finally {
-    // 词库是附属资源：它失败不能把主流程（设置/标签）的结论改掉，所以放在
-    // 主流程之外、且自己吞异常。放 finally 是为了「即便上面推设置失败，
-    // 词库该同步的还是同步」—— 它们之间没有依赖。
+    // 词库是附属资源：它失败不能把主流程（设置/标签）的结论改掉，所以放在主流程之外、且自己吞异常。
+    // 放 finally 是为了「即便上面推设置失败，词库该同步的还是同步」—— 它们之间没有依赖。
     await syncDict(provider).catch(() => undefined);
     if (unlockFn) await unlockFn().catch(() => undefined);
   }
@@ -497,11 +482,8 @@ function summarizeMerge(remote: SyncDoc | null, merged: SyncDoc): string {
   return parts.length ? parts.join('，') : '已同步';
 }
 
-/**
- * 把合并结果写回本地（Settings + 自动翻译表）。
- * 只写这两个键 —— `sync:meta` 由调用方紧接着保存，这里动它会被覆盖，
- * 而且会打乱 `runSync` 刚算好的 rev。
- */
+// 把合并结果写回本地（Settings + 自动翻译表）。
+// 只写这两个键 —— `sync:meta` 由调用方紧接着保存，这里动它会被覆盖，而且会打乱 `runSync` 刚算好的 rev。
 async function applyLocal(base: Settings, doc: SyncDoc): Promise<void> {
   quietUntil = Date.now() + QUIET_MS;
   await chrome.storage.local.set({
@@ -519,13 +501,9 @@ function lookupDict(dict: EhtagCache, slug: string): string | undefined {
   return map[lower] ?? map[bare];
 }
 
-/**
- * 词库命中过的自动翻译要剪掉（用户要求：词库更新后不再上传该条）。
- *
- * 剪掉只是删键，但「删」这个动作必须能被云端看见 —— 所以剪枝后本地自动翻译表
- * 少了一条，`reconcileMeta` 自然会为它生成墓碑 `{v:''}`，随下一轮 push 出去。
- * 纯函数部分不碰 storage，方便 E2E 直接调。
- */
+// 词库命中过的自动翻译要剪掉（用户要求：词库更新后不再上传该条）。
+// 剪掉只是删键，但「删」这个动作必须能被云端看见 —— 所以剪枝后本地自动翻译表少了一条，`reconcileMeta` 自然会为它生成墓碑 `{v:''}`，
+// 随下一轮 push 出去。
 async function pruneAutoByDict(table: Record<string, string>): Promise<Record<string, string>> {
   const covered = Object.keys(table).filter((k) => {
     const i = k.indexOf('|');
@@ -571,10 +549,7 @@ export function syncNow(reason = 'manual'): Promise<SyncReport> {
   return inflight;
 }
 
-/**
- * 首次连接：先探一下云端有没有东西，有就返回冲突概览让用户选；
- * 没东西就直接把本地推上去。
- */
+/** 首次连接：先探一下云端有没有东西，有就返回冲突概览让用户选；没东西就直接把本地推上去。 */
 export async function syncFirst(policy?: 'merge' | 'local' | 'remote'): Promise<SyncReport> {
   const meta = await loadMeta();
   const provider = providerOf(meta);
@@ -643,14 +618,8 @@ export async function syncDisconnect(removeRemote: boolean): Promise<SyncReport>
 
 const AUTO_SYNC_DELAY_MS = 8000;
 
-/**
- * 记录本地改动，等一小会儿再自动同步（攒批量，别每敲一个字符都推一次）。
- *
- * `quietUntil` 窗口内不能直接 return —— 那会把「同步刚写完、用户马上又改了一项」
- * 这类真实改动一起丢掉，要等下一次无关改动才补得回来。改成推迟到窗口结束再判：
- * 那时 reconcileMeta 按内容比对，自己的回声 `changed === false` 自然被忽略，
- * 用户的真实改动则照常登记。
- */
+// 记录本地改动，等一小会儿再自动同步（攒批量，别每敲一个字符都推一次）。
+// `quietUntil` 窗口内不能直接 return —— 那会把「同步刚写完、用户马上又改了一项」这类真实改动一起丢掉，要等下一次无关改动才补得回来。
 let pendingTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function markPending(): Promise<void> {
@@ -676,8 +645,7 @@ async function markPending(): Promise<void> {
 export function watchChanges(): void {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
-    // 不要在这里判 quietUntil：窗口内到达的真实改动也要登记，
-    // markPending 会把它们推迟到窗口结束后按内容比对
+    // 不要在这里判 quietUntil：窗口内到达的真实改动也要登记，markPending 会把它们推迟到窗口结束后按内容比对
     if (changes.settings || changes[AUTO_TAG_KEY] || changes[EHTAG_KEY]) void markPending();
   });
 }

@@ -76,11 +76,8 @@ function isAdNode(el: Element): boolean {
   return false;
 }
 
-/**
- * 摘掉广告节点后，向上清理变成空壳的祖先（广告位容器本身）。
- * 只清「既没有子元素、也没有非空白文本」的层，且最多上溯 3 层，
- * 避免把 .top-content / .container 这类真实布局容器一起干掉。
- */
+// 摘掉广告节点后，向上清理变成空壳的祖先（广告位容器本身）。
+// 只清「既没有子元素、也没有非空白文本」的层，且最多上溯 3 层，避免把 .top-content / .container 这类真实布局容器一起干掉。
 function pruneEmptyAncestors(start: Element | null): void {
   let el: Element | null = start;
   for (let depth = 0; el && depth < 3; depth += 1) {
@@ -98,10 +95,7 @@ export interface AdblockResult {
   removed: number;
 }
 
-/**
- * 清理当前文档里的广告残留。幂等：已摘掉的节点不会再被选中。
- * 返回本次移除的节点数（首次运行约 10+，之后随 MutationObserver 触发通常为 0）。
- */
+/** 清理当前文档里的广告残留。幂等：已摘掉的节点不会再被选中。 */
 export function cleanAds(root: ParentNode = document): AdblockResult {
   const targets: Element[] = [];
   root.querySelectorAll('script[src], iframe, ins, [data-clocid], [data-clipid], [data-admpid]').forEach((el) => {
