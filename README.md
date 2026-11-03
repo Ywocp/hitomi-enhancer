@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.7.2**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.7.3**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -212,10 +212,14 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
   - 取页机制照抄站点 `galleryblock.js`：对 `<tag>-<language>.nozomi` 发
     `Range: bytes=(page-1)*25*4 - page*25*4-1`，响应是 25 个大端 int32（每 4 字节一个 galleryid），
     再逐个取 `//<domain>/galleryblock/<id>.html` 片段。只 append，不像站点那样整块替换 `.gallery-content`
-  - 实测只有 `index-*` / `tag/*` / `series/*` 有 nozomi；`artist/*`、`type/*`、带 `popular`/`date` 排序的
-    area 页、`doujinshi/*` 都是 404 —— 这些页面不启用无缝加载，退回普通分页
-  - `parseListState()` 逐行对齐站点 `fetch_nozomi()` 的 URL 解析（含 area / orderby / orderbykey 的切分规则），
-    搜索页与详情页返回 `null` 直接跳过
+  - 实测有 nozomi 的：`index-*`、`tag/*`、`series/*`、`artist/*`、`character/*`、
+    `popular/<today|week|month|year>-<lang>`、`date/<YYYY-MM-DD>-all`（后者 CDN 当前一律 404，站点自己也拿不到）。
+    `type/*` 与 `date/popular/*` 是 404 —— 这些页面不启用无缝加载，退回普通分页
+  - `parseListState()` 逐行对齐站点 `fetch_nozomi()`：filepath 按 `-` 切后，把前面各段并进第 2 段直到只剩两段；
+    若首段含 `/`，**只有「第 2 段 === popular」这一种形态**会被摘掉记进 `popular`，剩下两段才是 area 与 tag。
+    地址形态是 `/area/popular?/tag-language.nozomi`。搜索页与详情页返回 `null` 直接跳过
+  - **Range 416 当作「数据到头」**：列表作品数不足一页时，越界的那次 Range 请求返回 416，
+    按 `end` 处理而不是 `error`（画师页常常只有个位数作品）
   - **底部页码条跟着实际页码走**：站点只在加载时画一次页码条，追加卡片后仍高亮第 1 页。
     扩展用 `syncPager(cur, last)` 复刻 `paging.js:insert_paging()` 的算法重绘**底部**那条
     （顶部不动、容器不清空所以跳页输入框还在），当前页是唯一没有 `<a>` 的 `<li>`。
@@ -890,6 +894,28 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
     HEAD 版与工作区版，两边产出字符串相等即逐字节等价。注意要用 `minify:true` 而不是 `format:'esm'`+去空行，
     后者会把字符串里的行内空白算成差异（会误报 5 个文件）。另外别在 `node -e` / heredoc 里写带反斜杠的正则，
     反斜杠会被 shell 吃掉导致 `SyntaxError: Expected ';', '}' or <eof>` —— 把脚本写成 `.cjs` 文件再跑。
+
+106. **列表页 nozomi 地址只有一种 `popular` 插入形态**（v0.7.3）。站点的 `galleryblock.js:fetch_nozomi()`
+     只做一件事：把 filepath 按 `/` 切开，**若第 2 段等于 `popular` 就摘掉并记住**，剩下的两段才是 area 与 tag；
+     拼地址时是 `/area/popular?/tag-language.nozomi`。v0.7.2 之前把它当成 `/area/orderby/orderbykey/tag-lang`，
+     于是 `/popular/today-all` 拼出 `/popular/popular/today/today-all.nozomi` → CDN 404 →
+     浏览器按 CORS 报错 → 页内只有一句 `无缝加载失败 TypeError: Failed to fetch`。
+     **这个报错跟「地址拼错」没有任何表面联系**，别顺着 CORS 去查权限。
+     真值：`/popular/today-all`、`/index-chinese`、`/tag/female:yuri-chinese`（真冒号，不是 %3A）都 206。
+     `/date/<日期>-all` 现在 CDN 一律 404，**站点自己发同一个请求也 404**，不是扩展的锅。
+
+107. **verify 里「第一个 background.js」可能不是本扩展**（v0.7.3）。调试实例上还装着别的扩展
+     （VPN 检测、下载器、Comic++…），它们的 Service Worker 也叫 `background.js`。
+     `extPageConn()` 当年按 `url.includes('background.js')` 找，会连到别人的扩展上：
+     `chrome.runtime.id` 拿到别人的 ID → `Target.createTarget` 开出**别人的** `popup.html` →
+     断言只报一句「popup 没挂上 DOM」，看着像自己的 popup 渲染坏了。
+     正确做法：用本扩展独有的 `worker.html`（页内 iframe）反解 ID，之后一律按
+     `chrome-extension://<id>/background.js` 精确匹配；attach 后还要用 `location.href` 复核一次。
+
+108. **Range 416 是「数据到头」，不是错误**（v0.7.3）。画师页 `/artist/kaneko-all.html` 只收录 6 个作品，
+     第 2 页的 `Range: bytes=100-199` 直接返回 416（起点越过文件末尾）。
+     旧代码把任何非 200/206 都当失败，于是 `dataset.heSeamless='error'`、界面显示「无缝加载失败」，
+     而真实状态是「这个列表就这么多，已经到底了」。修法：416 直接返回空数组，走已有的 `end` 分支。
 
 ## 调试工具
 

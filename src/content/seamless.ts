@@ -35,8 +35,8 @@ interface ListState {
   tag: string;
   language: string;
   area: string;
-  orderby: string;
-  orderbykey: string;
+  /** 站点只在 area 段后面出现过 popular 这一层（`/date/popular/${tag}-${lang}.html`），非空时插在 area 与 tag 之间 */
+  popular: string;
   page: number;
 }
 
@@ -88,7 +88,7 @@ export function parseListState(href: string): ListState | null {
   }
 
   // 首页：站点把空 filepath 当作 index-all
-  if (!filepath) return { tag: 'index', language: 'all', area: '', orderby: '', orderbykey: '', page: 1 };
+  if (!filepath) return { tag: 'index', language: 'all', area: '', popular: '', page: 1 };
 
   let page = 1;
   const q = /[?&]page=(\d+)$/.exec(filepath);
@@ -98,7 +98,7 @@ export function parseListState(href: string): ListState | null {
   }
 
   // 只剩 `?page=N` 的也是首页
-  if (!filepath) return { tag: 'index', language: 'all', area: '', orderby: '', orderbykey: '', page };
+  if (!filepath) return { tag: 'index', language: 'all', area: '', popular: '', page };
 
   // 搜索页走另一套（search.js 的 compressed_nozomi_prefix），不接管
   if (/^search(\.html)?$/i.test(filepath)) return null;
@@ -112,17 +112,16 @@ export function parseListState(href: string): ListState | null {
 
   let tag = elements[0];
   let area = '';
-  let orderby = '';
-  let orderbykey = '';
+  let popular = '';
   if (tag.includes('/')) {
     const areaElements = tag.split('/');
-    if (['popular', 'date'].includes(areaElements[1] ?? '')) {
-      orderby = areaElements[1];
-      orderbykey = areaElements[2] ?? '';
-      areaElements.splice(1, 2);
-    } else if (['popular', 'date'].includes(areaElements[0] ?? '')) {
-      orderby = areaElements[0];
-      orderbykey = areaElements[1] ?? '';
+    // 站点只认「area 段的下一段等于 popular」这一种形态（`/date/popular/today-all`），
+    // 把它从中间摘掉、记进 popular，剩下的两段才是 area 与真 tag。
+    // 不能把 `/popular/today-all` 的首段当 orderby：站点那里 area 就是 popular 本身，
+    // 之前按 `area/orderby/key` 拼会得到 `/popular/popular/today/…`，CDN 直接 404（CORS 报 Failed to fetch）。
+    if (areaElements[1] === 'popular') {
+      areaElements.splice(1, 1);
+      popular = 'popular';
     }
     if (areaElements.length !== 2) return null;
     area = areaElements[0];
@@ -133,18 +132,18 @@ export function parseListState(href: string): ListState | null {
   const language = elements[1];
   if (!language || /[^A-Za-z]/.test(language)) return null;
   // 详情页 slug 是 `...-1234567`，末段是数字 → 上面 language 校验已经挡住了
-  return { tag, language, area, orderby, orderbykey, page };
+  return { tag, language, area, popular, page };
 }
 
-/** 拼 nozomi 地址，对齐 `galleryblock.js:150-156` */
+/** 拼 nozomi 地址，对齐 `galleryblock.js:150-156`：`/${area}/${popular?}/${tag}-${language}.nozomi` */
 export function nozomiUrl(state: ListState, page: number): string {
   const domain = cdnDomain();
   const pair = [state.tag, state.language].join('-');
-  if (state.orderby && state.orderbykey) {
-    return `//${domain}/${state.area}/${state.orderby}/${state.orderbykey}/${pair}${NOZOMI_EXT}`;
-  }
-  if (state.area) return `//${domain}/${state.area}/${pair}${NOZOMI_EXT}`;
-  return `//${domain}/${pair}${NOZOMI_EXT}`;
+  if (!state.area) return `//${domain}/${pair}${NOZOMI_EXT}`;
+  const parts = [domain, state.area];
+  if (state.popular) parts.push(state.popular);
+  parts.push(pair);
+  return `//${parts.join('/')}${NOZOMI_EXT}`;
 }
 
 /** 把 Range 响应里的 25 个大端 int32 解成 id 列表 */
@@ -165,6 +164,10 @@ async function fetchNozomiPage(state: ListState, page: number): Promise<string[]
     headers: { Range: `bytes=${start}-${end}` },
     cache: 'no-store',
   });
+  // 416 = Range 起点越过文件末尾，也就是「这个列表没有下一页了」。
+  // 这是正常的数据到头信号，不是错误：只收录 6 个作品的画师页（/artist/kaneko-all）第 2 页就是这个结果，
+  // 之前按错误处理会写 dataset.heSeamless='error'，界面上表现为「无缝加载失败」。
+  if (res.status === 416) return [];
   // 200 = 服务端忽略了 Range，整份返回；206 = 正常分片
   if (res.status !== 200 && res.status !== 206) throw new Error(`nozomi HTTP ${res.status}`);
   const buf = await res.arrayBuffer();
