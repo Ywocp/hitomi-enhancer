@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.7.4**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.7.5**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -68,6 +68,11 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
   错误提示、空状态、进度、同步失败这类动态文案不带 `.hint-desc`，照常显示。
   为什么这么切：说明文字占的纵向空间比开关本身还多，熟手看几十遍之后只想看控件；
   但把「同步失败」一起藏掉就是事故
+- **「恢复默认设置」是两段式的（v0.7.5）**：它是全项目唯一一个**会不可撤销地删数据**的按钮 ——
+  三栏里累积的高亮 / 喜欢 / 屏蔽标签清单就存在 `settings.highlight` 里，误点一次全丢。
+  现在点第一下只展开红框说明（点名「高亮 / 屏蔽的标签清单会被清空」）加「确认恢复 / 取消」，
+  再点确认才真的写回默认值。没用 `window.confirm()`：面板在页面 Shadow DOM 里，
+  它会阻塞整个标签页，弹窗样式也和面板两套
 - **页内常驻侧栏**（视口 ≥1460 时自动展开，主内容让位不遮挡）；窄屏降级为抽屉
 - 顶栏吸顶悬浮（阅读页自动关闭，避免挤压画面）
 - **顶栏响应式收拢**：站点只在自己 768px 以下收拢，769–1060 是死区（导航与搜索区互相挤压、
@@ -944,6 +949,24 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
      做法：给静态说明加第二类名 `.hint-desc`，CSS 只藏这一类（`.no-hints .hint-desc{display:none}`）；
      动态文案保持原样。入口开关是 `ui.showHints`（默认开），三处 UI 共用同一份 settings，
      所以关一次就全关。
+
+111. **CSS 里不能写 `//` 注释：它会把后面的 `:root` 变量块一起吞掉**（v0.7.5）。v0.7.2 瘦身注释时
+     把 `popup.css` / `panel.css` 里几段 `/* */` 改成了 `//`。CSS 没有行注释，解析器把这行当选择器，
+     于是紧随其后的 `:root { --he-*: … }` 整块被当成坏规则丢弃 —— 后面所有 `var(--he-ok)` 变成
+     **invalid at computed-value time**，等价于 `unset`。表现是两层叠加的怪象：
+     ① 开关轨道背景变 `transparent`（打开态被 `.sw.on{background:var(--he-ok)}` 覆盖成透明），
+     白底上只剩一个白色圆点，用户报「工具栏面板的开关按钮看不清」；
+     ② 其余依赖变量的 padding/border 全部失效，popup 文档 `scrollWidth` 从 320 涨到 1898，出横向滚动条。
+     **esbuild 对这种写法一声不响**，构建、typecheck、单测全绿，只有真的渲染出来才看得到。
+     判据：`getComputedStyle(document.documentElement).getPropertyValue('--he-ok')` 必须非空；
+     verify 里那条「工具栏面板的开关与设置面板同色，且没有横向溢出」就是守这个。
+
+112. **`chrome.runtime.openOptionsPage()` 会「静默成功」**（v0.7.5）。它不抛错、返回的 Promise 正常
+     resolve，但**在没有窗口上下文时（SW 被消息唤醒、用户当时没聚焦任何窗口）什么都没打开** ——
+     于是「打开设置页」按钮点了像没反应，而且日志里一条错误都没有。可靠做法是把发起页的
+     `sender.tab.windowId` 传到 SW，用 `chrome.tabs.create({ url, active: true, windowId })` 开，
+     再把 tabId 记进 `chrome.storage.session`，下次点先 `tabs.update(active)` 复用同一个标签。
+     `openOptionsPage()` 只留作最后兜底。
 
 ## 调试工具
 

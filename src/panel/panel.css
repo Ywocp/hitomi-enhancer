@@ -58,8 +58,8 @@
   gap: 8px;
 }
 
-// 站内导航区（顶栏导航并入面板，ui.navMerge）。
-// 只在收拢态出现，位置固定在页签上方：它是「导航」，用户找 tags/artists 的直觉是看面板顶部，而不是翻到某个页签里。
+/* 站内导航区（顶栏导航并入面板，ui.navMerge）。
+   只在收拢态出现，位置固定在页签上方：它是「导航」，用户找 tags/artists 的直觉是看面板顶部，而不是翻到某个页签里。 */
 .sitenav {
   flex: none;
   padding: 0 12px 8px;
@@ -484,6 +484,34 @@ input:focus {
 .btn.danger {
   background: #a03030;
   border-color: #a03030;
+}
+
+/* 恢复默认的二次确认。为什么要做成「先出红框再点确认」而不是 window.confirm()：
+   面板跑在页面的 Shadow DOM 里，confirm() 会阻塞整个标签页（连同页面滚动），
+   而且 Chrome 的 confirm 样式与面板完全两套；就地展开既不动焦点也不弹窗。 */
+.resetwarn {
+  margin: 4px 0 6px;
+  padding: 8px 10px;
+  border: 1px solid #e3b4b4;
+  border-radius: 3px;
+  background: #fdf3f3;
+  color: #8a2b2b;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.resetwarn b {
+  color: #a01818;
+}
+
+.confirm-actions {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0 4px;
+}
+
+.confirm-actions .btn {
+  flex: 1 1 0;
 }
 
 /* 行内小按钮：不占满整行，用于「清空」这类次要动作 */

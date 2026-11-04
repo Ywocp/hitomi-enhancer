@@ -476,16 +476,37 @@ if (alarmsApi?.onAlarm) {
 
 // ---------- 设置页入口 ----------
 
-// 打开 options.html。两条路都走：先 `openOptionsPage()`（复用已开的那一页），失败或没反应再 `tabs.create` 硬开一个。
-// `openOptionsPage` 在解压加载的扩展里偶尔静默失败（没有窗口上下文时），只靠它会表现成「按钮点了没反应」。
-async function openOptions(): Promise<string> {
+// 打开 options.html。三条路按「能不能真的出现在用户眼前」排序：
+// ① 复用上次打开的设置页并聚焦（连点两下不该堆两个标签）；
+// ② `tabs.create({ active: true, windowId })` —— **这条才是可靠的**。`openOptionsPage()` 在没有窗口上下文时
+//    （SW 被消息唤醒、用户当时没聚焦任何窗口）会**静默成功但没有可见效果**，于是按钮点了像没反应（用户实测报过）。
+//    把发起页的 windowId 传下来，新标签才会开在用户眼前那个窗口里并激活；
+// ③ 只剩旧的 `openOptionsPage()` 兜底。
+const OPTIONS_TAB_KEY = 'ui:optionsTabId';
+
+async function openOptions(windowId?: number): Promise<string> {
   const url = chrome.runtime.getURL('options.html');
   try {
+    const got = await chrome.storage.session.get(OPTIONS_TAB_KEY);
+    const id = got?.[OPTIONS_TAB_KEY];
+    if (typeof id === 'number') {
+      const tab = await chrome.tabs.get(id);
+      if (tab?.id != null) {
+        await chrome.tabs.update(id, { active: true });
+        if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
+        return 'focus';
+      }
+    }
+  } catch {
+    // 标签已关 / session 区不可用：直接往下新建
+  }
+  try {
+    const tab = await chrome.tabs.create({ url, active: true, ...(windowId != null ? { windowId } : {}) });
+    if (tab?.id != null) await chrome.storage.session.set({ [OPTIONS_TAB_KEY]: tab.id }).catch(() => undefined);
+    return 'tab';
+  } catch {
     await chrome.runtime.openOptionsPage();
     return 'options';
-  } catch {
-    await chrome.tabs.create({ url });
-    return 'tab';
   }
 }
 
@@ -501,7 +522,7 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
     // **拿到的 chrome.runtime 是裁剪过的**（实测只有 getURL/sendMessage/ onMessage 这些，没有 openOptionsPage / reload）。
     // 面板按钮点了没反应就是这个原因。
     case `${CHANNEL}:open-options`:
-      void openOptions().then(
+      void openOptions(sender.tab?.windowId).then(
         (detail) => sendResponse({ ok: true, detail }),
         (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
       );

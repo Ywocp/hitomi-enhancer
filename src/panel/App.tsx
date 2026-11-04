@@ -427,6 +427,8 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   const [addTarget, setAddTarget] = useState<HlList | null>(null);
   const [addQuery, setAddQuery] = useState('');
   const [showAllPage, setShowAllPage] = useState(false);
+  // 「恢复默认」的二次确认：这一步会清掉三栏里累积的标签清单，误点一次代价太大，只给一次点击机会不行
+  const [resetAsk, setResetAsk] = useState(false);
   const [dropZone, setDropZone] = useState<HlList | 'page' | null>(null);
 
   /** 页面标签栏的数据源：只含本页出现的标签（三栏 chip 不用它，见 props.labelTag） */
@@ -1356,9 +1358,34 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
           </div>
 
           <div class="sec">维护</div>
-          <button class="btn danger" onClick={() => props.onReplace(structuredClone(DEFAULT_SETTINGS))}>
-            恢复默认设置
-          </button>
+          {resetAsk ? (
+            <>
+              <div class="resetwarn">
+                <b>确认恢复默认？</b>这一步不可撤销。
+                <br />
+                <b>高亮 / 喜欢 / 屏蔽的标签清单会被清空</b>，筛选项、阅读器偏好、界面开关也一并回到出厂值。
+                翻译缓存、下载记录、云同步凭据不受影响。
+              </div>
+              <div class="confirm-actions">
+                <button
+                  class="btn danger"
+                  onClick={() => {
+                    setResetAsk(false);
+                    props.onReplace(structuredClone(DEFAULT_SETTINGS));
+                  }}
+                >
+                  确认恢复
+                </button>
+                <button class="btn" onClick={() => setResetAsk(false)}>
+                  取消
+                </button>
+              </div>
+            </>
+          ) : (
+            <button class="btn danger" onClick={() => setResetAsk(true)}>
+              恢复默认设置
+            </button>
+          )}
           <div class="hint hint-desc">只重置设置，不清空标签与标题的翻译缓存。</div>
 
           {cfgMsg ? <div class="hint">{cfgMsg}</div> : null}

@@ -3,7 +3,7 @@
 import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { loadSettings, normalizeSettings, saveSettings } from '../shared/settings';
-import { DEFAULT_SETTINGS, TOOLBAR_TOGGLES, type Settings } from '../shared/types';
+import { CHANNEL, DEFAULT_SETTINGS, TOOLBAR_TOGGLES, type Settings } from '../shared/types';
 
 /** popup 里能看到的「当前页」信息；没有 hitomi 标签时为 null */
 interface TabInfo {
@@ -71,8 +71,12 @@ export function App() {
   }
 
   async function openOptions() {
-    // 设置页在独立标签里开；popup 会被浏览器自动关掉
-    await chrome.runtime.openOptionsPage();
+    // 与设置面板走同一条消息（见 background 的 openOptions）：popup 自己调 openOptionsPage() 在解压加载的
+    // 扩展里也可能静默失败，由 SW 用 tabs.create 打开才一定看得见。popup 会被浏览器自动关掉。
+    const r = (await chrome.runtime
+      .sendMessage({ type: `${CHANNEL}:open-options` })
+      .catch(() => ({ ok: false }))) as { ok?: boolean };
+    if (!r?.ok) await chrome.runtime.openOptionsPage().catch(() => undefined);
     window.close();
   }
 
