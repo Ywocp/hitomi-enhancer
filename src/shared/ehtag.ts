@@ -125,18 +125,30 @@ export function namespaceFromHref(href: string): string | undefined {
 // 把词库里的 `name` 归一成**纯文本**。
 // 为什么必须有这一步：上游同时发布 `db.text.json` 与 `db.html.json`，两者结构同构，但 **html 版的 name 是 HTML 片段**：
 // "name": "<p><img src=\"...\" alt=\"裤袜图标\">连裤袜</p>" 而这两个源在 `EHTAG_SOURCES` 里是**主备关系**，主源拉取失败就会落到 html 版。
-function stripHtml(raw: string): string {
-  return raw
+export function stripHtml(raw: string): string {
+  // 顺序很重要：**先反转义再剥标签**，而且要绕两圈。
+  // 上游 db.html.json 里两种形态同时存在："<p>女性</p>" 与 "&lt;p&gt;女性&lt;/p&gt;"。
+  // v0.6.9 写成了「先剥标签、后反转义」，转义形态在那一步还没有字面 '<'，
+  // 标签被完整留下 —— 这就是用户看到的「标签两侧出现 <p>」。
+  let v = raw;
+  for (let i = 0; i < 2; i++) {
+    v = v
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&nbsp;/g, ' ');
     // 图标的 alt 是「裤袜图标」这种描述，不是标签名；连同标签一起丢掉，别污染译文
-    .replace(/<[^>]*>/g, '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/\s+/g, ' ')
-    .trim();
+    v = v.replace(/<[^>]*>/g, '');
+  }
+  // &amp; 放最后，避免 &amp;lt; 被二次解成 '<'
+  return v.replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+}
+
+/** 给「可能来自本地缓存 / 云同步的旧译文」用的守卫：老版本存进来的 <p>…</p> 一律在展示前剥掉 */
+export function sanitizeText(raw: string | undefined | null): string {
+  if (!raw) return '';
+  return raw.includes('<') || raw.includes('&lt;') ? stripHtml(raw) : raw;
 }
 
 /** 词条是否真的提供了译文：中文名和原名一样（如 parody:rewrite → "Rewrite"）就没必要占用 key */

@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.7.5**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.7.6**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -95,6 +95,16 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
   `color` / `border` 声明，只有 padding/width/height。桌面下它继承深色底看不出问题，
   收拢态第二行 + 移动端 WebView 里就成了「白字浮在深蓝图块上」，看起来像没有背景。
   扩展补白底 + 深色字 + 1px 边框 + 圆角（`:focus` 换边框色），不改站点的尺寸规则
+- **手机列表卡改纵向流式（v0.7.6）**：站点在 ≤768px 把封面绝对定位在卡片顶部 60px，
+  再用 `.dj-content{padding-top:240px}` 给它让位 —— 这套几何按「标题一行」硬算
+  （60px = h1 一行 32px + 作者行 25px）。扩展让标题换行 + 追加译文行后 h1 涨到 79~143px，
+  封面照旧停在 60px，于是封面压住标题与作者行。现在手机断点下卡片是
+  `display:flex;flex-direction:column`，用 `order` 排成「标题 → 作者行 → 封面 → 信息表」，
+  卡片高度由内容决定，1~3 行标题都不重叠
+- **搜索框与搜索按钮回到同一行（v0.7.6）**：`.header-table` 在收拢态改成
+  `display:flex;align-items:center`，`.search-input` 吃 `flex:1`、按钮保持自身宽度。
+  v0.7.5 写的是 `.search-input{display:block;width:100%}`，block 占满一行后按钮被挤到第二行
+  —— 而站点原版这两个元素是同一行的两个 table-cell
 - **画廊宽度自适应**：站点把 `.navbar` / `.container` 写死 `max-width:1060px`，
   且 `@media (min-width:768px){.container{width:1060px}}` 把宽度锁死，宽屏两侧永远留白。
   视口 ≥960 时挂 `html.he-fluid` 放开上限（`max-width:none;width:auto`），
@@ -967,6 +977,36 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
      `sender.tab.windowId` 传到 SW，用 `chrome.tabs.create({ url, active: true, windowId })` 开，
      再把 tabId 记进 `chrome.storage.session`，下次点先 `tabs.update(active)` 复用同一个标签。
      `openOptionsPage()` 只留作最后兜底。
+
+113. **反转义与剥标签的顺序反了，`<p>` 就留在了页面上**（v0.7.6）。上游 `db.html.json` 的
+     `name` 同时存在两种形态：字面 `<p>女性</p>` 和转义 `&lt;p&gt;女性&lt;/p&gt;`。
+     v0.6.9 的 `stripHtml` 写成「先 `/<[^>]*>/g` 剥标签、后反转义」——转义形态在剥标签那一步
+     还没有字面 `<`，标签原样留下，反转义之后才变成 `<p>女性</p>` 直接进 DOM。
+     用户报的「标签两侧出现 `<p>`」就是这个，不是词库脏。
+     修法：反转义 → 剥标签，绕两圈；`&amp;` 放到最后一步（否则 `&amp;lt;` 会被二次解成 `<`）。
+     判据：`stripHtml('&lt;p&gt;女性&lt;/p&gt;') === '女性'`。
+
+114. **机翻缓存是云同步搬来搬去的老数据，出口必须再剥一次**（v0.7.6）。词库干净不代表页面干净：
+     `translateCache` / `autoTags` 里的译文存进 `chrome.storage` 又经云同步下发，老版本写进去的
+     脏值会一直活着，且不会因为升级而消失（没有迁移逻辑）。三处出口统一走 `sanitizeText()`：
+     `tagLabelOf` 的 auto 兜底、详情页标签的 `autoTags` 命中、`cache[...]` 机翻命中。
+     不迁数据、只守出口 —— 脏值被剥掉，下次重新翻译时自然被覆盖。
+
+115. **手机断点下卡片几何按「一行标题」硬算**（v0.7.6）。站点 ≤768px 把封面 `.dj-img-cont`
+     绝对定位到卡片顶部 60px，再用 `.dj-content{padding-top:240px}` 给它让位；60px 正好 =
+     `h1` 一行（32px）+ 作者行（25px）。扩展让标题换行、再加一行译文后 `h1` 涨到 79~143px，
+     封面照旧停在 60px → 压标题、压作者行（390px 前六张卡分别压 49/53/58/113/49/58px）。
+     修法：≤768px 卡片 `display:flex;flex-direction:column`，`order` 1/2/3/4 排成
+     「标题 → 作者行 → 封面 → 信息表」，`.dj-content{padding-top:0}`。
+     **不能只把封面改成 relative**：DOM 里封面是 `a.lillie` 的第一个子节点，直接流式它跑到标题上面。
+     判据：每张卡 `max(h1.bottom, artist.bottom) <= cover.top` 且 `cover.bottom <= table.top`。
+
+116. **同一个 `--user-data-dir` 第二次启动，`--load-extension` 可能整体不加载**（v0.7.6）。
+     现象：页面里没有 `he-*` 类、`dataset.heGuard` 为空、`chrome-extension://<id>/options.html`
+     打开后 `chrome.runtime` 是 `undefined`，但端口和页面都正常，控制台一条错都没有。
+     换一个全新的 `%TEMP%\he-cleanN` 立刻恢复。所以量几何前必须先自证扩展在跑
+     （`document.documentElement.className` 里有 `he-`），否则量到的是原站几何，
+     看着「一切正常」其实扩展根本没加载 —— 这一轮就先栽在这上面。
 
 ## 调试工具
 

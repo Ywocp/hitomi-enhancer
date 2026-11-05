@@ -1,5 +1,5 @@
 import { AUTO_TAG_KEY, EHTAG_KEY, type EhtagCache, type Settings } from '../shared/types';
-import { ehtagLookup, namespaceFromHref } from '../shared/ehtag';
+import { ehtagLookup, namespaceFromHref, sanitizeText } from '../shared/ehtag';
 import { kindOfTag, tagUrl } from '../shared/tagurl';
 
 /** 站点 UI 文案（内置，不走网络） */
@@ -159,7 +159,9 @@ export function tagLabelOf(slug: string, kind: string, s: Settings['translate'])
     if (hit) return hit;
   }
   // 词库没收录 → 用页面侧已经机翻并缓存下来的同一份译文（有性别符号也不影响，slug 里没有）
-  return autoTags[autoKey(slug, s.target)] ?? slug;
+  // sanitizeText：机翻缓存是存进 chrome.storage 又经云同步下发的，老版本存进去的
+  // "<p>女性</p>" 这类脏值会一直留着 —— 出口统一剥一次，别让面板 chip 再显示标签。
+  return sanitizeText(autoTags[autoKey(slug, s.target)]) || slug;
 }
 
 // 面板三栏 chip 的跳转目标：slug → 该标签在 hitomi 上的画廊列表路径。
@@ -365,7 +367,7 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
     }
 
     // 2) 已缓存的自动翻译（云同步下发或本机此前机翻过）
-    const auto = autoTags[autoKey(clean, s.target)];
+    const auto = sanitizeText(autoTags[autoKey(clean, s.target)]);
     if (auto) {
       keepOrig(a, raw);
       a.textContent = auto + genderMark(raw);
@@ -410,7 +412,8 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
 
   let fresh = 0;
   for (const { el, text, mark } of todo) {
-    const hit = cache[cacheKey(text, s.target)];
+    // 同一类脏值也可能躺在机翻缓存里（translateCache 同样参与云同步），出口剥一次
+    const hit = sanitizeText(cache[cacheKey(text, s.target)]);
     if (hit) {
       keepOrig(el, (el.textContent ?? '').trim());
       el.textContent = hit + mark;

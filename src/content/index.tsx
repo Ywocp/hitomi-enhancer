@@ -128,11 +128,14 @@ html.he-compact-nav .navbar .drop-button{display:block;float:right}
    关键在于**它仍然留在 .navbar 内部并溢出**（.navbar 写死 40px、overflow 可见），
    所以深蓝色块只画第一行，搜索行落在色块外面 —— 与用户要的「原版顶栏不包搜索框」一致。
    千万别改成给 .navbar 加 flex：那会把色块撑成两行高，整块深蓝压住搜索框（v0.7.0 的错）。 */
-html.he-compact-nav .navbar .header-table{float:none;clear:both;display:block;width:auto;margin:0;padding:0 8px 4px;box-sizing:border-box}
-/* 父级不再是 table，table-cell 会按内容宽度塌缩；改回 block + 100% 让它吃满一行。 */
-html.he-compact-nav .navbar .header-table .search-input{display:block;width:100%;box-sizing:border-box}
+html.he-compact-nav .navbar .header-table{float:none;clear:both;display:flex;align-items:center;gap:6px;width:auto;margin:0;padding:2px 8px 6px;box-sizing:border-box}
+/* 父级不再是 table，table-cell 会按内容宽度塌缩；.search-input 改 flex:1 吃掉剩余宽度，
+   #search-button 保持自身宽度 —— 只有这样才能保住站点原版的「输入框与按钮同一行」。
+   v0.7.5 这里写的是 .search-input{display:block;width:100%}，block 占满一行后
+   按钮被挤到第二行（实测 390px：#query-input y=40、#search-button y=70）。 */
+html.he-compact-nav .navbar .header-table .search-input{display:block;flex:1 1 auto;min-width:0;width:auto;box-sizing:border-box}
 html.he-compact-nav .navbar .header-table #query-input{width:100%;box-sizing:border-box}
-html.he-compact-nav .navbar .header-table #search-button{display:inline-block;margin-left:0}
+html.he-compact-nav .navbar .header-table #search-button{flex:0 0 auto;display:inline-block;margin-left:0}
 /* 导航并入面板（ui.navMerge）：收拢态 nav 整块隐掉 —— 四个导航链接已经搬到侧栏，
    顶栏只留 logo + ☰ + 搜索框，窄屏不再有「点 ☰ 才看到 tags/artists」这一层。
    ☰ 本身**不能**压掉：它被接管成面板入口（见 hijackDropButton），

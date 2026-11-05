@@ -465,6 +465,25 @@ export const PAGE_CSS = `
 /* 列表标题自动换行（对齐 430203 的行为） */
 .gallery-content > div > h1.lillie{white-space:normal}
 #gallery-brand{white-space:normal;word-break:break-word}
+/* ---------- 手机端列表卡：封面改流式，不再压标题（v0.7.6） ----------
+   为什么加：站点在 ≤768px 把封面 .dj-img-cont 绝对定位到卡片顶部 60px，再用
+   .dj-content{padding-top:240px} 给它让位 —— 这套几何只对「标题一行」成立
+   （h1 32px + 作者行 25px ≈ 60px）。扩展把标题改成换行、又追加一行译文后，
+   h1 涨到 79~143px，封面照旧停在 60px，于是压住标题与作者行
+   （实测 390px 前六张卡分别压 49/53/58/113/49/58px）。
+   改成纵向流式后卡片高度由内容决定，1~3 行标题都不重叠（实测 bad=0）。
+
+   为什么用 order 而不是直接流式：原站 DOM 里封面是 a.lillie 的第一个子节点，
+   直接流式它会跑到标题上面；而站点自己的手机版顺序是
+   标题 → 作者行 → 封面 → 信息表，用 order 1/2/3/4 才对齐这个顺序。 */
+@media (max-width:768px){
+  .gallery-content > div{display:flex !important;flex-direction:column !important}
+  .gallery-content > div > h1.lillie{order:1 !important}
+  .gallery-content > div > .artist-list{order:2 !important}
+  .gallery-content > div > a.lillie{order:3 !important;display:block !important;width:auto !important;height:auto !important}
+  .gallery-content > div > .dj-content{order:4 !important;padding-top:0 !important}
+  .gallery-content > div > a.lillie > .dj-img-cont{position:relative !important;top:auto !important;left:-15px !important;margin:2px 0 4px !important;float:none !important;display:block !important;width:300px !important;height:220px !important}
+}
 /* 标签折叠切换器 */
 .he-tag-toggle a{cursor:pointer;font-weight:600;color:#30425f}
 .he-tag-toggle a:hover{text-decoration:underline}
