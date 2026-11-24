@@ -25,11 +25,19 @@ export const READER_ENTRY_SELECTOR = [
  * 变成「打开阅读器并跳到第 2 页」—— 用户看到的就是「点页码直接跳进滚动阅读」。
  *
  * 判据用两条，任一成立即认定是分页条：
- *  - 在分页控件里（站点用 ul.simplePagerNav / 通用 .pagination、.pager）；
+ *  - 在**页码条**里（站点用 ul.simplePagerNav / 通用 .pagination、.pager）；
  *  - href 是纯锚点（`#2`）且不含图片 —— 真正的缩略图链接都是 `/reader/<id>.html#N` 且内部有 <img>。
+ *
+ * 注意 `.simplePagerContainer` **不能算页码条**：分页库（pagination.min.js）把它当作
+ * 「整个缩略图网格的外壳」，真正的页码条 `ul.simplePagerNav` 和缩略图 `ul.thumbnail-list`
+ * 都是它的子节点。把它放进判据里，会让详情页**所有**缩略图都被误判成分页条 ——
+ * 于是锚点上不再写 `data-he-reader-hooked`、点击也不拦截，手机上点缩略图就直接进了
+ * 站点原生 `/reader/` 页（v0.7.8 修的正是这个）。
+ * 缩略图所在的分页 <li> 类名是 `.simplePagerPage1/2/3…`（表示「第几组缩略图」），
+ * 同样不是页码条，绝不能匹配。
  */
 export function isPagerAnchor(a: Element): boolean {
-  if (a.closest('.simplePagerNav, .simplePagerContainer, .pagination, .pager')) return true;
+  if (a.closest('.simplePagerNav, .pagination, .pager')) return true;
   const href = a.getAttribute('href') ?? '';
   return href.startsWith('#') && a.querySelector('img') === null;
 }

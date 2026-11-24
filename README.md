@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.7.7**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.7.8**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -1076,6 +1076,13 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
      百度网盘的 `refresh_token` 用一次就换新，OneDrive 若也用无前缀的 `refreshToken` 键，
      两个后端就会互相覆盖 → 其中一个永久失效。必须按后端加前缀
      （`baidu*` / `onedrive*` / `gdrive*` / `webdav*`），只共用 `oauthVerifier/oauthState/oauthBackend`。
+122. **分页库的外壳不是页码条，把它算进「分页条」会让整片缩略图失去接管**（v0.7.8）。
+     站点详情页的 `.simplePagerContainer` 是 pagination.min.js 给**整个缩略图网格**套的外壳，
+     `ul.simplePagerNav`（真页码条）与 `ul.thumbnail-list`（缩略图）都是它的子节点；
+     `.simplePagerPage1/2/3…` 表示「第几组缩略图」，也不是页码条。
+     `isPagerAnchor` 只认 `.simplePagerNav, .pagination, .pager` 这三个真页码条容器。
+     写宽了的表现：详情页**所有**缩略图都不写 `data-he-reader-hooked`、点击也不被拦，
+     **手机上点缩略图就直接进站点原生 `/reader/` 页**（桌面上不容易暴露，鼠标点击常被别处接管）。
 
 ## 调试工具
 

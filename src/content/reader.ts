@@ -1175,14 +1175,35 @@ async function handleEntryClick(a: HTMLAnchorElement): Promise<void> {
   }
 }
 
+/** 排障观测点：手机上「点缩略图没接管」时，先看 dataset.heReaderLast 停在哪一步。
+ *  只写一次字符串，开销可以忽略；比让用户翻控制台现实得多。 */
+function noteLast(v: string): void {
+  try {
+    document.documentElement.dataset.heReaderLast = v;
+  } catch {
+    /* 文档还没 element 时忽略 */
+  }
+  // 点完往往就是一次导航，dataset 会随页面一起没了；sessionStorage 才留得住。
+  try {
+    sessionStorage.setItem('heReaderLast', v);
+  } catch {
+    /* 隐私模式下 storage 可能不可用 */
+  }
+}
+
 function onDocClick(e: MouseEvent): void {
   if (!enabledReader) return;
   // 只处理左键主点击；中键 / Ctrl+click 交给浏览器开新标签
   if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   const target = e.target as Element | null;
   const a = target?.closest?.(ENTRY_SELECTOR) as HTMLAnchorElement | null;
+  if (!a) return;
   // 分页条（详情页缩略图网格的 1/2/3/4）不是阅读入口，必须放行给站点自己翻页
-  if (!a || isPagerAnchor(a)) return;
+  if (isPagerAnchor(a)) {
+    noteLast('pager:' + (a.closest('.simplePagerNav') ? 'nav' : 'other'));
+    return;
+  }
+  noteLast('hit:' + (a.getAttribute('href') ?? ''));
   // 先拦下来：这一步不能有条件，否则站点会在冒泡阶段把 location 改掉
   e.preventDefault();
   e.stopPropagation();
