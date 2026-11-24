@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hitomi 增强",
-  "version": "0.7.6",
+  "version": "0.7.7",
   "description": "页内常驻侧栏、筛选高亮、ZIP 批量下载与翻译",
   "minimum_chrome_version": "114",
   "icons": {
@@ -40,7 +40,10 @@
     "https://objects.githubusercontent.com/*",
     "https://easylist.to/*",
     "https://filters.adtidy.org/*",
-    "https://pgl.yoyo.org/*"
+    "https://pgl.yoyo.org/*",
+    "https://tagindex.hitomi.la/*",
+    "*://www.dlsite.com/*",
+    "*://www.dmm.co.jp/*"
   ],
   "web_accessible_resources": [
     {
@@ -70,6 +73,12 @@
       "js": ["probe.js"],
       "run_at": "document_start",
       "world": "MAIN"
+    },
+    {
+      "matches": ["*://www.dlsite.com/*", "*://www.dmm.co.jp/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_idle",
+      "all_frames": false
     }
   ],
   "declarative_net_request": {

@@ -4,7 +4,7 @@
 import type { DictPayload } from '../types';
 import type { SyncDoc } from '../sync';
 
-export type ProviderId = 'webdav' | 'baidu';
+export type ProviderId = 'webdav' | 'baidu' | 'onedrive' | 'gdrive';
 
 /** 明确的失败类型：编排层靠 code 决定行为 */
 export type SyncErrorCode =

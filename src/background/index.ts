@@ -6,6 +6,8 @@ import { normalizeSettings } from '../shared/settings';
 import {
   baiduBeginAuth,
   baiduFinishAuth,
+  oauthBeginAuth,
+  oauthFinishAuth,
   initSyncAlarms,
   loadMeta,
   syncConfigure,
@@ -657,6 +659,25 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
 
     case `${CHANNEL}:sync-baidu-code`:
       void baiduFinishAuth(String(msg.code ?? ''), String(msg.state ?? '')).then(
+        (r) => sendResponse(r),
+        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
+
+    // OneDrive / Google Drive：verifier 由 background 生成并落盘，页面只负责开窗口、把 code 带回来
+    case `${CHANNEL}:sync-oauth-begin`:
+      void oauthBeginAuth(msg.backend === 'gdrive' ? 'gdrive' : 'onedrive').then(
+        (r) => sendResponse(r),
+        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
+
+    case `${CHANNEL}:sync-oauth-code`:
+      void oauthFinishAuth(
+        msg.backend === 'gdrive' ? 'gdrive' : 'onedrive',
+        String(msg.code ?? ''),
+        String(msg.state ?? '')
+      ).then(
         (r) => sendResponse(r),
         (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
       );

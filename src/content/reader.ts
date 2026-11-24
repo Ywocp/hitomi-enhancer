@@ -84,6 +84,8 @@ let stateEl: HTMLElement | null = null;
 let hintEl: HTMLElement | null = null;
 
 let images: string[] = [];
+/** 与 images 一一对应的原始宽高（同下标），用于提前锁定 aspect-ratio；缺失为 undefined */
+let sizes: ({ w: number; h: number } | undefined)[] = [];
 let title = '';
 let index = 0;
 /** 缩放只在本次会话记忆，绝不写 storage */
@@ -93,6 +95,10 @@ let cfg: ReaderCfg = { ...DEFAULT_SETTINGS.reader };
 let onKey: ((e: KeyboardEvent) => void) | null = null;
 let onStore: ((changes: Record<string, chrome.storage.StorageChange>, area: string) => void) | null = null;
 let onResize: (() => void) | null = null;
+let onVVResize: (() => void) | null = null;
+/** resize 防抖句柄与「上一次的宽度」：只拿宽度变化当真，高度变化多半是安卓地址栏伸缩 */
+let resizeTimer = 0;
+let lastViewW = 0;
 let io: IntersectionObserver | null = null;
 
 let hintTimer = 0;
@@ -143,11 +149,16 @@ const CSS = `
 .${ROOT_CLASS}[data-mode="scroll"] .he-reader-stage{display:none}
 .${ROOT_CLASS}[data-mode="scroll"] .he-reader-nav{display:none}
 .${ROOT_CLASS} .he-reader-page{position:relative;margin:0 auto;display:flex;align-items:center;justify-content:center;min-height:200px;background:rgba(255,255,255,.035);overflow:hidden}
+/* 有原始宽高时由 JS 写 aspect-ratio + data-ar 锁住高度，图片没到也不会从 200px 跳到真实高度（断层的根因） */
+.${ROOT_CLASS} .he-reader-page[data-ar]{min-height:0}
 .${ROOT_CLASS} .he-reader-ph{color:#8b98a8;font-size:13px;padding:28px 12px;text-align:center}
 .${ROOT_CLASS} .he-reader-page.err .he-reader-ph{color:#ffb3b3;cursor:pointer}
 .${ROOT_CLASS} .he-reader-simg{display:block;max-width:100%;height:auto;user-select:none;-webkit-user-drag:none}
 .${ROOT_CLASS}[data-mode="scroll"][data-fit="width"] .he-reader-simg{width:calc(100% * var(--he-zoom));max-width:none}
-.${ROOT_CLASS}[data-mode="scroll"][data-fit="height"] .he-reader-simg{height:calc(100vh * var(--he-zoom));width:auto;max-width:none}
+/* 高度基准用 --he-page-h（已扣掉顶部工具条）而不是 100vh：否则图高比可视区高一截、被裁掉；
+   容器允许横向滚动，跨页宽图不再被 overflow:hidden 切掉。 */
+.${ROOT_CLASS}[data-mode="scroll"][data-fit="height"] .he-reader-page{overflow-x:auto;overflow-y:hidden;min-height:0}
+.${ROOT_CLASS}[data-mode="scroll"][data-fit="height"] .he-reader-simg{height:calc(var(--he-page-h,100vh) * var(--he-zoom));width:auto;max-width:none;object-fit:contain}
 .${ROOT_CLASS}[data-mode="scroll"][data-fit="original"] .he-reader-simg{width:auto;max-width:none}
 /* 整页适配（滚动模式）：每页占满一屏（--he-page-h 由 JS 按流容器实测高度写入），
    图片宽高同时受限，一屏正好看完整一页；放大后单页高度跟着长，不会裁切。 */
@@ -460,12 +471,25 @@ function loadScrollPage(fig: HTMLElement): void {
   im.className = 'he-reader-simg';
   im.alt = `${title} ${i + 1}`;
   im.decoding = 'async';
+  // img 自己也带一份：figure 的占位高度在图到位那刻撤掉，靠 img 的比值接住，换算前后一致
+  const sz = sizes[i];
+  if (sz && sz.w > 0 && sz.h > 0) im.style.aspectRatio = `${sz.w} / ${sz.h}`;
 
   im.addEventListener('load', () => {
     fig.dataset.state = 'loaded';
     rememberLive(i);
     fig.classList.remove('err');
     fig.querySelector('.he-reader-ph')?.remove();
+    // 已经有站点原始宽高锁好高度了，就别再让图片实测尺寸改一遍盒子（否则滚动中又跳一次）
+    if (fig.dataset.ar) {
+      delete fig.dataset.ar;
+      fig.style.removeProperty('aspect-ratio');
+    } else if (cfg.fit !== 'original') {
+      // 站点没给尺寸：图到了才知道高度，这里补一次，后续页面才有稳定占位
+      const nw = im.naturalWidth || 0;
+      const nh = im.naturalHeight || 0;
+      if (nw > 0 && nh > 0) sizes[i] = { w: nw, h: nh };
+    }
     if (cfg.fit === 'original') {
       const nw = im.naturalWidth || 0;
       if (nw > 0) {
@@ -544,6 +568,8 @@ function unloadScrollPage(i: number): void {
   const fig = streamEl?.querySelector<HTMLElement>(`.he-reader-page[data-index="${i}"]`);
   if (!fig) return;
   if (fig.dataset.state !== 'loaded') return;
+  // 摘掉 img 后高度会塌回 200px，把比例补回去，否则下方所有页的 offsetTop 一起变、滚动位置漂移
+  applyAspect(fig, i);
   fig.querySelector('.he-reader-simg')?.remove();
   fig.dataset.state = '';
   if (!fig.querySelector('.he-reader-ph')) {
@@ -572,6 +598,10 @@ function buildStream(): void {
 
   // 同一份图集重复应用配置时不必重建 DOM，只对齐位置即可
   if (images.length > 0 && streamEl.children.length === images.length) {
+    // 换了作品但页数恰好相同时 DOM 会复用，比例必须按新尺寸重刷，否则沿用上一部的
+    for (const fig of streamEl.querySelectorAll<HTMLElement>('.he-reader-page')) {
+      applyAspect(fig, Number(fig.dataset.index));
+    }
     observeStream();
     const cur = streamEl.querySelector<HTMLElement>(`.he-reader-page[data-index="${keep}"]`);
     if (cur) streamEl.scrollTop = Math.max(0, cur.offsetTop - 8);
@@ -587,6 +617,8 @@ function buildStream(): void {
     const fig = document.createElement('figure');
     fig.className = 'he-reader-page';
     fig.dataset.index = String(i);
+    // 建 DOM 时就锁高度：懒加载是滚到附近才取图，不预留就会在取到图那一刻整条流跳高
+    applyAspect(fig, i);
     const ph = document.createElement('span');
     ph.className = 'he-reader-ph';
     ph.textContent = `第 ${i + 1} 页`;
@@ -634,12 +666,13 @@ function syncScrollIndex(): void {
   }
 }
 
-function scrollToIndex(): void {
+/** frac>0 时按页内相对位置还原（resize 锚定用）；否则对齐页首，与翻页行为一致 */
+function scrollToIndex(frac = 0): void {
   if (!streamEl) return;
   const fig = streamEl.querySelector<HTMLElement>(`.he-reader-page[data-index="${index}"]`);
   if (!fig) return;
   scrollLockUntil = Date.now() + 160;
-  const next = Math.max(0, fig.offsetTop - 8);
+  const next = frac > 0 ? fig.offsetTop + frac * fig.offsetHeight : Math.max(0, fig.offsetTop - 8);
   if (Math.abs(streamEl.scrollTop - next) > 4) streamEl.scrollTop = next;
 }
 
@@ -664,12 +697,33 @@ function applyNaturalSize(): void {
   if (w > 0) root.style.setProperty('--he-nat-w', `${w}px`);
 }
 
-// 把「一屏可用高度」写进 --he-page-h，供整页适配（fit=page）使用。
+// 把「一屏可用高度」写进 --he-page-h，供 fit=page / fit=height 使用。
 // 用长图流容器的实测高度而不是 100vh：浮层顶部有工具条，100vh 会让单页超出一屏，正是「单页显示不全」的成因。
 function syncPageHeight(): void {
   if (!root) return;
   const h = streamEl?.clientHeight || stage?.clientHeight || window.innerHeight;
   if (h > 0) root.style.setProperty('--he-page-h', `${Math.round(h)}px`);
+}
+
+/** 当前可视宽度：visualViewport 才是手机上的真实值（地址栏收起时它和 innerWidth 会短暂不一致） */
+function viewWidth(): number {
+  return Math.round(window.visualViewport?.width || window.innerWidth || 0);
+}
+
+/** 给一页写上宽高比；站点没给尺寸时清掉，别把上一部作品的旧值留在 DOM 上。
+ *  只有「以宽度为准」的高度是由宽度推出来的，其余适配（高度/原始/整页）写死比例反而会裁图，故不锁。 */
+function applyAspect(fig: HTMLElement, i: number): void {
+  const s = sizes[i];
+  if (cfg.fit !== 'width' || !s || s.w <= 0 || s.h <= 0) {
+    if (fig.dataset.ar) {
+      delete fig.dataset.ar;
+      fig.style.removeProperty('aspect-ratio');
+    }
+    return;
+  }
+  fig.dataset.ar = '1';
+  // 乘上缩放：宽度适配下图片宽是 100%*zoom，比例不跟着放大会把放大后的图裁掉
+  fig.style.aspectRatio = `${s.w} / ${s.h * zoom}`;
 }
 
 function renderPaged(): void {
@@ -799,6 +853,12 @@ function setZoom(next: number): void {
   }
   zoom = z;
   root?.style.setProperty('--he-zoom', String(zoom));
+  // 宽度适配的占位高度含 zoom，缩放后必须重刷，否则放大即裁切
+  if (cfg.mode === 'scroll' && cfg.fit === 'width' && streamEl) {
+    for (const fig of streamEl.querySelectorAll<HTMLElement>('.he-reader-page')) {
+      applyAspect(fig, Number(fig.dataset.index));
+    }
+  }
   // 滚动模式的 original 尺寸是行内 px，需要逐张重算
   if (cfg.mode === 'scroll' && cfg.fit === 'original' && streamEl) {
     for (const im of streamEl.querySelectorAll<HTMLImageElement>('.he-reader-simg[data-natw]')) {
@@ -836,6 +896,11 @@ function applyCfg(): void {
     renderPaged();
   }
   syncPageHeight();
+  if (cfg.mode === 'scroll' && streamEl) {
+    for (const fig of streamEl.querySelectorAll<HTMLElement>('.he-reader-page')) {
+      applyAspect(fig, Number(fig.dataset.index));
+    }
+  }
   updateBar();
 }
 
@@ -881,6 +946,12 @@ export function closeReader(): void {
     window.removeEventListener('resize', onResize);
     onResize = null;
   }
+  if (onVVResize) {
+    window.visualViewport?.removeEventListener('resize', onVVResize);
+    onVVResize = null;
+  }
+  window.clearTimeout(resizeTimer);
+  resizeTimer = 0;
   preloaded.clear();
   livePages.length = 0;
   resetRetries();
@@ -894,8 +965,10 @@ export function closeReader(): void {
   hintEl = null;
 
   images = [];
+  sizes = [];
   index = 0;
   title = '';
+  lastViewW = 0;
   suppressClick = false;
   lastWheelAt = 0;
 
@@ -904,10 +977,15 @@ export function closeReader(): void {
 }
 
 export function openReader(g: GalleryData, startAt = 0): void {
-  const list = g.files.map((f) => f.url).filter(Boolean);
+  // 保留原始 file 对象：尺寸只在打开时取一次，之后 images / sizes 同下标一一对应
+  const picked = g.files.filter((f) => f.url);
+  const list = picked.map((f) => f.url);
   if (list.length === 0) return;
 
   images = list;
+  sizes = picked.map((f) =>
+    f.width && f.height && f.width > 0 && f.height > 0 ? { w: f.width, h: f.height } : undefined
+  );
   title = g.title;
   index = clamp(startAt, 0, list.length - 1);
   // 换作品：上一部作品的重试计数不该带到这一部上
@@ -918,6 +996,7 @@ export function openReader(g: GalleryData, startAt = 0): void {
   document.documentElement.classList.add('he-reading');
 
   // 打开时按最新设置渲染，之后异步补一次刷新（storage 读取是异步的）
+  lastViewW = viewWidth();
   applyCfg();
   void refreshCfg();
 
@@ -991,10 +1070,35 @@ export function openReader(g: GalleryData, startAt = 0): void {
     }
   }
 
-  // 「整页」适配依赖 --he-page-h，窗口尺寸一变就得重算，否则旋转屏幕/改窗口后单页又超出一屏
   if (!onResize) {
-    onResize = () => syncPageHeight();
+    // 先按宽度定锚点：resize 后各页高度会变，只有把「当前页顶部」重新滚回去，手指下的内容才不会漂走
+    onResize = () => {
+      if (!root) return;
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = 0;
+        if (!root) return;
+        const w = viewWidth();
+        // 宽度没变就是地址栏在伸缩（安卓常态）：重排只会把当前位置顶跑，直接忽略
+        const changed = Math.abs(w - lastViewW) > 1;
+        lastViewW = w;
+        if (!changed) return;
+        // 先记下页内相对位置：宽度变了每页高度都会变，只对齐页首会让长页里的位置直接丢
+        const fig = streamEl?.querySelector<HTMLElement>(`.he-reader-page[data-index="${index}"]`);
+        const frac =
+          fig && fig.offsetHeight > 0
+            ? clamp((streamEl!.scrollTop - fig.offsetTop) / fig.offsetHeight, 0, 1)
+            : 0;
+        syncPageHeight();
+        if (cfg.mode === 'scroll') scrollToIndex(frac);
+      }, 150);
+    };
     window.addEventListener('resize', onResize);
+    // visualViewport 比 window.resize 更早更准地反映地址栏收放，有就追一份
+    if (window.visualViewport) {
+      onVVResize = onResize;
+      window.visualViewport.addEventListener('resize', onVVResize);
+    }
   }
 }
 

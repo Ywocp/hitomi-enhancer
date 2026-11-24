@@ -40,6 +40,14 @@ import {
 } from '../shared/providers/types';
 import { createWebdavProvider } from '../shared/providers/webdav';
 import { baiduAuthorizeUrl, baiduExchangeCode, createBaiduProvider, type BaiduConfig } from '../shared/providers/baidu';
+import {
+  createOnedriveProvider,
+  onedriveAuthorizeUrl,
+  onedriveExchangeCode,
+  type OnedriveConfig,
+} from '../shared/providers/onedrive';
+import { createGdriveProvider, gdriveAuthorizeUrl, gdriveExchangeCode, type GdriveConfig } from '../shared/providers/gdrive';
+import { challengeOf, randomState, randomVerifier, type OAuthToken } from '../shared/providers/oauth';
 
 export interface SyncReport {
   ok: boolean;
@@ -72,6 +80,8 @@ export interface SyncStatus {
 const DEFAULT_LABEL: Record<ProviderId | 'off', string> = {
   off: '未启用',
   webdav: 'WebDAV（坚果云 / Nextcloud / 自建）',
+  onedrive: 'OneDrive（应用私有目录）',
+  gdrive: 'Google Drive（appDataFolder）',
   baidu: '百度网盘（实验性）',
 };
 
@@ -118,6 +128,28 @@ function webdavCfgOf(meta: SyncMeta): { baseUrl: string; username: string; passw
   return { baseUrl: c.baseUrl ?? '', username: c.username ?? '', password: c.password ?? '' };
 }
 
+// 键名必须带 onedrive 前缀：百度用的是无前缀的 accessToken/refreshToken，
+// 撞在一起会拿百度的**一次性** refresh_token 去刷 OneDrive，刷坏就得重新授权。
+function onedriveCfgOf(meta: SyncMeta): OnedriveConfig {
+  const c = meta.creds ?? {};
+  return {
+    clientId: c.onedriveClientId ?? '',
+    accessToken: c.onedriveAccessToken ?? '',
+    refreshToken: c.onedriveRefreshToken ?? '',
+    expiresAt: Number(c.onedriveExpiresAt) || 0,
+  };
+}
+
+function gdriveCfgOf(meta: SyncMeta): GdriveConfig {
+  const c = meta.creds ?? {};
+  return {
+    clientId: c.gdriveClientId ?? '',
+    accessToken: c.gdriveAccessToken ?? '',
+    refreshToken: c.gdriveRefreshToken ?? '',
+    expiresAt: Number(c.gdriveExpiresAt) || 0,
+  };
+}
+
 function baiduCfgOf(meta: SyncMeta): BaiduConfig {
   const c = meta.creds ?? {};
   return {
@@ -130,13 +162,42 @@ function baiduCfgOf(meta: SyncMeta): BaiduConfig {
   };
 }
 
+/** OAuth 后端的 token 写回：SW 随时被回收，不写盘等于下次又要用户授权 */
+function tokenSinkOf(accessKey: string, refreshKey: string, expKey: string) {
+  return async (next: OAuthToken): Promise<void> => {
+    const cur = await loadMeta();
+    await saveMeta({
+      ...cur,
+      creds: { ...(cur.creds ?? {}), [accessKey]: next.accessToken, [refreshKey]: next.refreshToken, [expKey]: String(next.expiresAt) },
+    });
+  };
+}
+
+type MetaProvider = ProviderId | 'off';
+
+/** meta 里可能存着本版本不认识的值（降级 / 手改），一律当 off，别让面板整块崩掉 */
+function providerOfMeta(meta: SyncMeta): MetaProvider {
+  const p = String(meta.provider);
+  return p in DEFAULT_LABEL ? (p as MetaProvider) : 'off';
+}
+
 function providerOf(meta: SyncMeta): RemoteProvider | null {
-  if (meta.provider === 'webdav') {
+  const provider = providerOfMeta(meta);
+  if (provider === 'webdav') {
     const cfg = webdavCfgOf(meta);
     if (!cfg.baseUrl) return null;
     return createWebdavProvider(cfg);
   }
-  if (meta.provider === 'baidu') {
+  if (provider === 'onedrive') {
+    return createOnedriveProvider(
+      onedriveCfgOf(meta),
+      tokenSinkOf('onedriveAccessToken', 'onedriveRefreshToken', 'onedriveExpiresAt')
+    );
+  }
+  if (provider === 'gdrive') {
+    return createGdriveProvider(gdriveCfgOf(meta), tokenSinkOf('gdriveAccessToken', 'gdriveRefreshToken', 'gdriveExpiresAt'));
+  }
+  if (provider === 'baidu') {
     return createBaiduProvider(baiduCfgOf(meta), async (next) => {
       // refresh_token 一次性：写回失败会让用户掉线，所以这里失败必须抛出去
       const cur = await loadMeta();
@@ -157,10 +218,28 @@ function providerOf(meta: SyncMeta): RemoteProvider | null {
 
 // ---------------------------------------------------------------- 状态
 
+/** 「配置齐了没有」：决定面板按钮是否可点，所以授权类后端必须连 token 一起齐 */
+function isConfigured(meta: SyncMeta): boolean {
+  const c = meta.creds ?? {};
+  switch (providerOfMeta(meta)) {
+    case 'webdav':
+      return !!c.baseUrl;
+    case 'baidu':
+      return !!c.appKey;
+    // 授权类后端还要有 token：只填了 client_id 等于没连上，别在面板上亮绿
+    case 'onedrive':
+      return !!c.onedriveClientId && !!c.onedriveAccessToken;
+    case 'gdrive':
+      return !!c.gdriveClientId && !!c.gdriveAccessToken;
+    default:
+      return false;
+  }
+}
+
 export async function syncStatus(): Promise<SyncStatus> {
   const meta = await loadMeta();
-  const provider = meta.provider;
-  const configured = provider === 'webdav' ? !!webdavCfgOf(meta).baseUrl : provider === 'baidu' ? !!baiduCfgOf(meta).appKey : false;
+  const provider = providerOfMeta(meta);
+  const configured = isConfigured(meta);
   const cfg = await chrome.storage.local.get('lastSyncRemote');
   const remote = cfg.lastSyncRemote as SyncStatus['remote'] | undefined;
   return {
@@ -199,6 +278,10 @@ export interface SyncConfigInput {
   webdav?: { baseUrl: string; username: string; password: string };
   /** 百度：appKey / secretKey / appName */
   baidu?: { appKey: string; secretKey: string; appName: string };
+  /** OneDrive：Azure 应用的 clientId（token 由授权流程写，不走这里） */
+  onedrive?: { clientId: string };
+  /** Google Drive：Google Cloud 的 clientId */
+  gdrive?: { clientId: string };
 }
 
 /** 保存后端配置。凭据字段是「传了就更新，没传就保留」，避免改个 URL 把密码清空 */
@@ -218,6 +301,14 @@ export async function syncConfigure(input: SyncConfigInput): Promise<SyncReport>
     creds.baseUrl = baseUrl;
     if (w.username !== undefined) creds.username = w.username;
     if (w.password !== undefined) creds.password = w.password;
+  } else if (input.provider === 'onedrive') {
+    const cid = (input.onedrive?.clientId ?? '').trim();
+    if (!cid) return { ok: false, error: 'OneDrive 要填 Azure 应用的 client_id' };
+    creds.onedriveClientId = cid;
+  } else if (input.provider === 'gdrive') {
+    const cid = (input.gdrive?.clientId ?? '').trim();
+    if (!cid) return { ok: false, error: 'Google Drive 要填 Google Cloud 的 client_id' };
+    creds.gdriveClientId = cid;
   } else {
     const b = input.baidu ?? { appKey: '', secretKey: '', appName: '' };
     if (!b.appKey.trim()) return { ok: false, error: '百度网盘要填 AppKey' };
@@ -228,10 +319,14 @@ export async function syncConfigure(input: SyncConfigInput): Promise<SyncReport>
   }
 
   const changedProvider = meta.provider !== input.provider;
-  const changedBase = input.provider === 'webdav' && meta.creds?.baseUrl !== creds.baseUrl;
+  const changedBase =
+    meta.creds?.baseUrl !== creds.baseUrl ||
+    meta.creds?.onedriveClientId !== creds.onedriveClientId ||
+    meta.creds?.gdriveClientId !== creds.gdriveClientId;
   await saveMeta({
     ...meta,
-    provider: input.provider,
+    // SyncMeta.provider 的联合类型不在本次改动范围里，新后端在这里显式放宽（见 providerOfMeta）
+    provider: input.provider as SyncMeta['provider'],
     creds,
     // 换了后端或换了地址 → 之前的 rev/时间戳基线不再适用，重新走「首次连接」
     ...(changedProvider || changedBase ? { rev: 0, updatedAt: 0, lastSyncAt: 0, needsResolve: false, lastError: undefined } : {}),
@@ -259,7 +354,7 @@ const BAIDU_REDIRECT = 'https://hitomi-enhancer.invalid/baidu-callback';
 // 百度要求 `redirect_uri` 必须是开放平台里登记过的，这里用一个固定的占位域名（`*.invalid` 不会真的解析），实际靠拦截 URL 变化取 code。
 export async function baiduBeginAuth(): Promise<{ ok: boolean; url?: string; error?: string; redirect?: string }> {
   const meta = await loadMeta();
-  if (meta.provider !== 'baidu') return { ok: false, error: '先把同步后端切到百度网盘' };
+  if (providerOfMeta(meta) !== 'baidu') return { ok: false, error: '先把同步后端切到百度网盘' };
   const cfg = baiduCfgOf(meta);
   if (!cfg.appKey) return { ok: false, error: '还没填 AppKey' };
   const state = Math.random().toString(36).slice(2, 10);
@@ -292,6 +387,98 @@ export async function baiduFinishAuth(code: string, state: string): Promise<Sync
       lastError: undefined,
     });
     return { ok: true, detail: '百度网盘授权成功' };
+  } catch (e) {
+    return { ok: false, error: isSyncError(e) ? e.message : e instanceof Error ? e.message : String(e) };
+  }
+}
+
+// ---------------------------------------------------------------- OneDrive / Google Drive 授权（PKCE）
+
+type OAuthBackend = 'onedrive' | 'gdrive';
+
+/** 回调地址由扩展 ID 决定（https://<ext-id>.chromiumapp.org），用户在 Azure / Google Cloud 里原样登记这一个 */
+function redirectUriOf(): string {
+  return chrome.identity.getRedirectURL();
+}
+
+const tokenKeysOf = (b: OAuthBackend): [string, string, string] =>
+  b === 'onedrive'
+    ? ['onedriveAccessToken', 'onedriveRefreshToken', 'onedriveExpiresAt']
+    : ['gdriveAccessToken', 'gdriveRefreshToken', 'gdriveExpiresAt'];
+
+const clientIdKeyOf = (b: OAuthBackend): string => (b === 'onedrive' ? 'onedriveClientId' : 'gdriveClientId');
+
+/**
+ * 起授权流程：返回要打开的授权页 URL。
+ *
+ * **PKCE 的 verifier 必须落盘**，不能只放内存：用户还停在授权页时 SW 随时可能被回收，
+ * 回来换 token 时就找不到它，整个流程白走一遍（而且 code 只能用一次）。
+ */
+export async function oauthBeginAuth(
+  backend: OAuthBackend
+): Promise<{ ok: boolean; url?: string; error?: string; redirect?: string }> {
+  const meta = await loadMeta();
+  const provider = providerOfMeta(meta);
+  if (provider !== backend) return { ok: false, error: backend === 'onedrive' ? '先把后端切到 OneDrive' : '先把后端切到 Google Drive' };
+  const c = meta.creds ?? {};
+  const clientId = (c[clientIdKeyOf(backend)] ?? '').trim();
+  if (!clientId) return { ok: false, error: '还没填 client_id，先保存配置' };
+
+  const redirect = redirectUriOf();
+  const verifier = randomVerifier();
+  const state = randomState();
+  const challenge = await challengeOf(verifier);
+
+  await saveMeta({
+    ...meta,
+    creds: { ...c, oauthVerifier: verifier, oauthState: state, oauthBackend: backend },
+  });
+
+  const url =
+    backend === 'onedrive'
+      ? onedriveAuthorizeUrl(clientId, redirect, state, challenge)
+      : gdriveAuthorizeUrl(clientId, redirect, state, challenge);
+  return { ok: true, url, redirect };
+}
+
+/** 回调拿到的 code 换 token 并写盘；PKCE 材料用一次就清掉 */
+export async function oauthFinishAuth(backend: OAuthBackend, code: string, state: string): Promise<SyncReport> {
+  const meta = await loadMeta();
+  const c = meta.creds ?? {};
+  if (!code) return { ok: false, error: '授权回调里没有 code' };
+  // state 对不上说明回调不是本机发的这次（或用户开了两个授权页）
+  if (c.oauthBackend && c.oauthBackend !== backend) return { ok: false, error: '授权流程对不上，请重新点「授权并连接」' };
+  if (c.oauthState && state && state !== c.oauthState) return { ok: false, error: '授权回调的 state 不匹配，请重试' };
+  const verifier = c.oauthVerifier ?? '';
+  if (!verifier) return { ok: false, error: '本机没留下 PKCE 校验串，请重新授权' };
+
+  const redirect = redirectUriOf();
+  const [kAccess, kRefresh, kExp] = tokenKeysOf(backend);
+  try {
+    const tok =
+      backend === 'onedrive'
+        ? await onedriveExchangeCode(c[clientIdKeyOf(backend)] ?? '', code, redirect, verifier)
+        : await gdriveExchangeCode(c[clientIdKeyOf(backend)] ?? '', code, redirect, verifier);
+    await saveMeta({
+      ...meta,
+      creds: {
+        ...c,
+        [kAccess]: tok.accessToken,
+        // 两家都不保证每次换 token 都回 refresh_token，没回就保留旧值
+        [kRefresh]: tok.refreshToken || (c[kRefresh] ?? ''),
+        [kExp]: String(tok.expiresAt),
+        oauthVerifier: '',
+        oauthState: '',
+        oauthBackend: '',
+      },
+      // 换了授权 = 换了账号的可能性不小，重新走一次首次比对
+      rev: 0,
+      updatedAt: 0,
+      lastSyncAt: 0,
+      needsResolve: false,
+      lastError: undefined,
+    });
+    return { ok: true, detail: backend === 'onedrive' ? 'OneDrive 授权成功' : 'Google Drive 授权成功' };
   } catch (e) {
     return { ok: false, error: isSyncError(e) ? e.message : e instanceof Error ? e.message : String(e) };
   }
@@ -633,7 +820,7 @@ async function markPending(): Promise<void> {
     return;
   }
   const meta = await loadMeta();
-  if (meta.provider === 'off') return;
+  if (providerOfMeta(meta) === 'off') return;
   const settings = await loadSettings();
   const autoTags = await readAutoTags();
   const { meta: next, changed } = reconcileMeta(settings, meta, Date.now(), meta.deviceId, autoTags);
@@ -667,7 +854,7 @@ export function initSyncAlarms(): void {
     if (alarm.name !== 'he-sync') return;
     void (async () => {
       const meta = await loadMeta();
-      if (meta.provider === 'off' || meta.needsResolve) return;
+      if (providerOfMeta(meta) === 'off' || meta.needsResolve) return;
       await syncNow('auto');
     })();
   });

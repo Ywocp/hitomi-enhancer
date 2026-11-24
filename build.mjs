@@ -28,6 +28,9 @@ const BUILDS = [
   // document_start 的抢跑拦截（阅读入口），必须早于页面脚本
   { entry: 'src/content/guard.ts', out: 'dist/guard.js', extra: ['--format=iife'] },
   { entry: 'src/worker/index.ts', out: 'dist/worker.js', extra: ['--format=iife'] },
+  // 站点 → hitomi 索引桥接。独立入口：dlsite / fanza 上只需要「读几个字段 + 挂个小按钮」，
+  // 没有必要为了一个按钮把 168KB 的面板也加载进去。
+  { entry: 'src/content/bridge.ts', out: 'dist/bridge.js', extra: ['--format=iife'] },
   { entry: 'src/background/index.ts', out: 'dist/background.js', extra: ['--format=esm'] },
   {
     entry: 'src/options/index.tsx',
@@ -97,6 +100,7 @@ if (!watch) {
   console.log(
     `[build] content ${await size('dist/content.js')}  probe ${await size('dist/probe.js')}  ` +
       `worker ${await size('dist/worker.js')}  background ${await size('dist/background.js')}  ` +
-      `options ${await size('dist/options.js')}  popup ${await size('dist/popup.js')}  dict ${dictNote}`
+      `options ${await size('dist/options.js')}  popup ${await size('dist/popup.js')}  ` +
+      `bridge ${await size('dist/bridge.js')}  dict ${dictNote}`
   );
 }

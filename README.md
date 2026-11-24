@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.7.6**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.7.7**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -221,6 +221,45 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 - 本页全部被过滤时自动跳下一页（带防循环保护）
 - 翻页、排序、筛选后自动重新应用（MutationObserver）
 
+### 站点 → hitomi 索引桥接（v0.7.7）
+DLsite / FANZA 作品页上的日文社团名、作者名旁边会多一个「→ hitomi」小按钮，点开列出它在
+hitomi 上的索引页候选（社团 / 画师 / 系列 / 角色）。默认**不自动跳**——跳错到别人的作品上，
+比多一次点击糟得多。
+
+- **四级串联**（`src/shared/resolve.ts`，纯逻辑，可 node 直测）
+  1. **L1 离线词库精确反查**：把 `ehtag:dict` 的「英文键 → 中文名」反过来建成
+     「日文名 → slug」表（只建一次，2.7 MB 词库约 40 ms）。命中即用，`level:'dict'`。
+  2. **L2 假名转写前缀**：名字里只保留假名做罗马字转写（汉字直接丢弃），
+     「めめめ大牧場」→`mememe`。够当前缀就够用，不追求全串转写。
+  3. **L3 tagindex 前缀补全**：`https://tagindex.hitomi.la/<area>/<c1>/<c2>/…json`，
+     每段一个字符、最多 5 段。tagindex 带 `Access-Control-Allow-Origin: *`（实测）——
+     这是它能在 dlsite 页面上直接跨域 fetch 的前提；改走 SW 代理反而多一跳。
+  4. **L4 miss**：全不命中就明确说「未收录」，并把转写前缀给成 hitomi 搜索页链接，让人工兜底。
+     不硬猜一个 slug。
+- **候选排序**：按名字与转写串的**公共前缀长度**降序，再按作品数、命名空间权重。上限 5 条。
+- **归一化必须精确到区间**：保留 `\u3041-\u3096`（平假名）/ `\u30a1-\u30fa`（片假名字母）/
+  `\u30fc`（长音符）/ `\u30fe` / 半角片假名 / 汉字 / 字母数字。**不能用整段 `\u3040-\u30ff`**——
+  那会连带收进中黑点「・」(U+30FB)，站点名里的装饰点就剥不掉，反查直接 miss（踩过）。
+- **站点解析**（`src/content/bridge.ts`，独立入口 `bridge.js`，不塞进 168 KB 的 `content.js`）
+  - **DLsite 认两代 DOM**：v2024 之后详情区是 Vue 的 `<dt class="c-productInfo__key">` +
+    `<dd class="c-productInfo__value">`，社团是 `a.c-productInfo__makerName`；更早的模板是
+    `<th>作者</th><td>…`。实测同一批作品两代混着出现，所以不能只认一种。
+     作者类标签：作者 / イラスト / シナリオ / 漫画 / 原作 / 著者 / 作画。
+  - **FANZA** 读 `dl.informationList` 的 `dt/dd` 对；作者→artist，
+    サークル / ブランド / レーベル / メーカー→group；`/age_check/` 跳板页不解析；
+    标题里「(作者)」段作兜底。
+  - **`/=en-US`、`Accept-Language: en`、`?locale=en_US` 全都返回日文正文**（实测），拿不到罗马字别名，
+    所以社团名只能靠 `maker_id` 当稳定键——这正是本功能存在的理由。
+- **注入范围**：popup 里三档。「仅作品页」（默认）——社团名只在作品页有，准确率最高；
+  「作品页 + 列表」时长列表页只挂**社团名**（`dd.maker_name`，同页按名字去重），
+  不在列表页做作品名解析：列表页没有作者字段，拿标题撞索引等于用作品名猜社团。
+- **缓存**：解析结果存 `chrome.storage.local['bridge:cache']`，键 `<site>:<maker_id|名字>`，
+  TTL 30 天、上限 200 条。它只是个加速表，坏了不影响解析。
+- **观测点**：`document.documentElement.dataset.heBridge` ∈ `off` / `fields:N` /
+  `dict` / `tagindex` / `translit` / `miss` / `error`。
+- **权限**：`host_permissions` 多了 `tagindex.hitomi.la` 与两个站点；
+  `content_scripts` 只在 `www.dlsite.com` / `www.dmm.co.jp` 注入 `bridge.js`，`all_frames:false`。
+
 ### 翻页与无缝加载
 - 非搜索页分页条插入跳页输入框
 - **无缝加载**（默认开，取代旧的「滚轮快滑翻页」）：滚到距底部 900px 时自动抓下一页并**追加**到列表末尾，
@@ -399,8 +438,21 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
   - **百度网盘（实验性）**：`refresh_token` 是**一次性**的，刷新后必须原子写回本机，写失败即掉线；
     上传域名必须按接口动态取；路径固定 `/apps/<应用名>/`。上传权限要在开放平台单独申请并完成实名
     与应用上线审核，没开通时接口返回 `31024` —— 这就是它标「实验性」的原因。
+  - **OneDrive（v0.7.7）**：Microsoft Graph，scope 只用 `Files.ReadWrite.AppFolder` + `offline_access`，
+    根是 `special/approot`（应用私有目录，用户在网盘里看不到，但正好够同步用）。
+    授权走 code + PKCE（S256），条件写用 `If-Match` + ETag，`412` 判成 `CONFLICT`。
+    **`client_id` 要用户自建 Azure 应用**填在授权页；redirect URI 用
+    `chrome.identity.getRedirectURL()` 算出来的那个。
+  - **Google Drive（v0.7.7）**：scope 只用 `drive.appdata` —— 它是**非敏感 scope**，
+    不需要过 Google 的安全评估（用 `drive.file` 就要）。根是 `spaces=appDataFolder`，
+    用 `files.list` 按名字找 id，没有就 create。Drive 没有通用的条件写，
+    用「上次读到的 `modifiedTime` + `size` 拼成的 etag」比对，对不上判 `CONFLICT`。
+    `client_id` 同样由用户自建 Google Cloud 项目填写，授权走 code + PKCE。
+  - **两家的 token 都带前缀存**（`onedriveAccessToken` / `gdriveAccessToken`）。
+    百度那套用的是裸 `accessToken` / `refreshToken` —— **不能共用**：百度的 `refresh_token`
+    是一次性的，被另一家刷新流程误用过就永久失效，只能让用户重新授权。
   - 设计细节（四家后端的鉴权差异、并发控制、开工前要现场验证的事）见
-    [`需求-云同步-v0.6.0.md`](需求-云同步-v0.6.0.md)。OneDrive 与 Google Drive 尚未接入。
+    [`需求-云同步-v0.6.0.md`](需求-云同步-v0.6.0.md)。
 
 ## 开发
 
@@ -1007,6 +1059,23 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
      换一个全新的 `%TEMP%\he-cleanN` 立刻恢复。所以量几何前必须先自证扩展在跑
      （`document.documentElement.className` 里有 `he-`），否则量到的是原站几何，
      看着「一切正常」其实扩展根本没加载 —— 这一轮就先栽在这上面。
+117. **`WeakSet` 记「已挂载」在 Vue 重渲染的页面上等于永久失效**（v0.7.7）。
+     DLsite 详情区是 Vue 渲染的，属性面板一变整块重建，插进去的按钮跟着消失，而 WeakSet 里
+     那个旧元素还占着位置 → 判定「已挂」直接跳过，于是首屏 2 个按钮变成 0 个且再也不回来。
+     改成就地查 DOM（`anchor.nextElementSibling?.classList.contains(BTN_CLASS)`）+ 幂等挂载。
+118. **MutationObserver「挂上就断开」在动态渲染页上等于只挂一次**（v0.7.7）。要一直观察，
+     并用 `requestAnimationFrame` 合并同帧内的多次变动，否则 DOM 一忙就掉帧。
+119. **每帧补挂会把解析结论覆盖掉**（v0.7.7）。点击后写进 `dataset.heBridge` 的
+     `dict` / `tagindex` / `miss` 是排障唯一线索，`paint()` 每帧都写 `fields:N` 就把它抹了。
+     写入加守卫：只在还没有结论、或上次写的也只是 `fields:` 时才改写。
+120. **收下单元格里所有 `<a>` 会把 UI 按钮当数据**（v0.7.7）。DLsite 作者那格里有
+     「フォローする」（关注），当人名去查必然 miss 还白占一个按钮位。按链接形态白名单筛：
+     社团 `a[href*="/maker_id/"]` / `a[href*="circle/profile"]`，
+     作者 `a[href*="keyword_creater"]` / `a[href*="creators"]`；有链接但都不匹配时宁可不收。
+121. **云同步凭据键名不隔离，会跨后端互相刷掉一次性的 `refresh_token`**（v0.7.7）。
+     百度网盘的 `refresh_token` 用一次就换新，OneDrive 若也用无前缀的 `refreshToken` 键，
+     两个后端就会互相覆盖 → 其中一个永久失效。必须按后端加前缀
+     （`baidu*` / `onedrive*` / `gdrive*` / `webdav*`），只共用 `oauthVerifier/oauthState/oauthBackend`。
 
 ## 调试工具
 

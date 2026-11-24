@@ -5,6 +5,10 @@ export interface DownloadFile {
   name: string;
   url: string;
   hash?: string;
+  /** 原图宽高（来自 `galleries/<id>.js` 的 files[]）。阅读器用它写 aspect-ratio 占位，
+   *  否则「以宽度为准」时图片到位前后高度从 200px 跳到 1000px+，滚动中出现断层。 */
+  width?: number;
+  height?: number;
 }
 
 export interface GalleryData {
@@ -14,6 +18,44 @@ export interface GalleryData {
   fileCount: number;
   files: DownloadFile[];
   filesAvif: DownloadFile[];
+}
+
+/** 索引桥接的候选（v0.8.0）。四级串联解析器的输出单元，见 `shared/resolve.ts`。 */
+export interface BridgeCandidate {
+  /** hitomi 的 romaji slug，例如 `tiler` / `tanuki soft` */
+  slug: string;
+  /** 该 slug 在 hitomi 上的作品数（tagindex 给的 count；dict 命中时为 0，表示未知） */
+  count: number;
+  /** 命名空间：artist / group / parody（站点叫 series）/ character / tag */
+  ns: string;
+  /** 给出这条候选的层级，面板据此解释「为什么是这个结果」 */
+  from: BridgeLevel;
+}
+
+/** 四级串联解析器命中的层级 */
+export type BridgeLevel = 'dict' | 'translit' | 'tagindex' | 'miss';
+
+/** 一次桥接解析的完整结果（含解析链，面板展开时逐级显示） */
+export interface BridgeResolve {
+  /** 站点页面上读到的原始名字（日文） */
+  name: string;
+  /** 归一化后的查表键（小写 + 全角转半角 + 片假名转平假名 + 去空白标点） */
+  key: string;
+  /** L2 假名转写得到的 romaji 前缀；汉字会在这一步丢掉，所以只当前缀用 */
+  romaji: string;
+  candidates: BridgeCandidate[];
+  /** 四级里最终给出结果的层级；'miss' = 全部未命中（不硬猜） */
+  level: BridgeLevel;
+}
+
+/** 站点侧解析出的一个「待桥接字段」（社团名 / 作者名） */
+export interface BridgeField {
+  /** 站点上显示的名字 */
+  name: string;
+  /** 这个字段在站点上属于什么：社团 → group，作者/插画 → artist */
+  ns: string;
+  /** 站点侧的稳定 id（DLsite 的 maker_id / FANZA 的 creator uuid），用作缓存键 */
+  siteKey?: string;
 }
 
 export interface PageStats {

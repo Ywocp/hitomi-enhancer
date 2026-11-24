@@ -4,6 +4,9 @@ import { CHANNEL, type DownloadFile } from '../shared/types';
 interface RawFile {
   hash: string;
   name: string;
+  /** 原图宽高：阅读器靠它预留 aspect-ratio，缺了就会「懒加载到位时跳高」 */
+  width?: number;
+  height?: number;
   haswebp?: number;
   hasavif?: number;
 }
@@ -41,7 +44,11 @@ function build(dir: 'webp' | 'avif'): DownloadFile[] {
       url = '';
     }
     const name = f.name || `${f.hash}.${dir}`;
-    return { name, url, hash: f.hash };
+    // 只在站点真给了尺寸时才带：undefined 进消息体没有意义，接收侧也不好判空
+    const out: DownloadFile = { name, url, hash: f.hash };
+    if (f.width && f.width > 0) out.width = f.width;
+    if (f.height && f.height > 0) out.height = f.height;
+    return out;
   });
 }
 

@@ -39,6 +39,12 @@ interface Reply {
   redirect?: string;
 }
 
+/** 授权与 API 域名：都得在用户点击那一刻申请，之后 await 出来的调用已经没有手势了 */
+const OAUTH_ORIGINS: Record<'onedrive' | 'gdrive', string[]> = {
+  onedrive: ['https://login.microsoftonline.com/*', 'https://graph.microsoft.com/*'],
+  gdrive: ['https://accounts.google.com/*', 'https://oauth2.googleapis.com/*', 'https://www.googleapis.com/*'],
+};
+
 const send = <T,>(type: string, payload: Record<string, unknown> = {}): Promise<T> =>
   chrome.runtime.sendMessage({ type: `${CHANNEL}:${type}`, ...payload }) as Promise<T>;
 
@@ -60,6 +66,10 @@ export function App() {
   const [appKey, setAppKey] = useState('');
   const [secretKey, setSecretKey] = useState('');
   const [appName, setAppName] = useState('hitomi-enhancer');
+  const [clientId, setClientId] = useState('');
+  const [gClientId, setGClientId] = useState('');
+  // 回调地址由扩展 ID 决定，用户在 Azure / Google Cloud 里要原样登记这一个
+  const [redirect, setRedirect] = useState('');
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err' | 'info'; text: string }>({ kind: 'info', text: '' });
   const [busy, setBusy] = useState('');
   const [conflict, setConflict] = useState<ConflictSummary | null>(null);
@@ -81,6 +91,7 @@ export function App() {
 
   useEffect(() => {
     void refresh();
+    setRedirect(chrome.identity.getRedirectURL());
     // 凭据字段不回显（没有读取明文的接口），只告诉用户「已经填过」
     void chrome.storage.local.get('sync:meta').then((cfg) => {
       const creds = (cfg['sync:meta'] as { creds?: Record<string, string> } | undefined)?.creds ?? {};
@@ -88,6 +99,8 @@ export function App() {
       setUsername(creds.username ?? '');
       setAppKey(creds.appKey ?? '');
       setAppName(creds.appName ?? 'hitomi-enhancer');
+      setClientId(creds.onedriveClientId ?? '');
+      setGClientId(creds.gdriveClientId ?? '');
       if (creds.password) setPassword('__KEEP__');
       if (creds.secretKey) setSecretKey('__KEEP__');
     });
@@ -146,6 +159,10 @@ export function App() {
         username,
         ...(hasPass ? {} : { password }),
       };
+    } else if (provider === 'onedrive') {
+      input.onedrive = { clientId };
+    } else if (provider === 'gdrive') {
+      input.gdrive = { clientId: gClientId };
     } else if (provider === 'baidu') {
       input.baidu = {
         appKey,
@@ -213,6 +230,53 @@ export function App() {
       const code = u.searchParams.get('code') ?? '';
       const state = u.searchParams.get('state') ?? '';
       const r = await send<Reply>('sync-baidu-code', { code, state });
+      setMsg(r.ok ? { kind: 'ok', text: r.detail ?? '授权成功' } : { kind: 'err', text: r.error ?? '换取 token 失败' });
+      await refresh();
+    } catch (e) {
+      setMsg({ kind: 'err', text: `授权窗口被关闭或失败：${e instanceof Error ? e.message : String(e)}` });
+    } finally {
+      setBusy('');
+    }
+  }
+
+  /**
+   * OneDrive / Google Drive 授权。与百度不同的是它们的 code 换 token 需要 **PKCE verifier**，
+   * 而 verifier 存在 background（sync:meta）里，所以整段拆成「起流程 → 开窗口 → 交回 code」三步。
+   */
+  async function oauthAuth(backend: 'onedrive' | 'gdrive') {
+    setBusy('auth');
+    setMsg({ kind: 'info', text: '正在准备授权…' });
+    // 授权域名必须此刻就申请：跨域 fetch 没有 host 权限一律被拦，而 await 之后手势就没了
+    const granted = await chrome.permissions.request({ origins: OAUTH_ORIGINS[backend] });
+    if (!granted) {
+      setBusy('');
+      setMsg({ kind: 'err', text: '未授予访问微软 / 谷歌授权服务器的权限，授权无法完成' });
+      return;
+    }
+    const begin = await send<Reply>('sync-oauth-begin', { backend });
+    if (!begin.ok || !begin.url) {
+      setBusy('');
+      setMsg({ kind: 'err', text: begin.error ?? '拿不到授权地址' });
+      return;
+    }
+    try {
+      const redirectUrl = await chrome.identity.launchWebAuthFlow({ url: begin.url, interactive: true });
+      if (!redirectUrl) {
+        setMsg({ kind: 'err', text: '授权窗口没有返回回调地址' });
+        return;
+      }
+      const u = new URL(redirectUrl);
+      // 用户在授权页点了「拒绝」时，回调里带的是 error 而不是 code
+      const denied = u.searchParams.get('error');
+      if (denied) {
+        setMsg({ kind: 'err', text: `授权被拒绝：${u.searchParams.get('error_description') ?? denied}` });
+        return;
+      }
+      const r = await send<Reply>('sync-oauth-code', {
+        backend,
+        code: u.searchParams.get('code') ?? '',
+        state: u.searchParams.get('state') ?? '',
+      });
       setMsg(r.ok ? { kind: 'ok', text: r.detail ?? '授权成功' } : { kind: 'err', text: r.error ?? '换取 token 失败' });
       await refresh();
     } catch (e) {
@@ -309,6 +373,8 @@ export function App() {
           <select id="prov" value={provider} onChange={(e) => setProvider((e.target as HTMLSelectElement).value as ProviderId | 'off')}>
             <option value="off">不启用</option>
             <option value="webdav">WebDAV（坚果云 / Nextcloud / 自建）</option>
+            <option value="onedrive">OneDrive（微软账号）</option>
+            <option value="gdrive">Google Drive（谷歌账号）</option>
             <option value="baidu">百度网盘（实验性）</option>
           </select>
         </div>
@@ -352,6 +418,70 @@ export function App() {
                 placeholder={hasPass ? '已保存（留空则不修改）' : ''}
                 onInput={(e) => setPassword((e.target as HTMLInputElement).value || (hasPass ? '__KEEP__' : ''))}
               />
+            </div>
+          </>
+        ) : null}
+
+        {provider === 'onedrive' ? (
+          <>
+            <div class="row">
+              <label for="od-cid">client_id</label>
+              <input
+                id="od-cid"
+                type="text"
+                value={clientId}
+                onInput={(e) => setClientId((e.target as HTMLInputElement).value)}
+                placeholder="Azure 应用注册里的「应用程序(客户端) ID」"
+              />
+            </div>
+            <div class="row">
+              <label>回调地址</label>
+              <span class="v mono">{redirect || '读取中…'}</span>
+            </div>
+            <p class="hint hint-desc">
+              在 Azure 门户建「应用注册」→ 平台选「移动和桌面应用程序」→ 重定向 URI 填上面这一整行；API 权限加
+              Microsoft Graph 的 <code>Files.ReadWrite.AppFolder</code>（委托）。只申请这一项，扩展碰不到你网盘里的其它文件。
+            </p>
+            <div class="actions">
+              <button disabled={!clientId || !!busy} onClick={() => void oauthAuth('onedrive')}>
+                {busy === 'auth' ? '授权中…' : '授权并连接'}
+              </button>
+            </div>
+            <div class="tip">
+              数据写在应用私有目录 <code>special/approot/hitomi-enhancer/</code>，「我的文件」里看不到，卸载应用才会清除。
+              授权走 code + PKCE（S256），client_secret 不存在也不存在泄露问题。
+            </div>
+          </>
+        ) : null}
+
+        {provider === 'gdrive' ? (
+          <>
+            <div class="row">
+              <label for="gd-cid">client_id</label>
+              <input
+                id="gd-cid"
+                type="text"
+                value={gClientId}
+                onInput={(e) => setGClientId((e.target as HTMLInputElement).value)}
+                placeholder="Google Cloud OAuth 2.0 客户端 ID"
+              />
+            </div>
+            <div class="row">
+              <label>回调地址</label>
+              <span class="v mono">{redirect || '读取中…'}</span>
+            </div>
+            <p class="hint hint-desc">
+              Google Cloud Console 建 OAuth 客户端，类型必须选「Web 应用」（「桌面应用」只收 loopback 端口，扩展没法监听），
+              并把上面这一整行填进「已获授权的重定向 URI」。
+            </p>
+            <div class="actions">
+              <button disabled={!gClientId || !!busy} onClick={() => void oauthAuth('gdrive')}>
+                {busy === 'auth' ? '授权中…' : '授权并连接'}
+              </button>
+            </div>
+            <div class="tip">
+              只用 <code>drive.appdata</code> 这一个 scope —— 它属于「非敏感」范围，不需要 Google 的安全评估与隐私政策审核。
+              数据落在 appDataFolder，你在网盘里看不到也删不掉单个文件。
             </div>
           </>
         ) : null}
