@@ -10,3 +10,4 @@ release/
 dist/_metadata/
 .tmp/
 .dsh/
+nohup.out
