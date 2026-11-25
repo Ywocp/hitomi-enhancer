@@ -461,6 +461,15 @@ export const PAGE_CSS = `
 /* 页数徽章：列表页与详情页统一成「(N)」前缀、统一放在标题文字之前，
    视觉上并入标题，不再用蓝色胶囊（蓝色块会让标题行显得突兀） */
 .he-pages,.he-detail-pages{display:inline;margin-right:6px;font-style:normal;font-weight:400;opacity:.72;font-variant-numeric:tabular-nums;vertical-align:baseline}
+/* 标题栏必须纵向排：页数徽章 → 原文 → 译文。
+   站点某个分支（或手机浏览器）会把 #gallery-brand 变成 flex row，子项被压到「最小内容宽度」，
+   实测手机上整块标题竖成一条一条的窄列、译文并排在原文右侧（v0.8.2 用户截图）。
+   这里直接把显示类型钉成 block，不依赖站点 h1 的 display。 */
+#gallery-brand{display:block !important}
+#gallery-brand > a,#gallery-brand > .he-detail-pages{display:inline}
+#gallery-brand > .he-tr-title{display:block !important;margin:2px 0 0}
+/* 列表卡标题同理：h1.lillie 里只有页数徽章与原文，一旦被 flex 化也会竖排 */
+.gallery-content h1.lillie{display:block !important}
 .he-jump{width:62px;margin-left:8px;padding:2px 6px;border:1px solid #d0d7de;border-radius:5px;font-size:12px}
 /* 列表标题自动换行（对齐 430203 的行为） */
 .gallery-content > div > h1.lillie{white-space:normal}

@@ -100,7 +100,6 @@ export const SYNC_SETTING_PATHS = [
   'translate.image',
   'translate.imageMaxEdge',
   'translate.imagePrefetch',
-  'translate.imageFrom',
   'adblock.enabled',
   'adblock.useSubscriptions',
   'adblock.subscriptions',

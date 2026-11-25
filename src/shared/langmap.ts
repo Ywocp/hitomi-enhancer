@@ -65,8 +65,8 @@ export const HITOMI_LANG_VIVO: Record<string, string> = {
 
 /** 明确「不需要翻译」的语言：中文作品 / 无文字作品不上传 */
 const SKIP_LANG: Record<string, string> = {
-  chinese: '这本书标注为中文，跳过图片翻译',
-  'textless narrative': '这本书标注为无文字，跳过图片翻译',
+  chinese: '这本标注为中文，跳过漫画翻译',
+  'textless narrative': '这本标注为无文字，跳过漫画翻译',
 };
 
 /** tag 缺失 / 站点标「无语言」：交给服务端识别 */
@@ -82,16 +82,15 @@ export interface ImageLangPlan {
 }
 
 /**
- * 决定这次图片翻译用什么 from。
+ * 决定这次漫画翻译用什么 from。
+ *
+ * 源语言不开放给用户设置：站点已经标了语言 tag，让用户再选一次只会选错 ——
+ * 传错语种时 vivo 既不报错也不换语种，而是把原文原样返回（整页等于没翻）。
  *
  * @param galleryLang hitomi 的语言 tag（galleryinfo.language），拿不到就传空
- * @param mode 设置项 translate.imageFrom —— 'gallery' = 按画廊 tag（默认），其余是用户手选的具体代码
  */
-export function planImageLang(galleryLang: string | null | undefined, mode: string): ImageLangPlan {
+export function planImageLang(galleryLang: string | null | undefined): ImageLangPlan {
   const tag = String(galleryLang ?? '').trim().toLowerCase();
-
-  // 用户手选了具体语种：优先级最高（他可能就想强制按某语种解读）
-  if (mode && mode !== 'gallery') return { from: mode, skip: null, label: langLabel(mode) };
 
   if (SKIP_LANG[tag]) return { from: '', skip: SKIP_LANG[tag], label: '跳过' };
   if (AUTO_LANGS.has(tag)) return { from: 'auto', skip: null, label: '自动识别' };
@@ -100,7 +99,7 @@ export function planImageLang(galleryLang: string | null | undefined, mode: stri
   if (code) return { from: code, skip: null, label: langLabel(tag) };
 
   // 站点标了语言，但 vivo 不接受这个代码：不上传（否则白花流量换回一张和原图一样的图）
-  return { from: '', skip: 'vivo 不支持「' + langLabel(tag) + '」，跳过图片翻译', label: '跳过' };
+  return { from: '', skip: 'vivo 不支持「' + langLabel(tag) + '」，跳过漫画翻译', label: '跳过' };
 }
 
 /** 中文名，只用于提示文案；表里没有就原样回显 */

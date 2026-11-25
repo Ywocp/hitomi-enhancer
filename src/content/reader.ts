@@ -879,11 +879,11 @@ function updateBar(): void {
     const fitLabel =
       cfg.fit === 'page' ? '整页' : cfg.fit === 'width' ? '宽度' : cfg.fit === 'height' ? '高度' : '原始';
     let text = `${cfg.mode === 'paged' ? '分页' : '滚动'} · ${fitLabel} · ${Math.round(zoom * 100)}%`;
-    // 图片翻译开着时把「按哪种语言在翻 / 跳过了」写进顶栏：
+    // 漫画翻译开着时把「按哪种语言在翻 / 跳过了」写进顶栏：
     // 中文作品被跳过时页面本来就不会有任何变化，不写出来用户会一直等译文
     if (transImageEnabled()) {
       const plan = transImagePlan();
-      text += ' · 图文 ' + (plan.skip ? '跳过' : plan.label);
+      text += ' · 漫画 ' + (plan.skip ? '跳过' : plan.label);
     }
     badge.textContent = text;
   }
@@ -1004,13 +1004,12 @@ async function refreshCfg(): Promise<void> {
     // 但它不属于 reader 段（那一段全是显示适配），所以单独一条通道
     const before = transImageEnabled();
     const nextTo = s.translate.target === 'zh-Hant' ? 'zh-CHT' : s.translate.target === 'en' ? 'en' : 'zh-CHS';
-    // langMode：'gallery' = 按画廊语言 tag 决定（含「中文跳过 / 无语言走 auto / 不支持则跳过」）；
-    // 其余是用户强制指定。目标语言直接复用 translate.target 的三档。
+    // 源语言没有设置项：一律按画廊语言 tag 决定（含「中文跳过 / 无语言走 auto / 不支持则跳过」）。
+    // 目标语言直接复用 translate.target 的三档。
     const langChanged = setTransImageCfg({
       enabled: s.translate.image === true,
       maxEdge: clamp(Number(s.translate.imageMaxEdge) || 1568, 512, 4096),
       prefetch: clamp(Number(s.translate.imagePrefetch) || 6, 0, 20),
-      langMode: s.translate.imageFrom ?? 'gallery',
       to: nextTo,
     });
     // 刚打开开关时，当前已经加载出来的页不会自动重跑（它们的 load 早就过去了）。

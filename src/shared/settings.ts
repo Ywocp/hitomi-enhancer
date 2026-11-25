@@ -63,11 +63,6 @@ export function normalizeSettings(raw: unknown): Settings {
   merged.translate.image = merged.translate.image === true;
   // 预取 0..20：0 是一次只翻一页。超过 20 页没有意义，首屏也等不来
   merged.translate.imagePrefetch = clamp(Number(merged.translate.imagePrefetch) || 6, 0, 20);
-  // 只认这几个取值；导入的旧配置或手改的 JSON 一律回落到 'gallery'
-  // （默认按画廊语言 tag 决定，比赌服务端识别可靠）
-  if (!['gallery', 'auto', 'ja', 'en', 'ko', 'zh-CHS', 'zh-CHT'].includes(merged.translate.imageFrom)) {
-    merged.translate.imageFrom = 'gallery';
-  }
   if (merged.reader.mode !== 'scroll') merged.reader.mode = 'paged';
   if (!['page', 'width', 'height', 'original'].includes(merged.reader.fit)) merged.reader.fit = 'page';
   merged.enhance.seamless = merged.enhance.seamless !== false;

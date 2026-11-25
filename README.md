@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.8.1**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.8.2**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -196,24 +196,24 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 - 标题译文：插入标题元素内部，跟随原标题字色与内边距，字号 0.72em（仅在线机翻，词库不参与）
 - 在线机翻连续 3 条整体失败会熔断 10 分钟，避免网络不通时每次翻页都空跑几十个请求
 
-### 图片翻译（漫画图内文字，v0.8.1）
+### 漫画翻译（图内文字，v0.8.2）
 只在我们自己的阅读浮层里生效：把当前页漫画图上传到 vivo 的图片翻译接口，
 服务端**把中文画进图里**再整张回传，扩展只做一件事 —— 把 `<img>` 的 `src` 换掉。
 不做本地叠字排版（那条路已经废弃，原因见 `开发文档-vivo图片翻译与译文渲染-v0.8.0.md` §2）。
 
 - **默认关闭**。它会把图片上传到 `vivotrans.vivo.com`，属于内容外发，必须用户自己开
-  （面板「翻译 → 图片翻译」或工具栏面板的「图片翻译」开关；`translate.image`）
-- **源语言默认按画廊语言 tag**（`translate.imageFrom: 'gallery'`）：
-  读作品页 `galleryinfo.language` 决定 `from` —— **中文作品直接跳过不上传**（顶栏写「图文 跳过」），
-  无语言的作品交给服务端识别（`auto`），vivo 不认的语种也跳过。映射表只有一处：`src/shared/langmap.ts`。
-  指定具体语言时若与图片实际语种不符，**服务端不报错，而是把原文原样返回**（整页等于没翻）
+  （面板「翻译 → 漫画翻译」或工具栏面板的「漫画翻译」开关；`translate.image`）
+- **源语言不给用户设**（v0.8.2 已删掉 `translate.imageFrom`）：一律读作品页 `galleryinfo.language` 自动决定 `from` ——
+  **中文作品直接跳过不上传**（顶栏写「漫画 跳过」）、无语言 tag 的作品交给服务端识别（`auto`）、
+  vivo 不认的语种也跳过。映射表只有一处：`src/shared/langmap.ts`。
+  让用户再选一次只会选错，而传错语种时**服务端不报错，而是把原文原样返回**（整页等于没翻）
 - 上传前先缩到长边 ≤ `translate.imageMaxEdge`（默认 1568，512–4096）并**统一重编码成 JPEG**：
   hitomi 下发的是 WEBP/AVIF，直接把原字节送上去会拿到 `code=10000`（参数错误，不带原因）
 - 预取 `translate.imagePrefetch`（默认 6，0–20）：当前页前后各 N 页提前提交；
   真正打网络的并发上限在 worker 侧 `MAX_CONCURRENT = 4`，content 侧只负责**提交多少页**
 - 「翻译中」角标在请求前挂、换图后摘；换 `src` **之前先在游离 `Image` 上 decode**，
   否则浏览器会先清旧位图 —— 实测 11 张连换会连闪 11 次，这就是「翻译初期卡顿」的视觉来源
-- 图片翻译的四项设置都进云同步（`SYNC_SETTING_PATHS`），译文缓存不进（运行时产物）
+- 三项设置都进云同步（`SYNC_SETTING_PATHS`），译文缓存不进（运行时产物）
 - worker 侧按 URL+语言缓存（96 MB / 160 条上限），连续 3 次失败熔断 10 分钟
 
 ### 过滤
@@ -1122,6 +1122,15 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
      `Toggle` 渲染的是 `<label class="sw"><input type="checkbox"><i/></label>`，
      `.sw` 永远只有 `sw` 一个类。断言「点了开关真的写进 settings」必须读 `box.checked`
      并回 worker.html 读一次 storage，只看类名会得到永久 false。
+127. **真机上手机会把详情页标题压成竖条，本机怎么扫都复现不出来**（v0.8.2）。
+     现象：`#gallery-brand` 里「(N) 页数徽章 / 原标题 / 中文译文」三段并排成三列窄条。
+     站点 CSS（`gallery.css` 的 `.gallery h1`）和 UA 样式里都**没有** flex/grid/writing-mode，
+     CDP `CSS.getMatchedStylesForNode` 在 300–800px 扫描下来 `display` 一直是 `block`；
+     但手工把 `h1.style.display='flex'` 一设，就能**逐像素复现**用户截图。
+     结论是不去追那条规则（可能是别的扩展或站点 A/B），直接写防御样式：
+     `#gallery-brand{display:block !important}` + 子项 `a`/`.he-detail-pages` 走 `inline`、
+     `.he-tr-title` 走 `block`，保证「徽章 → 原题 → 译文」纵向三段。
+     教训：拿不到真机时就按「最坏情况也会被压扁」写 `!important`，比赌站点不会加规则便宜。
 
 ## 调试工具
 

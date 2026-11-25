@@ -1,5 +1,5 @@
 /**
- * content 侧的图片翻译调度：把「这一页要不要翻 / 翻不翻得到 / 翻到了怎么换图」管起来。
+ * content 侧的漫画翻译调度：把「这一页要不要翻 / 翻不翻得到 / 翻到了怎么换图」管起来。
  *
  * 与 reader.ts 的分工：
  *  - reader.ts 只负责**结构**：把 img 包进 .he-reader-plate、决定尺寸适配、管懒加载与淘汰；
@@ -38,11 +38,6 @@ export interface TransImageCfg {
   maxEdge: number;
   /** 预取窗口：当前页前后各 N 页一起提交（用户要求进阅读就并发 5-10 页） */
   prefetch: number;
-  /**
-   * 设置项 translate.imageFrom：'gallery' = 按画廊语言 tag 自动决定（默认），
-   * 其余值是用户手选的语言代码，直接发给 vivo（覆盖 tag）。
-   */
-  langMode: string;
   /** 当前作品的 hitomi 语言 tag（galleryinfo.language，如 japanese/chinese）。
    *  由 setGalleryLang 维护，配置侧不必传；传了就以传入值为准。 */
   galleryLang?: string;
@@ -54,7 +49,6 @@ let cfg: Required<TransImageCfg> = {
   enabled: false,
   maxEdge: 1568,
   prefetch: 6,
-  langMode: 'gallery',
   galleryLang: '',
   to: 'zh-CHS',
 };
@@ -66,7 +60,7 @@ let cfg: Required<TransImageCfg> = {
  * 必须与最终发出去的语言严格一致，否则会串用别的语种的译文图。
  */
 export function transImagePlan(): ImageLangPlan {
-  return planImageLang(cfg.galleryLang, cfg.langMode);
+  return planImageLang(cfg.galleryLang);
 }
 
 /** 当前会发给 vivo 的 from；空串 = 这本书不翻译 */

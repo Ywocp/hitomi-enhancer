@@ -216,17 +216,6 @@ export interface Settings {
      * 服务端单页 1.6–3 s，靠这个把首屏等待摊平 —— 用户明确要求「进阅读就并发 5-10 页」。
      */
     imagePrefetch: number;
-    /**
-     * 源语言。
-     *
-     * 'gallery'（默认）= **按画廊的语言 tag** 自动决定：中文作品跳过不上传、
-     * 无语言 / 未指定交给服务端识别、其余按 tag 映射成 vivo 代码、
-     * vivo 不支持的语种直接跳过（映射表见 shared/langmap.ts）。
-     *
-     * 其余值是强制指定：实测若与图片实际语言不符，服务端既不报错也不换语种，
-     * 而是把原文当译文原样返回，等于整页没翻（见开发文档 §6.5）。
-     */
-    imageFrom: 'gallery' | 'auto' | 'ja' | 'en' | 'ko' | 'zh-CHS' | 'zh-CHT';
   };
   /** 广告拦截：DNR 整域拦第三方 + DOM 层清残留节点。开关写进 storage 后由 SW 增删动态规则，页面侧同步清理已渲染的广告位。 */
   adblock: {
@@ -321,8 +310,6 @@ export const DEFAULT_SETTINGS: Settings = {
     image: false,
     imageMaxEdge: 1568,
     imagePrefetch: 6,
-    // 按画廊的语言 tag 决定：中文作品跳过、无语言交给服务端识别、其余按 tag 映射（shared/langmap.ts）
-    imageFrom: 'gallery',
   },
   adblock: {
     enabled: true,
@@ -377,8 +364,8 @@ export const TOOLBAR_TOGGLES: ToolbarToggle[] = [
   },
   {
     id: 'translateImage',
-    label: '图片翻译',
-    hint: '把漫画图内文字翻成中文并叠在图上（会先上传到 vivo 翻译服务）',
+    label: '漫画翻译',
+    hint: '把漫画图内文字翻成中文（会上传到 vivo 翻译服务）',
     get: (s) => s.translate.image,
     set: (s, on) => ({ ...s, translate: { ...s.translate, image: on } }),
   },
