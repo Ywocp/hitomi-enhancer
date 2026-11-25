@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.8.2**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.8.3**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -1131,6 +1131,17 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
      `#gallery-brand{display:block !important}` + 子项 `a`/`.he-detail-pages` 走 `inline`、
      `.he-tr-title` 走 `block`，保证「徽章 → 原题 → 译文」纵向三段。
      教训：拿不到真机时就按「最坏情况也会被压扁」写 `!important`，比赌站点不会加规则便宜。
+128. **页数区间过滤曾经整条挂在「显示页数」开关上**（v0.8.3）。
+     `filter.ts` 的 `keepCard()` 判区间只读 `card.dataset.hePages`，而这个字段由
+     `enhance.ts` 的 `observePages()` 抓 `fetch-pages` 回填 —— 它原来只跟 `enhance.showPages` 走，
+     关掉徽章就 `disconnect` 返回，一张卡都不抓。于是「关显示页数 + 开页数区间」时
+     `dataset.hePages` 全空、区间判定被整段跳过，用户看到的是「我开了页数筛选但没生效」，
+     界面上还没有任何提示。
+     修法是把两件事解耦：`observePages(root, on, needPages)` 的第三参数由
+     `settings.filter.minPages > 0 || settings.filter.maxPages > 0` 传进来，只要其中之一成立就抓页数；
+     徽章本身仍严格跟 `on` 走（关掉时还要把已插的 `.he-pages` 撤掉，否则看起来像开关坏了）。
+     教训：**展示开关不能顺手当数据开关**。凡是「某字段既用来显示、又是别的模块的数据源」，
+     抓取条件就得写成「任一需求方要」而不是「当前这个开关开」。
 
 ## 调试工具
 

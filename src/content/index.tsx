@@ -936,7 +936,8 @@ function runAll(): void {
     lastAllHidden = res.allHidden;
 
     applyHighlight(document, settings.highlight);
-    applyEnhance(document, settings.enhance);
+    // needPages：页数区间过滤要靠 `card.dataset.hePages`，与「显示页数」开关无关（关了徽章也得抓）
+    applyEnhance(document, settings.enhance, settings.filter.minPages > 0 || settings.filter.maxPages > 0);
     // 页面标签栏的数据源：必须在 applyEnhance 之后扫（标签折叠/展开都会改 DOM），且要排在 paint 之前，否则面板拿到的还是上一轮的标签。
     pageTags = collectPageTags(document).map((t) => ({
       ...t,

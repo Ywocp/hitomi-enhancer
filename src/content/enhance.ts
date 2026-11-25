@@ -160,10 +160,14 @@ function galleryIdOf(card: HTMLElement): number {
   return m ? Number(m[1]) : 0;
 }
 
+/** 要不要往标题里插「(N)」徽章。关掉时**照样抓页数**——页数区间过滤要用它，见 observePages 的注释 */
+let wantBadge = true;
+
 function setBadge(card: HTMLElement, pages: number): void {
   card.dataset.hePages = String(pages);
   // 页数到位后让 filter 重跑一次：首轮过滤时页数还没回来，区间过滤会漏。scheduleRefilter 内部有节流，且只在设置了区间时才真的重扫。
   scheduleRefilter();
+  if (!wantBadge) return;
   if (card.querySelector('.he-pages')) return;
   const h1 = card.querySelector('h1.lillie');
   if (!h1) return;
@@ -324,9 +328,39 @@ function charsDoneRefreshClear(): void {
 /** 首个徽章落地的耗时会写进 dataset.hePagesMs，回归与人工排查都看它 */
 let firstBadgeAt = 0;
 
-export function observePages(root: ParentNode, on: boolean): void {
+/**
+ * `on` 是「显示页数」开关；`needPages` 是「页数区间过滤要用页数」。
+ *
+ * 这两件事必须解耦：页数徽章只是展示，而 `card.dataset.hePages` 是 `filter.ts` 里
+ * `keepCard()` 判断区间的唯一数据源。之前只在 `on` 为真时才抓页数，
+ * 于是「关了显示页数 + 开了页数区间」= 区间完全不起作用，而且界面上没有任何提示
+ * （用户看到的是「我开了页数筛选但没生效」）。现在只要求其中之一成立就去抓，
+ * 徽章本身仍严格跟 `on` 走。
+ */
+export function observePages(root: ParentNode, on: boolean, needPages = false): void {
+  const badgeChanged = wantBadge !== on;
+  wantBadge = on;
+  // 角色行跟着「显示页数」走：它是同一个请求顺带带回来的，纯装饰，过滤不需要
   wantChars = on;
-  if (!on) {
+  // 关掉「显示页数」要把已插的徽章收回去；重新打开时页数还留在 pageCache 里，下一轮 enqueue 会立刻补回来。
+  // 不做这一步的表现：关了开关徽章还在，用户以为开关坏了。
+  if (badgeChanged && !on) {
+    root.querySelectorAll<HTMLElement>('.he-pages').forEach((n) => n.remove());
+  }
+  if (badgeChanged && on) {
+    root.querySelectorAll<HTMLElement>('[data-he-pages]').forEach((card) => {
+      const n = Number((card as HTMLElement).dataset.hePages) || 0;
+      if (n > 0 && !card.querySelector('.he-pages')) {
+        const h1 = card.querySelector('h1.lillie');
+        if (!h1) return;
+        const em = document.createElement('em');
+        em.className = 'he-pages';
+        em.textContent = `(${n})`;
+        h1.insertBefore(em, h1.firstChild);
+      }
+    });
+  }
+  if (!on && !needPages) {
     observer?.disconnect();
     observer = null;
     return;
@@ -403,10 +437,10 @@ export function applyDetailPages(root: ParentNode, gallery: GalleryData | null):
 }
 
 /** 应用所有列表增强，返回是否需要重新过滤（页数会影响过滤结果） */
-export function applyEnhance(root: ParentNode, s: Settings['enhance']): void {
+export function applyEnhance(root: ParentNode, s: Settings['enhance'], needPages = false): void {
   // 关掉开关也要调一次：上一轮自动摊开的标签得收回去
   applyTagFold(root, s.expandTags);
   applyOpenGalleryInNewTab(root, s.openGalleryInNewTab);
   applyPageJump(root, s.pageJump);
-  observePages(root, s.showPages);
+  observePages(root, s.showPages, needPages);
 }
