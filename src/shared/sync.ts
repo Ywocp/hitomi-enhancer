@@ -95,6 +95,12 @@ export const SYNC_SETTING_PATHS = [
   'translate.target',
   'translate.provider',
   'translate.offlineDict',
+  // 图片翻译：开关、上传尺寸、预取窗口都属于「用户偏好」，跟着云同步走
+  // （都不含图片内容与译文缓存 —— 那些是运行时产物，同步过去只会撑大云存储）
+  'translate.image',
+  'translate.imageMaxEdge',
+  'translate.imagePrefetch',
+  'translate.imageFrom',
   'adblock.enabled',
   'adblock.useSubscriptions',
   'adblock.subscriptions',

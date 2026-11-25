@@ -236,6 +236,28 @@ function Chips(props: {
   );
 }
 
+/** 图片翻译源语言的显示名（与 translate.imageFrom 的取值一一对应） */
+function imgFromLabel(code: string): string {
+  switch (code) {
+    case 'gallery':
+      return '按画廊标签';
+    case 'ja':
+      return '日文';
+    case 'en':
+      return '英文';
+    case 'ko':
+      return '韩文';
+    case 'zh-CHS':
+      return '简中';
+    case 'zh-CHT':
+      return '繁中';
+    case 'auto':
+      return '自动识别';
+    default:
+      return '按画廊标签';
+  }
+}
+
 export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('filter');
   const [langQuery, setLangQuery] = useState('');
   const [showAllLang, setShowAllLang] = useState(false);
@@ -1167,6 +1189,96 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
             </button>
           </div>
           {dictMsg ? <div class="hint">{dictMsg}</div> : null}
+
+          <div class="sec">图片翻译<em>vivo</em></div>
+          <div class="row between">
+            <span class="lbl">翻译漫画图内文字</span>
+            <Toggle
+              checked={s.translate.image}
+              onChange={(v) => props.onPatch((p) => ({ ...p, translate: { ...p.translate, image: v } }))}
+            />
+          </div>
+          <div class="hint hint-desc">
+            把漫画页交给 vivo 的图片翻译接口，**服务端排好版后回传整图**，直接替换原图显示。
+            注意：会把图片上传到 vivotrans.vivo.com，属于外发请求，所以默认关闭。
+            只在扩展自己的阅读浮层里生效。
+          </div>
+          <div class="row between">
+            <span class="lbl">源语言</span>
+            <span class="meta">{imgFromLabel(s.translate.imageFrom)}</span>
+          </div>
+          <div class="seg">
+            {([
+              ['gallery', '按画廊标签'],
+              ['auto', '自动'],
+              ['ja', '日文'],
+              ['en', '英文'],
+              ['ko', '韩文'],
+              ['zh-CHS', '简中'],
+              ['zh-CHT', '繁中'],
+            ] as const).map(([code, label]) => (
+              <button
+                class={s.translate.imageFrom === code ? 'on' : ''}
+                onClick={() => props.onPatch((p) => ({ ...p, translate: { ...p.translate, imageFrom: code } }))}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div class="hint hint-desc">
+            「<b>按画廊标签</b>」读作品页上的语言 tag 决定：<b>中文作品跳过</b>不上传、
+            无语言的作品交给 vivo 识别、其余按 tag 选定语言（日文/韩文/英文/法文…）；
+            tag 是 vivo 不认识的语种时也直接跳过，不白花流量。
+            「自动」则一律由 <b>vivo 服务端</b>识别图片语种。
+            指定具体语言时，若与图片实际语种不符，服务端不报错，而是把原文原样返回，整页等于没翻 ——
+            拿不准就用「按画廊标签」。
+          </div>
+          <div class="row between">
+            <span class="lbl">上传长边上限</span>
+            <span class="meta">{s.translate.imageMaxEdge}px</span>
+          </div>
+          <div class="row">
+            <input
+              type="range"
+              min="512"
+              max="2048"
+              step="64"
+              value={s.translate.imageMaxEdge}
+              onInput={(e) =>
+                props.onPatch((p) => ({
+                  ...p,
+                  translate: { ...p.translate, imageMaxEdge: Number((e.target as HTMLInputElement).value) },
+                }))
+              }
+            />
+          </div>
+          <div class="hint hint-desc">
+            大图先缩到这个长边再上传，译文图也按这个尺寸回传。太小（&lt;800）会把小字号辨错、
+            放大后发虚；太大只是让每页多下几百 KB。1600 左右是清晰度与流量的平衡点。
+          </div>
+          <div class="row between">
+            <span class="lbl">预取页数</span>
+            <span class="meta">{s.translate.imagePrefetch === 0 ? '只翻当前页' : `前后各 ${s.translate.imagePrefetch} 页`}</span>
+          </div>
+          <div class="row">
+            <input
+              type="range"
+              min="0"
+              max="20"
+              step="1"
+              value={s.translate.imagePrefetch}
+              onInput={(e) =>
+                props.onPatch((p) => ({
+                  ...p,
+                  translate: { ...p.translate, imagePrefetch: Number((e.target as HTMLInputElement).value) },
+                }))
+              }
+            />
+          </div>
+          <div class="hint hint-desc">
+            译文图由 vivo 服务端排好版回传（单页约 1.5–3 s、0.7–1.9 MB）。这里让前后几页一起提交，
+            读者滚到下一页时通常已经翻完。设 0 就只翻当前页，最省流量。
+          </div>
         </div>
       ) : null}
 

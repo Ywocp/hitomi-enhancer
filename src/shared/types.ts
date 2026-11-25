@@ -15,6 +15,10 @@ export interface GalleryData {
   galleryid: number;
   title: string;
   artists: string[];
+  /** hitomi 的语言 tag（galleryinfo.language），英文小写名如 japanese / chinese / not-applicable。
+   *  图片翻译靠它决定 from 参数 —— vivo 传错语种会把原文原样返回（见 shared/langmap.ts）。
+   *  老版本探针不带这个字段，所以是可选的。 */
+  language?: string;
   fileCount: number;
   files: DownloadFile[];
   filesAvif: DownloadFile[];
@@ -197,6 +201,32 @@ export interface Settings {
     provider: 'auto' | 'google' | 'bing';
     /** 标签翻译优先查 EhTagTranslation 离线词库，未命中才回落在线机翻 */
     offlineDict: boolean;
+    /**
+     * 漫画图内文字翻译（vivo 图片翻译）。
+     *
+     * 为什么不并进上面的 ui/tags/titles：那三项翻的是**页面文本**，一处开关一处开销；
+     * 这一项要**把整张图上传到第三方服务**，属于「额外网络请求 + 内容外发」，
+     * 必须单独 opt-in，默认关（见开发文档 §9.1）。
+     */
+    image: boolean;
+    /** 一次最多上传到 vivo 的图片长边像素。译文图按这个尺寸回传，也就是显示分辨率的上限 */
+    imageMaxEdge: number;
+    /**
+     * 预取窗口：当前页前后各 N 页一起提交（0 = 只翻当前页）。
+     * 服务端单页 1.6–3 s，靠这个把首屏等待摊平 —— 用户明确要求「进阅读就并发 5-10 页」。
+     */
+    imagePrefetch: number;
+    /**
+     * 源语言。
+     *
+     * 'gallery'（默认）= **按画廊的语言 tag** 自动决定：中文作品跳过不上传、
+     * 无语言 / 未指定交给服务端识别、其余按 tag 映射成 vivo 代码、
+     * vivo 不支持的语种直接跳过（映射表见 shared/langmap.ts）。
+     *
+     * 其余值是强制指定：实测若与图片实际语言不符，服务端既不报错也不换语种，
+     * 而是把原文当译文原样返回，等于整页没翻（见开发文档 §6.5）。
+     */
+    imageFrom: 'gallery' | 'auto' | 'ja' | 'en' | 'ko' | 'zh-CHS' | 'zh-CHT';
   };
   /** 广告拦截：DNR 整域拦第三方 + DOM 层清残留节点。开关写进 storage 后由 SW 增删动态规则，页面侧同步清理已渲染的广告位。 */
   adblock: {
@@ -280,7 +310,20 @@ export const DEFAULT_SETTINGS: Settings = {
     readerOverlay: true,
   },
   download: { format: 'webp', concurrency: 8, archive: 'zip', volumeMB: 0, resume: true, historyLimit: 20 },
-  translate: { ui: true, tags: true, titles: true, target: 'zh-Hans', provider: 'auto', offlineDict: true },
+  translate: {
+    ui: true,
+    tags: true,
+    titles: true,
+    target: 'zh-Hans',
+    provider: 'auto',
+    offlineDict: true,
+    // 会把图片上传到 vivo，默认全关；imageMaxEdge 与其后端的缩图上限对齐
+    image: false,
+    imageMaxEdge: 1568,
+    imagePrefetch: 6,
+    // 按画廊的语言 tag 决定：中文作品跳过、无语言交给服务端识别、其余按 tag 映射（shared/langmap.ts）
+    imageFrom: 'gallery',
+  },
   adblock: {
     enabled: true,
     useSubscriptions: true,
@@ -331,6 +374,13 @@ export const TOOLBAR_TOGGLES: ToolbarToggle[] = [
     hint: '作品标题走在线机翻（Bing / Google 免费接口）',
     get: (s) => s.translate.titles,
     set: (s, on) => ({ ...s, translate: { ...s.translate, titles: on } }),
+  },
+  {
+    id: 'translateImage',
+    label: '图片翻译',
+    hint: '把漫画图内文字翻成中文并叠在图上（会先上传到 vivo 翻译服务）',
+    get: (s) => s.translate.image,
+    set: (s, on) => ({ ...s, translate: { ...s.translate, image: on } }),
   },
   {
     id: 'seamless',

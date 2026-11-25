@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS, DL_HISTORY_KEY, DL_JOB_PREFIX } from '../shared/types
 import { clamp } from '../shared/settings';
 import { buildZip, type ZipEntry } from '../shared/zip';
 import { translateBatch, type TranslateProvider } from '../shared/translate';
+import { clearImageCache, translateImageUrl } from './transimage';
 
 const MAX_ATTEMPTS = 8;
 const RETRY_DELAY = 1200;
@@ -65,6 +66,22 @@ const fileCache = new Map<
   number,
   { title: string; files: DownloadFile[]; format: 'webp' | 'avif'; archive: 'none' | 'zip'; volumeMB: number; concurrency: number }
 >();
+
+/**
+ * Blob → base64（不带 data: 前缀）。
+ *
+ * 为什么不用 FileReader：worker 是 iframe，FileReader 可用但 API 是回调式，
+ * 在 node 侧也无法跑单测。这里用 arrayBuffer + 分块 String.fromCharCode，
+ * 大图（1-2 MB）也不会撑爆调用栈 —— chunk 取 0x8000 是 V8 参数个数上限的安全区。
+ */
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
 
 function sanitize(name: string): string {
   return (
@@ -848,6 +865,25 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
 
     case `${CHANNEL}:cancel-download`:
       cancelDownload();
+      sendResponse({ ok: true });
+      return false;
+
+    case `${CHANNEL}:translate-image`:
+      // 回的是**服务端画好译文的整图**（JPEG），转成 base64 才能过扩展消息。
+      // 不传 Blob / ObjectURL：content 与 worker 是两个 document，URL 不通用。
+      void translateImageUrl(
+        String(msg.url ?? ''),
+        Number(msg.maxEdge) || 1568,
+        String(msg.from ?? 'auto'),
+        String(msg.to ?? 'zh-CHS')
+      ).then(
+        (blob) => blobToBase64(blob).then((data) => sendResponse({ ok: true, data })),
+        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
+
+    case `${CHANNEL}:translate-image-clear`:
+      clearImageCache();
       sendResponse({ ok: true });
       return false;
 

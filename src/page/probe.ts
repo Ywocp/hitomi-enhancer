@@ -17,6 +17,10 @@ interface PageWindow {
     title?: string;
     artists?: { artist: string }[];
     files?: RawFile[];
+    /** 站点给的语言 tag（英文小写名）。图片翻译按它选 from，比让服务端猜更准 */
+    language?: string;
+    language_url?: string;
+    language_localname?: string;
   };
   galleryid?: number;
   url_from_url_from_hash?: (
@@ -62,6 +66,8 @@ function emit(): void {
       galleryid: gi.galleryid ?? w.galleryid ?? 0,
       title: gi.title || document.title,
       artists: (gi.artists ?? []).map((a) => a.artist),
+      // 语言 tag 原样透传（不做映射：映射表在 shared/langmap.ts，只有一个来源）
+      language: String(gi.language ?? '').trim().toLowerCase(),
       fileCount: gi.files?.length ?? 0,
       files: build('webp'),
       filesAvif: build('avif'),

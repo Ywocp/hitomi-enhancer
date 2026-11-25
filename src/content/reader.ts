@@ -16,6 +16,15 @@ import { DEFAULT_SETTINGS, type GalleryData, type Settings } from '../shared/typ
 import { clamp, loadSettings } from '../shared/settings';
 import { READER_ENTRY_SELECTOR, entryStartIndex, isPagerAnchor } from '../shared/reader-entry';
 import { hasWarm } from './preload';
+import {
+  ensureTranslated,
+  prefetchAround,
+  resetTransImage,
+  setGalleryLang,
+  setTransImageCfg,
+  transImageEnabled,
+  transImagePlan,
+} from './transimage';
 
 const ROOT_CLASS = 'he-reader';
 const STYLE_ID = 'hitomi-enhancer-reader-css';
@@ -127,13 +136,30 @@ const CSS = `
 .${ROOT_CLASS} .he-reader-x{font-size:22px;line-height:1}
 
 /* 舞台：分页模式下是唯一可见区域，图片超尺寸时内部滚动 + 拖拽平移 */
-.${ROOT_CLASS} .he-reader-stage{position:relative;flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;overflow:auto;overscroll-behavior:contain;cursor:pointer;touch-action:pan-y}
-.${ROOT_CLASS} .he-reader-img{display:block;margin:auto;max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none}
-.${ROOT_CLASS}[data-fit="width"] .he-reader-img{max-width:none;max-height:none;width:calc(100% * var(--he-zoom));height:auto}
-.${ROOT_CLASS}[data-fit="height"] .he-reader-img{max-width:none;max-height:none;width:auto;height:calc(100% * var(--he-zoom))}
-.${ROOT_CLASS}[data-fit="original"] .he-reader-img{max-width:none;max-height:none;width:calc(var(--he-nat-w,100%) * var(--he-zoom));height:auto}
-/* 整页适配：宽高同时受限，缩放通过 max-width/max-height 的倍数表达，图片永远完整可见 */
-.${ROOT_CLASS}[data-fit="page"] .he-reader-img{max-width:calc(100% * var(--he-zoom));max-height:calc(100% * var(--he-zoom));width:auto;height:auto}
+.${ROOT_CLASS} .he-reader-stage{position:relative;flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;overflow:auto;overscroll-behavior:contain;cursor:pointer;touch-action:pan-y;container-type:size}
+/* 图片显示盒：译文层的定位基准。
+   尺寸规则从 img 上移到这一层，img 只负责「填满并保持比例」（object-fit:contain）。
+   为什么必须分两层：译文要按 plate 的宽高百分比定位，plate 的盒子就是「图片实际显示区域」；
+   只有 plate 的尺寸确定，百分比才有意义 —— 挂在 img 上的话，img 的 max-width/max-height 是百分比，
+   会和浮动层互相牵制。
+   容器单位 cqh 用于 fit=page / fit=height：1cqh = 舞台高度的 1%，与 plate 自身尺寸无关，
+   所以不会因为「plate 宽取决于图、图宽取决于 plate」而循环。 */
+.${ROOT_CLASS} .he-reader-plate{position:relative;display:block;margin:auto;container-type:size;line-height:0}
+.${ROOT_CLASS} .he-reader-plate > img{display:block;width:100%;height:100%;max-width:none;max-height:none;object-fit:contain;margin:0;user-select:none;-webkit-user-drag:none}
+.${ROOT_CLASS}[data-fit="width"] .he-reader-plate{width:calc(100% * var(--he-zoom));height:auto;aspect-ratio:var(--he-ar,1)}
+.${ROOT_CLASS}[data-fit="height"] .he-reader-plate{width:calc(100cqh * var(--he-zoom) * var(--he-ar,1));height:calc(100% * var(--he-zoom))}
+.${ROOT_CLASS}[data-fit="original"] .he-reader-plate{width:calc(var(--he-nat-w,100%) * var(--he-zoom));height:auto;aspect-ratio:var(--he-ar,1)}
+/* 整页适配：宽与（高 × 比例）取小者，图片永远完整可见 */
+.${ROOT_CLASS}[data-fit="page"] .he-reader-plate{width:min(calc(100% * var(--he-zoom)),calc(100cqh * var(--he-zoom) * var(--he-ar,1)));height:auto;aspect-ratio:var(--he-ar,1)}
+/* ── 译文图 ──
+   **这里没有文本层了**（v0.8.0 起）。排版交给 vivo 服务端：它回传的是一张已经画好中文的整图，
+   我们只把 <img> 的 src 换掉（见 content/transimage.ts 的 swap）。
+
+   因此读图相关的能力由 <img> 与现有 CSS 天然承担，不需要专门的规则：
+     - 缩放：plate 的 width/height 规则照旧，译文图跟着一起放大缩小，字形由位图重采样
+     - 暗色：不再有"译文框底色"这回事，服务端画的就是成品
+     - 长按/拖动/懒加载：仍是同一个 <img> 元素，行为不变
+   换图时用 object-fit:contain，与原始图一致，不会变形。 */
 
 /* 加载中 / 失败占位：任何情况下都不会白屏 */
 .${ROOT_CLASS} .he-reader-state{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;color:#cfd8e3;background:rgba(11,14,19,.9);pointer-events:none;font-size:14px}
@@ -148,22 +174,34 @@ const CSS = `
 .${ROOT_CLASS}[data-mode="scroll"] .he-reader-stream{display:block}
 .${ROOT_CLASS}[data-mode="scroll"] .he-reader-stage{display:none}
 .${ROOT_CLASS}[data-mode="scroll"] .he-reader-nav{display:none}
+/* 每一页现在是「图片显示盒」：figure 只做流水线容器，尺寸规则全部落在 .he-reader-plate 上。
+   译文层挂在 plate 里，所以 plate 的尺寸必须**正好等于图片显示区域** —— 这就是把它从 img 拆出来的原因。 */
 .${ROOT_CLASS} .he-reader-page{position:relative;margin:0 auto;display:flex;align-items:center;justify-content:center;min-height:200px;background:rgba(255,255,255,.035);overflow:hidden}
 /* 有原始宽高时由 JS 写 aspect-ratio + data-ar 锁住高度，图片没到也不会从 200px 跳到真实高度（断层的根因） */
 .${ROOT_CLASS} .he-reader-page[data-ar]{min-height:0}
 .${ROOT_CLASS} .he-reader-ph{color:#8b98a8;font-size:13px;padding:28px 12px;text-align:center}
 .${ROOT_CLASS} .he-reader-page.err .he-reader-ph{color:#ffb3b3;cursor:pointer}
-.${ROOT_CLASS} .he-reader-simg{display:block;max-width:100%;height:auto;user-select:none;-webkit-user-drag:none}
-.${ROOT_CLASS}[data-mode="scroll"][data-fit="width"] .he-reader-simg{width:calc(100% * var(--he-zoom));max-width:none}
+.${ROOT_CLASS} .he-reader-plate{position:relative;display:block;margin:auto;container-type:size;line-height:0}
+.${ROOT_CLASS} .he-reader-plate > img{display:block;width:100%;height:100%;max-width:none;max-height:none;object-fit:contain;user-select:none;-webkit-user-drag:none}
+/* 「翻译中」角标：原图照常显示，只在角落提示一句。绝不能遮挡画面中心，
+   也不能参与布局（position:absolute + pointer-events:none），否则换图时会抖一下。 */
+.${ROOT_CLASS} .he-reader-trbadge{position:absolute;top:8px;right:8px;z-index:2;pointer-events:none;
+  background:rgba(20,26,36,.82);color:#e6ebf2;font-size:12px;line-height:1;
+  padding:5px 9px;border-radius:999px;letter-spacing:.04em;
+  box-shadow:0 2px 8px rgba(0,0,0,.28);animation:he-trbadge-in .16s ease-out}
+/* 缩到很小的页（fit=height 的长条图）上角标会挤占画面，直接藏掉：状态提示不值得破坏观感 */
+@media (max-width:520px){.${ROOT_CLASS} .he-reader-trbadge{font-size:11px;padding:4px 7px}}
+@keyframes he-trbadge-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+.${ROOT_CLASS}[data-mode="scroll"][data-fit="width"] .he-reader-plate{width:calc(100% * var(--he-zoom));height:auto;aspect-ratio:var(--he-ar,1)}
 /* 高度基准用 --he-page-h（已扣掉顶部工具条）而不是 100vh：否则图高比可视区高一截、被裁掉；
    容器允许横向滚动，跨页宽图不再被 overflow:hidden 切掉。 */
 .${ROOT_CLASS}[data-mode="scroll"][data-fit="height"] .he-reader-page{overflow-x:auto;overflow-y:hidden;min-height:0}
-.${ROOT_CLASS}[data-mode="scroll"][data-fit="height"] .he-reader-simg{height:calc(var(--he-page-h,100vh) * var(--he-zoom));width:auto;max-width:none;object-fit:contain}
-.${ROOT_CLASS}[data-mode="scroll"][data-fit="original"] .he-reader-simg{width:auto;max-width:none}
+.${ROOT_CLASS}[data-mode="scroll"][data-fit="height"] .he-reader-plate{height:calc(var(--he-page-h,100vh) * var(--he-zoom));width:calc(var(--he-page-h,100vh) * var(--he-zoom) * var(--he-ar,1))}
+.${ROOT_CLASS}[data-mode="scroll"][data-fit="original"] .he-reader-plate{width:calc(var(--he-nat-w,100%) * var(--he-zoom));height:auto;aspect-ratio:var(--he-ar,1)}
 /* 整页适配（滚动模式）：每页占满一屏（--he-page-h 由 JS 按流容器实测高度写入），
    图片宽高同时受限，一屏正好看完整一页；放大后单页高度跟着长，不会裁切。 */
 .${ROOT_CLASS}[data-mode="scroll"][data-fit="page"] .he-reader-page{height:auto;min-height:var(--he-page-h,100vh);content-visibility:auto;contain-intrinsic-size:auto var(--he-page-h,100vh)}
-.${ROOT_CLASS}[data-mode="scroll"][data-fit="page"] .he-reader-simg{width:auto;height:auto;max-width:calc(100% * var(--he-zoom));max-height:calc(var(--he-page-h,100vh) * var(--he-zoom));object-fit:contain}
+.${ROOT_CLASS}[data-mode="scroll"][data-fit="page"] .he-reader-plate{width:min(calc(100% * var(--he-zoom)),calc(var(--he-page-h,100vh) * var(--he-zoom) * var(--he-ar,1)));height:auto;aspect-ratio:var(--he-ar,1)}
 
 /* 翻页按钮 */
 .${ROOT_CLASS} .he-reader-nav{position:absolute;top:50%;transform:translateY(-50%);width:52px;height:88px;border:0;background:rgba(0,0,0,.35);color:#fff;font-size:34px;line-height:1;cursor:pointer;opacity:0;transition:opacity .18s;z-index:2}
@@ -216,7 +254,7 @@ function ensureRoot(): HTMLElement {
       <button class="he-reader-x" type="button" title="关闭 (Esc)">×</button>
     </div>
     <div class="he-reader-stage">
-      <img class="he-reader-img" alt="" decoding="async" />
+      <div class="he-reader-plate"><img class="he-reader-img" alt="" decoding="async" /></div>
       <div class="he-reader-state"></div>
     </div>
     <div class="he-reader-stream"></div>
@@ -271,7 +309,12 @@ function bindImage(el: HTMLImageElement): void {
     if (!root || el.dataset.want !== String(index)) return;
     el.style.visibility = '';
     setState('none');
-    applyNaturalSize();
+    // 译文图换上来会再触发一次 load：此时 naturalWidth 是**译文图**的宽度（上传时缩过），
+    // 拿它重算 --he-nat-w 会让 fit=original 的页面横向跳一下。原图状态已经量过了，直接跳过。
+    if (el.dataset.trans !== '1') applyNaturalSize();
+    // 分页模式：尺寸此刻才真的定下来，这时候再换译文图
+    void ensureTranslated(el, images[index] ?? '');
+    prefetchAround(images, index);
   });
   el.addEventListener('error', () => {
     if (!root || el.dataset.want !== String(index)) return;
@@ -467,19 +510,30 @@ function loadScrollPage(fig: HTMLElement): void {
   // 详情页已经预热过的页直接走浏览器缓存，不必闪一下「加载中」
   if (ph && !hasWarm(url)) ph.textContent = `第 ${i + 1} 页加载中…`;
 
+  // 重试时这里会再走一遍：上一次失败留下的 plate 里 img 已经被摘掉，但 plate 还挂在 fig 上，
+  // 直接再插一个就会一页两个 plate（还会把上一次的「翻译中」角标一起留在画面上）。
+  // 所以先清干净再建。
+  fig.querySelectorAll('.he-reader-plate').forEach((el) => el.remove());
+
+  // 图片显示盒：尺寸规则全部在 CSS 里按 plate 写，img 只填满它。
+  // 译文层就挂在这个 plate 里（百分比定位），所以 plate 必须精确等于图片显示区域。
+  const plate = document.createElement('div');
+  plate.className = 'he-reader-plate';
+  setPlateRatio(plate, i);
+
   const im = document.createElement('img');
-  im.className = 'he-reader-simg';
   im.alt = `${title} ${i + 1}`;
   im.decoding = 'async';
-  // img 自己也带一份：figure 的占位高度在图到位那刻撤掉，靠 img 的比值接住，换算前后一致
-  const sz = sizes[i];
-  if (sz && sz.w > 0 && sz.h > 0) im.style.aspectRatio = `${sz.w} / ${sz.h}`;
+  plate.appendChild(im);
 
   im.addEventListener('load', () => {
     fig.dataset.state = 'loaded';
     rememberLive(i);
     fig.classList.remove('err');
     fig.querySelector('.he-reader-ph')?.remove();
+    // 译文图（换过 src 的那次 load）不能用来量尺寸：它的像素尺寸和原图不一定一致，
+    // 拿它写 sizes[] / --he-nat-w 会让后续所有页的占位高度跟着错，滚动时整列重排。
+    if (im.dataset.trans === '1') return;
     // 已经有站点原始宽高锁好高度了，就别再让图片实测尺寸改一遍盒子（否则滚动中又跳一次）
     if (fig.dataset.ar) {
       delete fig.dataset.ar;
@@ -492,13 +546,12 @@ function loadScrollPage(fig: HTMLElement): void {
     }
     if (cfg.fit === 'original') {
       const nw = im.naturalWidth || 0;
-      if (nw > 0) {
-        im.dataset.natw = String(nw);
-        im.style.width = `${Math.round(nw * zoom)}px`;
-      }
+      if (nw > 0) plate.style.setProperty('--he-nat-w', `${nw}px`);
     }
   });
   im.addEventListener('error', () => {
+    im.dataset.trbadge = '0';
+    plate.querySelector(':scope > .he-reader-trbadge')?.remove();
     im.remove();
     const tried = retryCount.get(url) ?? 0;
     // 用户要求「重试到成功为止」：不再有次数上限，只是间隔逐步退避到 RETRY_MAX_MS。
@@ -531,7 +584,11 @@ function loadScrollPage(fig: HTMLElement): void {
 
   const attempt = retryCount.get(url) ?? 0;
   im.src = retryUrl(url, attempt);
-  fig.insertBefore(im, fig.firstChild);
+  fig.insertBefore(plate, fig.firstChild);
+  // 译文一定要等图真的画出来再请求（loading 状态由 img 自己管），
+  // 顺便把前后几页一起提交，等用户滚到时已经翻好了
+  void ensureTranslated(im, url);
+  prefetchAround(images, i);
 }
 
 // 千页级长图流：同时在内存里保留的 <img> 数量上限。
@@ -570,7 +627,7 @@ function unloadScrollPage(i: number): void {
   if (fig.dataset.state !== 'loaded') return;
   // 摘掉 img 后高度会塌回 200px，把比例补回去，否则下方所有页的 offsetTop 一起变、滚动位置漂移
   applyAspect(fig, i);
-  fig.querySelector('.he-reader-simg')?.remove();
+  fig.querySelector('.he-reader-plate')?.remove();
   fig.dataset.state = '';
   if (!fig.querySelector('.he-reader-ph')) {
     const ph = document.createElement('span');
@@ -712,6 +769,14 @@ function viewWidth(): number {
 
 /** 给一页写上宽高比；站点没给尺寸时清掉，别把上一部作品的旧值留在 DOM 上。
  *  只有「以宽度为准」的高度是由宽度推出来的，其余适配（高度/原始/整页）写死比例反而会裁图，故不锁。 */
+/** 把某一页的宽高比写到它的 plate 上（CSS 用 var(--he-ar) 算宽高）。
+ *  拿不到尺寸就移除，避免沿用上一部作品的比例。 */
+function setPlateRatio(plate: HTMLElement, i: number): void {
+  const s = sizes[i];
+  if (s && s.w > 0 && s.h > 0) plate.style.setProperty('--he-ar', String(s.w / s.h));
+  else plate.style.removeProperty('--he-ar');
+}
+
 function applyAspect(fig: HTMLElement, i: number): void {
   const s = sizes[i];
   if (cfg.fit !== 'width' || !s || s.w <= 0 || s.h <= 0) {
@@ -724,6 +789,9 @@ function applyAspect(fig: HTMLElement, i: number): void {
   fig.dataset.ar = '1';
   // 乘上缩放：宽度适配下图片宽是 100%*zoom，比例不跟着放大会把放大后的图裁掉
   fig.style.aspectRatio = `${s.w} / ${s.h * zoom}`;
+  // plate 自己的比例是不含 zoom 的裸比值：它的宽已经按 zoom 算过了，再乘一次就重复了
+  const plate = fig.querySelector<HTMLElement>('.he-reader-plate');
+  if (plate) setPlateRatio(plate, i);
 }
 
 function renderPaged(): void {
@@ -742,6 +810,13 @@ function renderPaged(): void {
   } else {
     setState('loading');
     img.src = url;
+  }
+
+  // plate 的宽高比要先写好，否则图没到之前 plate 是 0 高，译文层百分比全落到 0 上
+  const plate = stage?.querySelector<HTMLElement>('.he-reader-plate');
+  if (plate) {
+    setPlateRatio(plate, index);
+    if (already) void ensureTranslated(img, url);
   }
 
   if (stage) {
@@ -803,7 +878,14 @@ function updateBar(): void {
   if (badge) {
     const fitLabel =
       cfg.fit === 'page' ? '整页' : cfg.fit === 'width' ? '宽度' : cfg.fit === 'height' ? '高度' : '原始';
-    badge.textContent = `${cfg.mode === 'paged' ? '分页' : '滚动'} · ${fitLabel} · ${Math.round(zoom * 100)}%`;
+    let text = `${cfg.mode === 'paged' ? '分页' : '滚动'} · ${fitLabel} · ${Math.round(zoom * 100)}%`;
+    // 图片翻译开着时把「按哪种语言在翻 / 跳过了」写进顶栏：
+    // 中文作品被跳过时页面本来就不会有任何变化，不写出来用户会一直等译文
+    if (transImageEnabled()) {
+      const plan = transImagePlan();
+      text += ' · 图文 ' + (plan.skip ? '跳过' : plan.label);
+    }
+    badge.textContent = text;
   }
 
   const prev = root.querySelector<HTMLButtonElement>('.he-reader-nav.prev');
@@ -859,11 +941,13 @@ function setZoom(next: number): void {
       applyAspect(fig, Number(fig.dataset.index));
     }
   }
-  // 滚动模式的 original 尺寸是行内 px，需要逐张重算
+  // 滚动模式的 original 尺寸是 plate 上的 px 变量，需要逐张重算（译文层不动：cqh 自动跟随）
   if (cfg.mode === 'scroll' && cfg.fit === 'original' && streamEl) {
-    for (const im of streamEl.querySelectorAll<HTMLImageElement>('.he-reader-simg[data-natw]')) {
-      const nw = Number(im.dataset.natw || '0');
-      if (nw > 0) im.style.width = `${Math.round(nw * zoom)}px`;
+    for (const fig of streamEl.querySelectorAll<HTMLElement>('.he-reader-page')) {
+      const plate = fig.querySelector<HTMLElement>('.he-reader-plate');
+      if (!plate) continue;
+      const nw = sizes[Number(fig.dataset.index)]?.w ?? 0;
+      if (nw > 0) plate.style.setProperty('--he-nat-w', `${Math.round(nw * zoom)}px`);
     }
   }
   updateBar();
@@ -884,6 +968,9 @@ async function toggleFullscreen(): Promise<void> {
 }
 
 // ---------- 配置 ----------
+
+/** 已经提示过「这本书按语言跳过」的文案，避免每次刷新设置都弹一遍 */
+let skipHinted = '';
 
 function applyCfg(): void {
   if (!root) return;
@@ -913,10 +1000,49 @@ async function refreshCfg(): Promise<void> {
       preload: clamp(Number(s.reader.preload) || 10, 1, 50),
       shortcuts: !!s.reader.shortcuts,
     };
+    // 图片翻译的配置与阅读器分开传：transimage 需要知道「开没开」「上传长边」「预取窗口」，
+    // 但它不属于 reader 段（那一段全是显示适配），所以单独一条通道
+    const before = transImageEnabled();
+    const nextTo = s.translate.target === 'zh-Hant' ? 'zh-CHT' : s.translate.target === 'en' ? 'en' : 'zh-CHS';
+    // langMode：'gallery' = 按画廊语言 tag 决定（含「中文跳过 / 无语言走 auto / 不支持则跳过」）；
+    // 其余是用户强制指定。目标语言直接复用 translate.target 的三档。
+    const langChanged = setTransImageCfg({
+      enabled: s.translate.image === true,
+      maxEdge: clamp(Number(s.translate.imageMaxEdge) || 1568, 512, 4096),
+      prefetch: clamp(Number(s.translate.imagePrefetch) || 6, 0, 20),
+      langMode: s.translate.imageFrom ?? 'gallery',
+      to: nextTo,
+    });
+    // 刚打开开关时，当前已经加载出来的页不会自动重跑（它们的 load 早就过去了）。
+    // 不补这一次，用户会以为「开了没用，要翻页才生效」—— 实测踩过。
+    // 打开开关、或改了源/目标语言，都要把已经加载出来的页重新提交一次
+    if ((!before && s.translate.image === true) || (before && langChanged)) retranslateLoaded();
+    // 按语言 tag 判定不翻译时，明确说一句原因（否则用户只会看到「开了但一点没变」）
+    if (s.translate.image === true) {
+      const plan = transImagePlan();
+      if (plan.skip && skipHinted !== plan.skip) {
+        skipHinted = plan.skip;
+        hint(plan.skip);
+      }
+      if (!plan.skip) skipHinted = '';
+    }
   } catch {
     /* 读不到设置就沿用缓存 */
   }
   if (root) applyCfg();
+}
+
+/** 把当前已经加载的页补翻一遍（开关刚打开 / 上传尺寸刚改时用） */
+function retranslateLoaded(): void {
+  if (!root) return;
+  for (const fig of root.querySelectorAll<HTMLElement>('.he-reader-page')) {
+    const i = Number(fig.dataset.index);
+    const el = fig.querySelector<HTMLImageElement>('.he-reader-plate img');
+    if (el && images[i]) void ensureTranslated(el, images[i]);
+  }
+  const cur = stage?.querySelector<HTMLImageElement>('.he-reader-plate img');
+  if (cur && images[index]) void ensureTranslated(cur, images[index]);
+  prefetchAround(images, index);
 }
 
 // ---------- 生命周期 ----------
@@ -955,6 +1081,8 @@ export function closeReader(): void {
   preloaded.clear();
   livePages.length = 0;
   resetRetries();
+  // 译文层随浮层一起走：不清的话下次打开会在旧 plate 上残留（plate 已经不在 DOM 里，但 map 还会说 done）
+  resetTransImage();
 
   root?.remove();
   root = null;
@@ -987,6 +1115,9 @@ export function openReader(g: GalleryData, startAt = 0): void {
     f.width && f.height && f.width > 0 && f.height > 0 ? { w: f.width, h: f.height } : undefined
   );
   title = g.title;
+  // 图片翻译按画廊的语言 tag 决定参数：这一步必须在 applyCfg/refreshCfg 之前，
+  // 否则首批 ensureTranslated 会先用上一本书的语言发出去
+  setGalleryLang(g.language);
   index = clamp(startAt, 0, list.length - 1);
   // 换作品：上一部作品的重试计数不该带到这一部上
   resetRetries();

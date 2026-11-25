@@ -57,6 +57,17 @@ export function normalizeSettings(raw: unknown): Settings {
   merged.download.volumeMB = clamp(Number(merged.download.volumeMB) || 0, 0, 4096);
   merged.download.historyLimit = clamp(Number(merged.download.historyLimit) || 0, 0, 100);
   merged.reader.preload = clamp(Number(merged.reader.preload) || 10, 1, 50);
+  // 图片翻译：上传长边限制在 512..4096。低于 512 日文小字会被服务端 OCR 吃掉，
+  // 高于 4096 只是白花流量（vivo 侧对大图也没有额外收益，见开发文档 §7.2）
+  merged.translate.imageMaxEdge = clamp(Number(merged.translate.imageMaxEdge) || 1568, 512, 4096);
+  merged.translate.image = merged.translate.image === true;
+  // 预取 0..20：0 是一次只翻一页。超过 20 页没有意义，首屏也等不来
+  merged.translate.imagePrefetch = clamp(Number(merged.translate.imagePrefetch) || 6, 0, 20);
+  // 只认这几个取值；导入的旧配置或手改的 JSON 一律回落到 'gallery'
+  // （默认按画廊语言 tag 决定，比赌服务端识别可靠）
+  if (!['gallery', 'auto', 'ja', 'en', 'ko', 'zh-CHS', 'zh-CHT'].includes(merged.translate.imageFrom)) {
+    merged.translate.imageFrom = 'gallery';
+  }
   if (merged.reader.mode !== 'scroll') merged.reader.mode = 'paged';
   if (!['page', 'width', 'height', 'original'].includes(merged.reader.fit)) merged.reader.fit = 'page';
   merged.enhance.seamless = merged.enhance.seamless !== false;

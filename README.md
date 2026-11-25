@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.7.8**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.8.1**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -195,6 +195,26 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
   - 面板「更新词库」按钮仍可手动强制刷新（`dict-update` 消息签名未变）
 - 标题译文：插入标题元素内部，跟随原标题字色与内边距，字号 0.72em（仅在线机翻，词库不参与）
 - 在线机翻连续 3 条整体失败会熔断 10 分钟，避免网络不通时每次翻页都空跑几十个请求
+
+### 图片翻译（漫画图内文字，v0.8.1）
+只在我们自己的阅读浮层里生效：把当前页漫画图上传到 vivo 的图片翻译接口，
+服务端**把中文画进图里**再整张回传，扩展只做一件事 —— 把 `<img>` 的 `src` 换掉。
+不做本地叠字排版（那条路已经废弃，原因见 `开发文档-vivo图片翻译与译文渲染-v0.8.0.md` §2）。
+
+- **默认关闭**。它会把图片上传到 `vivotrans.vivo.com`，属于内容外发，必须用户自己开
+  （面板「翻译 → 图片翻译」或工具栏面板的「图片翻译」开关；`translate.image`）
+- **源语言默认按画廊语言 tag**（`translate.imageFrom: 'gallery'`）：
+  读作品页 `galleryinfo.language` 决定 `from` —— **中文作品直接跳过不上传**（顶栏写「图文 跳过」），
+  无语言的作品交给服务端识别（`auto`），vivo 不认的语种也跳过。映射表只有一处：`src/shared/langmap.ts`。
+  指定具体语言时若与图片实际语种不符，**服务端不报错，而是把原文原样返回**（整页等于没翻）
+- 上传前先缩到长边 ≤ `translate.imageMaxEdge`（默认 1568，512–4096）并**统一重编码成 JPEG**：
+  hitomi 下发的是 WEBP/AVIF，直接把原字节送上去会拿到 `code=10000`（参数错误，不带原因）
+- 预取 `translate.imagePrefetch`（默认 6，0–20）：当前页前后各 N 页提前提交；
+  真正打网络的并发上限在 worker 侧 `MAX_CONCURRENT = 4`，content 侧只负责**提交多少页**
+- 「翻译中」角标在请求前挂、换图后摘；换 `src` **之前先在游离 `Image` 上 decode**，
+  否则浏览器会先清旧位图 —— 实测 11 张连换会连闪 11 次，这就是「翻译初期卡顿」的视觉来源
+- 图片翻译的四项设置都进云同步（`SYNC_SETTING_PATHS`），译文缓存不进（运行时产物）
+- worker 侧按 URL+语言缓存（96 MB / 160 条上限），连续 3 次失败熔断 10 分钟
 
 ### 过滤
 - 类型过滤（6 类复选）+ 语言过滤（40 种，带搜索）+ **页数区间过滤**（下限 / 上限，0 表示不限）
@@ -1083,6 +1103,25 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
      `isPagerAnchor` 只认 `.simplePagerNav, .pagination, .pager` 这三个真页码条容器。
      写宽了的表现：详情页**所有**缩略图都不写 `data-he-reader-hooked`、点击也不被拦，
      **手机上点缩略图就直接进站点原生 `/reader/` 页**（桌面上不容易暴露，鼠标点击常被别处接管）。
+
+123. **WEBP/AVIF 直传 vivo 只会得到 `code=10000`，且不带任何 message**（v0.8.1）。
+     后端只吃 JPEG，而 hitomi 下发的就是 WEBP/AVIF。**即使不缩放也必须重编码**
+     （`prepare()` 里只有「scale>=1 且原本就是 jpeg」才允许直传）。
+     报错信息是空的，所以最初一直表现为「扩展里翻不出来但服务端没报错」，排查成本极高。
+124. **换 `src` 前不先 decode，每张都会闪一帧空白**（v0.8.1）。
+     直接给 `img.src` 赋一个新 blob URL，浏览器先清旧位图再异步解码新位图，实测 8–25 ms 空白
+     （11 张连换 = 连闪 11 次，用户说的「翻译初期卡顿」）。先把 objectURL 灌进**游离** `Image`
+     并等 decode 完（`decoding='sync'`，async 等于没解），再赋给真正的 `img`。
+     另：换过的图 `naturalWidth` 变成译文图宽度，写 `sizes[]` / `--he-nat-w` 前要判 `dataset.trans !== '1'`，
+     否则后续页的占位高度会跟着错、滚动时整列重排。
+125. **`translate-image` 从 worker 自己发消息不会回环**（v0.8.1）。
+     该路由的监听器就在 worker.html 这个 iframe 里，从同一上下文 `chrome.runtime.sendMessage`
+     只会拿到 `undefined`（SW 也不回环自身的 onMessage）。断言里必须从 SW 发（`extEval`）。
+     同理 `chrome.runtime.getManifest()` 在页面主世界 / content 隔离世界都是 `undefined`。
+126. **面板开关的「开」在内部 `<input type=checkbox>`.checked 上，不在 `.sw` 的类名里**（v0.8.1）。
+     `Toggle` 渲染的是 `<label class="sw"><input type="checkbox"><i/></label>`，
+     `.sw` 永远只有 `sw` 一个类。断言「点了开关真的写进 settings」必须读 `box.checked`
+     并回 worker.html 读一次 storage，只看类名会得到永久 false。
 
 ## 调试工具
 
