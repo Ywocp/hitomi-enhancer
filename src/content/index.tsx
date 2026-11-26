@@ -5,6 +5,7 @@ import {
   applyFilter,
   applyHighlight,
   checkCardLayout,
+  setRefilterListener,
   clearHighlight,
   collectPageTags,
   injectPageCss,
@@ -939,6 +940,15 @@ function runAll(): void {
     const res = applyFilter(document, settings);
     stats = res.stats;
     lastAllHidden = res.allHidden;
+    // 页数回填后会再触发一次重过滤（filter.scheduleRefilter）。那次的结果必须回写到
+    // 面板统计里，否则「卡片已经按区间藏了、面板还写着 显示 25 / 25」，
+    // 用户看到的就是「页数筛选没生效」。
+    setRefilterListener((r) => {
+      stats = r.stats;
+      lastAllHidden = r.allHidden;
+      if (isDesktop() ? settings.ui.sidebarOpen : drawerOpen) paint();
+      maybeAutoNext();
+    });
 
     applyHighlight(document, settings.highlight);
     // needPages：页数区间过滤要靠 `card.dataset.hePages`，与「显示页数」开关无关（关了徽章也得抓）

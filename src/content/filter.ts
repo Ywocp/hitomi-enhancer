@@ -130,6 +130,13 @@ export function applyFilter(root: ParentNode, settings: Settings): ApplyResult {
 const REFILTER_MS = 250;
 let lastFilterSettings: Settings | null = null;
 let refilterTimer = 0;
+/** 重过滤后的回调：由 index.tsx 注入，用来同步侧栏统计并重绘面板 */
+let onRefilter: ((res: ApplyResult) => void) | null = null;
+
+/** 让 index.tsx 接住「页数回填后重过滤」的结果，否则面板上的「显示 N / M」永远是首轮那个数 */
+export function setRefilterListener(fn: (res: ApplyResult) => void): void {
+  onRefilter = fn;
+}
 
 export function scheduleRefilter(): void {
   const s = lastFilterSettings?.filter;
@@ -140,9 +147,12 @@ export function scheduleRefilter(): void {
     refilterTimer = 0;
     const cur = lastFilterSettings;
     if (!cur) return;
-    applyFilter(document, cur);
+    const res = applyFilter(document, cur);
     // 过滤后可见卡片变了，侧栏统计要跟上
     try {
+      // 回写结果：不回写时「页数一到位就隐藏了卡片，但面板还写着 显示 25 / 25」，
+      // 用户看到的就是「页数筛选没生效」——实际过滤是对的，只是数字没更新。
+      onRefilter?.(res);
       document.documentElement.dataset.heRefilter = String(Date.now());
     } catch {
       /* 观测点失败无所谓 */
