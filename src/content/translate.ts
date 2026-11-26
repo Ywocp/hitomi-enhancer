@@ -479,10 +479,17 @@ export async function translateTitles(root: ParentNode, s: Settings['translate']
     }
   }
 
-  // 列表页卡片标题（限前 N 个，避免一次打太多请求）
-  const list = [...root.querySelectorAll<HTMLElement>('.gallery-content h1.lillie')].slice(0, LIST_LIMIT);
+  // 列表页卡片标题。
+  //
+  // 这里的「限前 N 个」必须写在**过滤掉已处理之后**：无缝加载追加的卡片排在文档末尾
+  // （第 26、51… 张），如果先 slice(0, N) 再过滤，新追加的卡片永远落在窗口外 ——
+  // 表现就是「第一页翻译了，往下滚出来的都不翻译」（v0.8.4 用户报的就是这个）。
+  // 改成「取前 N 个还没处理的」之后，每次追加都会自然轮到新卡片，单次请求量仍有上限。
+  const fresh = [...root.querySelectorAll<HTMLElement>('.gallery-content h1.lillie')].filter(
+    (h1) => !h1.dataset.heTr && !h1.dataset.hePending
+  );
+  const list = fresh.slice(0, LIST_LIMIT);
   for (const h1 of list) {
-    if (h1.dataset.heTr || h1.dataset.hePending) continue;
     const clone = h1.cloneNode(true) as HTMLElement;
     clone.querySelector('.he-pages')?.remove();
     const text = (clone.textContent ?? '').trim();

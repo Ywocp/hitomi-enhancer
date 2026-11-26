@@ -400,6 +400,14 @@ function flipLazyImages(root: ParentNode): number {
       el.setAttribute('src', src);
       flipped++;
     }
+    // 追加的卡片**关掉原生懒加载**。
+    //
+    // 为什么必须改：这些卡片是用户滚到页底那一刻才插进来的，天然落在视口下方。
+    // 保留 loading=lazy 时浏览器要等它们接近视口才发请求，于是用户看到的是一排
+    // 深色占位块（.dj-img1 的 background-color: #272733）—— 表现就是「无缝加载出来的
+    // 画廊预览图没加载出来」，而首屏那 25 张因为是站点自己 flip 的、早就加载过了。
+    // 追加量本身有上限（一次 25 张、最多 cap 页），改成 eager 不会把流量打爆。
+    if (el.loading !== 'eager') el.loading = 'eager';
   });
   return flipped;
 }
