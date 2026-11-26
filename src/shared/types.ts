@@ -195,10 +195,11 @@ export interface Settings {
     ui: boolean;
     /** 标签 / 画师 / 系列 */
     tags: boolean;
-    /** 作品标题（Bing / Google 免费接口） */
+    /** 作品标题（Index-Translate / Bing / Google 免费接口） */
     titles: boolean;
     target: 'zh-Hans' | 'zh-Hant' | 'en';
-    provider: 'auto' | 'google' | 'bing';
+    /** 'auto' = index → bing → google 依次尝试；'index' = bilibili Index-Translate 官方免费端点 */
+    provider: 'auto' | 'index' | 'google' | 'bing';
     /** 标签翻译优先查 EhTagTranslation 离线词库，未命中才回落在线机翻 */
     offlineDict: boolean;
     /**

@@ -54,6 +54,43 @@ async function ensureRefererRule(): Promise<void> {
 
 void ensureRefererRule();
 
+// bilibili Index-Translate 的免费端点会对 **Origin 是 chrome-extension://** 的请求直接回 412
+// （实测：curl 无 Origin → 200、Origin: https://hitomi.la → 200、Origin: chrome-extension://… → 412；
+//  OPTIONS 预检也一样 412）。扩展发起的 fetch 在 host_permissions 下会自动带上这个 Origin，
+// 所以必须把它改写成站点来源，否则永远拿不到译文。
+//
+// 只改 Origin、不动 Referer：端点不校验 Referer，改多了容易碰坏别的站。
+// 这条规则同样**不跟随总开关**：它只是让翻译能用，不是功能开关。
+const INDEX_ORIGIN_RULE = {
+  id: 2,
+  priority: 10,
+  action: {
+    type: 'modifyHeaders' as chrome.declarativeNetRequest.RuleActionType,
+    requestHeaders: [
+      { header: 'Origin', operation: 'set' as chrome.declarativeNetRequest.HeaderOperation, value: 'https://hitomi.la' },
+    ],
+  },
+  condition: {
+    requestDomains: ['index-translate.bilibili.com'],
+    resourceTypes: ['xmlhttprequest', 'other'] as chrome.declarativeNetRequest.ResourceType[],
+  },
+};
+
+async function ensureIndexOriginRule(): Promise<void> {
+  try {
+    const rules = await chrome.declarativeNetRequest.getDynamicRules();
+    if (rules.some((r) => r.id === INDEX_ORIGIN_RULE.id)) return;
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: [INDEX_ORIGIN_RULE.id],
+      addRules: [INDEX_ORIGIN_RULE as chrome.declarativeNetRequest.Rule],
+    });
+  } catch (e) {
+    console.error('[hitomi-enhancer] Index-Translate Origin 规则写入失败', e);
+  }
+}
+
+void ensureIndexOriginRule();
+
 // ---------- 广告拦截 ----------
 
 /** 订阅解析结果的缓存结构（存 chrome.storage.local[ADBLOCK_SUBS_KEY]） */

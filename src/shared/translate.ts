@@ -1,8 +1,18 @@
 // 翻译能力。只在扩展上下文（worker iframe）里调用：content script 的 fetch 受页面 CORS 限制，扩展上下文可用 host_permissions 跨域。
 // 2026-10 实测：部分网络下 Bing 的 ttranslatev3 返回 200 但 body 为空、Google 直接连接失败 —— 此时标签靠离线词库（src/shared/ehtag.ts），
 // 标题译文降级为不翻译，并由 translateText 的熔断机制避免反复重试拖慢页面。
+//
+// 2026-11 起多了一条 **Index-Translate**（bilibili 官方开放的免费 OpenAI 兼容端点）：
+// 它免 Key、不需要先抓网页拿 token、也不会被人机验证拦住，所以排在 auto 链的第一位。
+// 实现见 shared/indextranslate.ts，接入点就是下面的 translateIndex / translateIndexBatch。
+import { translateIndex, translateIndexBatch, type IndexModel } from './indextranslate';
 
-export type TranslateProvider = 'auto' | 'google' | 'bing';
+/**
+ * 'index' = bilibili Index-Translate 免费公网 API（官方开放，免 Key，见 shared/indextranslate.ts）。
+ * 'auto' 的优先级现在是 **index → bing → google**：index 是唯一「官方开放端点」，
+ * 不像 Bing 要抓 /translator 页面拿 token、也不像 Google 会被要求人机验证。
+ */
+export type TranslateProvider = 'auto' | 'index' | 'google' | 'bing';
 
 interface BingAuth {
   ig: string;
@@ -108,11 +118,23 @@ export async function translateText(
   // 连续 3 条整体失败后停 10 分钟，期间直接抛错，调用方按「无译文」处理，不再拖慢页面。
   if (Date.now() < mtCooldownUntil) throw new Error('translate cooldown');
 
-  const order: Array<'bing' | 'google'> = provider === 'bing' ? ['bing'] : provider === 'google' ? ['google'] : ['bing', 'google'];
+  const order: Array<'index' | 'bing' | 'google'> =
+    provider === 'index'
+      ? ['index']
+      : provider === 'bing'
+        ? ['bing']
+        : provider === 'google'
+          ? ['google']
+          : ['index', 'bing', 'google'];
   let lastErr: unknown = null;
   for (const p of order) {
     try {
-      const out = p === 'bing' ? await translateBing(text, to) : await translateGoogle(text, to);
+      const out =
+        p === 'index'
+          ? await translateIndex(text, { to })
+          : p === 'bing'
+            ? await translateBing(text, to)
+            : await translateGoogle(text, to);
       mtFailStreak = 0;
       return out;
     } catch (e) {
@@ -132,7 +154,12 @@ export function mtCoolingDown(): boolean {
   return Date.now() < mtCooldownUntil;
 }
 
-/** 小并发批量翻译（Bing 单次一条，靠并发压时间） */
+/**
+ * 批量翻译。
+ *
+ * index 有原生批量能力（一次请求返回 JSON 数组），所以优先整批交给它；
+ * Bing / Google 只能单条，靠并发压时间。
+ */
 export async function translateBatch(
   texts: string[],
   to: string,
@@ -140,10 +167,28 @@ export async function translateBatch(
   concurrency = 4
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
+  // index 优先：一次请求翻完整批，省掉 N-1 次往返。失败它会自己退化成逐条并发。
+  if (provider === 'index' || provider === 'auto') {
+    try {
+      const map = await translateIndexBatch(texts, { to, concurrency });
+      const got = Object.keys(map).length;
+      if (got > 0) {
+        mtFailStreak = 0;
+        // auto 模式下若整批一条都没拿到，继续往 bing/google 兜
+        if (provider === 'index' || got === texts.filter((t) => t.trim()).length) return map;
+        Object.assign(out, map);
+      }
+    } catch {
+      /* 落到下面的逐条链路 */
+    }
+    if (provider === 'index') return out;
+  }
+  // 只补还没拿到的：auto 模式下 index 可能已经翻了一部分，再逐条打一遍是白花请求
+  const rest = texts.filter((t) => t.trim() && !(t in out));
   let idx = 0;
   const worker = async () => {
-    while (idx < texts.length) {
-      const t = texts[idx++];
+    while (idx < rest.length) {
+      const t = rest[idx++];
       try {
         out[t] = await translateText(t, to, provider);
       } catch {
@@ -151,6 +196,6 @@ export async function translateBatch(
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(concurrency, texts.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(concurrency, rest.length) }, worker));
   return out;
 }

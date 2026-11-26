@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.8.3**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.8.4**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -195,6 +195,13 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
   - 面板「更新词库」按钮仍可手动强制刷新（`dict-update` 消息签名未变）
 - 标题译文：插入标题元素内部，跟随原标题字色与内边距，字号 0.72em（仅在线机翻，词库不参与）
 - 在线机翻连续 3 条整体失败会熔断 10 分钟，避免网络不通时每次翻页都空跑几十个请求
+- **翻译服务优先级：Index-Translate → Bing → Google**（v0.8.4 起）。Index 是 bilibili 官方开放的
+  OpenAI 兼容端点（`https://index-translate.bilibili.com/v1`，**免 Key**），不用像 Bing 那样先抓
+  `/translator` 页面拿 token、也不会像 Google 那样被人机验证拦。
+  模型默认 `Index-Translate-35B-A3B`，另有 2B（快）/ 9B（平衡）。
+  **它支持一次请求翻一整批**（返回 JSON 数组），所以列表页 15 个标题只发一次请求；
+  模型偶尔会擅自改数组结构，这时自动退化成逐条并发，不会连累全部标题。
+  面板「翻译 → 翻译服务」可切 `自动 / Index / Bing / Google` 四档。
 
 ### 漫画翻译（图内文字，v0.8.2）
 只在我们自己的阅读浮层里生效：把当前页漫画图上传到 vivo 的图片翻译接口，
@@ -1142,6 +1149,14 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
      徽章本身仍严格跟 `on` 走（关掉时还要把已插的 `.he-pages` 撤掉，否则看起来像开关坏了）。
      教训：**展示开关不能顺手当数据开关**。凡是「某字段既用来显示、又是别的模块的数据源」，
      抓取条件就得写成「任一需求方要」而不是「当前这个开关开」。
+129. **扩展发起的 fetch 会带 `Origin: chrome-extension://…`，被 Index-Translate 直接 412**（v0.8.4）。
+     bilibili 的免费端点对扩展来源返回 **412 Precondition Failed + 一页 HTML**（不是 JSON），
+     连 OPTIONS 预检也是 412。实测对照：curl 无 Origin → 200、`Origin: https://hitomi.la` → 200、
+     `Origin: chrome-extension://<id>` → 412。所以必须用 **DNR `modifyHeaders` 把 Origin 改写成站点来源**
+     （`src/background/index.ts` 的 `INDEX_ORIGIN_RULE`，id=2，不跟随总开关）。
+     注意 `requestDomains` 要写目标域名（`index-translate.bilibili.com`），写错成页面域名规则不会命中。
+     另一个坑：这个 412 的响应体是 HTML，直接 `res.json()` 只会报 `Unexpected token '<'`，
+     看不到 412 本身 —— 排障时先 `res.text()` 打一眼状态码与响应头。
 
 ## 调试工具
 

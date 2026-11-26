@@ -63,6 +63,10 @@ export function normalizeSettings(raw: unknown): Settings {
   merged.translate.image = merged.translate.image === true;
   // 预取 0..20：0 是一次只翻一页。超过 20 页没有意义，首屏也等不来
   merged.translate.imagePrefetch = clamp(Number(merged.translate.imagePrefetch) || 6, 0, 20);
+  // 翻译服务：只认这四个取值，导入的旧配置或手改 JSON 一律回落 auto
+  if (!['auto', 'index', 'google', 'bing'].includes(merged.translate.provider)) {
+    merged.translate.provider = 'auto';
+  }
   if (merged.reader.mode !== 'scroll') merged.reader.mode = 'paged';
   if (!['page', 'width', 'height', 'original'].includes(merged.reader.fit)) merged.reader.fit = 'page';
   merged.enhance.seamless = merged.enhance.seamless !== false;

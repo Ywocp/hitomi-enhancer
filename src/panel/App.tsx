@@ -1129,6 +1129,12 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               自动
             </button>
             <button
+              class={s.translate.provider === 'index' ? 'on' : ''}
+              onClick={() => props.onPatch((p) => ({ ...p, translate: { ...p.translate, provider: 'index' } }))}
+            >
+              Index
+            </button>
+            <button
               class={s.translate.provider === 'bing' ? 'on' : ''}
               onClick={() => props.onPatch((p) => ({ ...p, translate: { ...p.translate, provider: 'bing' } }))}
             >
@@ -1142,7 +1148,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
             </button>
           </div>
           <div class="hint hint-desc">
-            自动 = Bing 优先，失败转 Google。Google 在部分网络下会要求人机验证（302），此时请用 Bing 或自备代理。
+            自动 = Index 优先，失败转 Bing、再转 Google。Index 是 bilibili 官方开放的免费端点，免 Key 且不用先抓网页拿 token。
           </div>
 
           <div class="sec">离线词库<em>EhTagTranslation</em></div>
