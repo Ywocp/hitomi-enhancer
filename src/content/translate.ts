@@ -459,7 +459,17 @@ function putTrans(host: HTMLElement, text: string): void {
 export async function translateTitles(root: ParentNode, s: Settings['translate']): Promise<void> {
   if (!s.titles) return;
   await loadCache();
+  // 每轮只处理 LIST_LIMIT 条（限流）。卡片多于这个数时（无缝加载追加 / 搜索页一次铺 25+），
+  // 必须自己续跑，否则剩下的一直等不到下一轮 runAll —— 表现是「一页 50 张只翻译了 40 张」。
+  // 上限 6 轮：再多就说明站点正处在大批插入中途，交给下一次 runAll 更安全。
+  for (let round = 0; round < 6; round++) {
+    const more = await translateTitlesOnce(root, s);
+    if (!more) return;
+  }
+}
 
+/** 返回 true 表示「还有没处理完的卡片，值得再来一轮」 */
+async function translateTitlesOnce(root: ParentNode, s: Settings['translate']): Promise<boolean> {
   const jobs: Array<{ host: HTMLElement; text: string }> = [];
 
   // 详情页标题（站点真实容器是 #gallery-brand）
@@ -498,7 +508,7 @@ export async function translateTitles(root: ParentNode, s: Settings['translate']
     jobs.push({ host: h1, text });
   }
 
-  if (jobs.length === 0) return;
+  if (jobs.length === 0) return false;
 
   // 已有缓存的直接渲染
   const pending: typeof jobs = [];
@@ -512,7 +522,8 @@ export async function translateTitles(root: ParentNode, s: Settings['translate']
       pending.push(j);
     }
   }
-  if (pending.length === 0) return;
+  // 全部命中缓存：这一批处理完了，但可能还有下一批
+  if (pending.length === 0) return fresh.length > list.length;
 
   await fetchTranslations(
     pending.map((j) => j.text),
@@ -528,6 +539,8 @@ export async function translateTitles(root: ParentNode, s: Settings['translate']
     // 失败则清除 pending，下次触发时重试
     delete j.host.dataset.hePending;
   }
+  // 还有没轮到的卡片就再来一轮（受 translateTitles 的轮数上限约束）
+  return fresh.length > list.length;
 }
 
 export async function applyTranslations(root: ParentNode, s: Settings['translate']): Promise<void> {

@@ -64,16 +64,32 @@ const seenIds = new Set<string>();
 const blockCache = new Map<string, string>();
 
 /** 站点 CDN 域名：从页面上的脚本/图片地址反推，拿不到就退回 ltn.hitomi.la */
+/**
+ * 站点 CDN 域名。
+ *
+ * **必须先看 script[src]，不能先看图片**：图片主机是 `tn.gold-usergeneratedcontent.net`，
+ * 而 galleryblock 片段里的图地址是相对 `//tn.hitomi.la/…` 写的 —— 站点自己会过一道
+ * `common.js:rewrite_tn_paths()` 把它们改到 gold 域。我们拿到片段后没做这一步，
+ * 于是搜索页追加出来的卡片全部指向 `tn.hitomi.la`（该域已不可用，连接直接失败），
+ * 表现为「预览图一片空白」。脚本主机 `ltn.gold-usergeneratedcontent.net` 返回的片段
+ * 与站点同源，正常。
+ */
 function cdnDomain(): string {
+  // 脚本主机优先（ltn.*）：它才是 galleryblock / nozomi 的真实来源
+  for (const s of document.querySelectorAll<HTMLScriptElement>('script[src]')) {
+    const mm = /^\/\/([^/]+)\//.exec(s.getAttribute('src') ?? '');
+    if (mm && /gold-usergeneratedcontent\.net$/.test(mm[1]) && !/^tn\./.test(mm[1])) return mm[1];
+  }
   const hit = document.querySelector<HTMLImageElement>('.gallery-content img[data-src], .gallery-content img[src]');
   const raw = hit?.getAttribute('data-src') ?? hit?.getAttribute('src') ?? '';
   const m = /^\/\/([^/]+)\//.exec(raw);
   if (m) return m[1];
-  for (const s of document.querySelectorAll<HTMLScriptElement>('script[src]')) {
-    const mm = /^\/\/([^/]+)\//.exec(s.getAttribute('src') ?? '');
-    if (mm && /gold-usergeneratedcontent\.net$/.test(mm[1])) return mm[1];
-  }
   return 'ltn.hitomi.la';
+}
+
+/** 把片段里的 `//tn.hitomi.la/` 改到 gold 域 —— 等价于站点的 rewrite_tn_paths() */
+function rewriteTnHosts(html: string): string {
+  return html.replace(/\/\/tn\.hitomi\.la\//g, '//tn.gold-usergeneratedcontent.net/');
 }
 
 // 从 location 反解出 nozomi 需要的几个字段。
@@ -184,7 +200,9 @@ async function fetchBlock(domain: string, id: string): Promise<string> {
   if (cached != null) return cached;
   const res = await fetch(`//${domain}/${BLOCK_DIR}/${id}${BLOCK_EXT}`, { cache: 'force-cache' });
   if (!res.ok) throw new Error(`galleryblock HTTP ${res.status}`);
-  const html = await res.text();
+  // 片段里的图是 `//tn.hitomi.la/…`，那个域已经不可用；改成站点自己会用的 gold 域
+  // （等价于 common.js:rewrite_tn_paths()）。不做这一步，追加的卡片预览图全是空白。
+  const html = rewriteTnHosts(await res.text());
   blockCache.set(id, html);
   return html;
 }
@@ -369,7 +387,8 @@ function onMoreClick(e: MouseEvent): void {
   cap = loadedPages + 1;
   document.documentElement.dataset.heSeamlessCap = String(cap + 1);
   lastFailed = false;
-  void loadNext(true);
+  if (searchMode) void loadNextSearch();
+  else void loadNext(true);
 }
 
 /**
@@ -410,6 +429,103 @@ function flipLazyImages(root: ParentNode): number {
     if (el.loading !== 'eager') el.loading = 'eager';
   });
   return flipped;
+}
+
+
+// ---------- 搜索页 ----------
+//
+// 搜索页与普通列表页**完全不同**：站点（results.js）先把全部结果 id 拉进
+// window.results，再按 location.hash（#2、#3…）切出 25 个渲染。
+// 它根本不发 nozomi Range 请求，所以 parseListState 对 /search 一律返回 null。
+//
+// 我们用「probe 转发 window.results + 自己按 25 一批追加」的办法接管：
+// 追加的卡片与原站同源（galleryblock/<id>.html），视觉与行为一致。
+
+/** 搜索页的完整 id 列表（由 probe 从 MAIN world 转发过来） */
+let searchIds: string[] = [];
+/** 搜索页已经渲染到第几个 id（追加指针） */
+let searchCursor = 0;
+/** 搜索页模式：一旦收到 id 列表就置位，退出（换页/关闭）时清掉 */
+let searchMode = false;
+
+/** 供 probe 消息调用：拿到搜索页的完整 id 列表 */
+export function setSearchIds(ids: string[]): void {
+  if (!enabled) return;
+  searchMode = true;
+  searchIds = ids;
+  // 页面上已有的卡片算作已渲染（顺序与 window.results 一致）
+  searchCursor = Math.min(ids.length, document.querySelectorAll('.gallery-content > *').length);
+  document.documentElement.dataset.heSeamlessTotal = String(ids.length);
+}
+
+/** 搜索页还能不能再追加 */
+function searchHasMore(): boolean {
+  return searchMode && searchCursor < searchIds.length;
+}
+
+/** 搜索页追加一批（25 个），复用普通列表页的 fetchBlock + flipLazyImages */
+async function loadNextSearch(): Promise<void> {
+  if (!enabled || busy || !searchHasMore()) return;
+  const box = container();
+  if (!box) return;
+  busy = true;
+  try {
+    const batch = searchIds.slice(searchCursor, searchCursor + GALLERIES_PER_PAGE);
+    const domain = cdnDomain();
+    const htmls = await Promise.all(batch.map((id) => fetchBlock(domain, id).catch(() => '')));
+    const frag = document.createElement('div');
+    frag.innerHTML = htmls.join('');
+    const cards = [...frag.children];
+    for (const el of cards) {
+      box.appendChild(el);
+      if (el instanceof HTMLElement) appended.push(el);
+    }
+    const flipped = cards.reduce<number>((n, el) => n + flipLazyImages(el), 0);
+    searchCursor += batch.length;
+    loadedPages++;
+    lastFailed = false;
+    document.documentElement.dataset.heSeamless = searchHasMore() ? 'search:' + loadedPages : 'end';
+    document.documentElement.dataset.heSeamlessAdded = String(
+      Number(document.documentElement.dataset.heSeamlessAdded ?? '0') + cards.length
+    );
+    document.documentElement.dataset.heSeamlessImg = String(
+      Number(document.documentElement.dataset.heSeamlessImg ?? '0') + flipped
+    );
+    renderMoreSearch();
+  } catch (err) {
+    lastFailed = true;
+    document.documentElement.dataset.heSeamless = 'error';
+    console.warn('[hitomi-enhancer] 搜索页无缝加载失败', err);
+  } finally {
+    busy = false;
+  }
+}
+
+/** 搜索页的「加载下一页」块：搜索页没有真分页，用已加载条数 / 总数表达 */
+function renderMoreSearch(): void {
+  const box = container();
+  if (!box) return;
+  const atEnd = !searchHasMore();
+  const reachedCap = loadedPages >= cap;
+  if (!atEnd && !reachedCap) {
+    hideMore();
+    return;
+  }
+  let el = document.querySelector<HTMLElement>('.he-more');
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'he-more';
+    box.insertAdjacentElement('afterend', el);
+  }
+  const meta = atEnd
+    ? `已加载 ${searchCursor} / ${searchIds.length} 个作品 · 已经是最后一页`
+    : `已加载 ${searchCursor} / ${searchIds.length} 个作品`;
+  const label = lastFailed ? '加载失败，点此重试' : atEnd ? '已经是最后一页' : '加载更多';
+  const signature = label + '|' + meta;
+  if (el.dataset.heSig !== signature) {
+    el.dataset.heSig = signature;
+    el.innerHTML = `<button type="button" class="he-more-btn"${atEnd ? ' disabled' : ''}>${label}</button><span class="he-more-meta">${meta}</span>`;
+  }
 }
 
 /** 追加下一页。@param manual true = 用户点了末页按钮（忽略 cap，同时把 cap 抬到 +1） */
@@ -502,7 +618,10 @@ function onScroll(): void {
   if (Date.now() - lastAt < MIN_GAP_MS) return;
   if (!nearBottom()) return;
   window.clearTimeout(scrollTimer);
-  scrollTimer = window.setTimeout(() => void loadNext(), 120);
+  scrollTimer = window.setTimeout(() => {
+    if (searchMode) void loadNextSearch();
+    else void loadNext();
+  }, 120);
 }
 
 export function initSeamless(): void {
@@ -525,6 +644,16 @@ export function setSeamless(on: boolean, pages = DEFAULT_CAP): void {
   }
   if (!installed) initSeamless();
   collectSeenIds();
+
+  // 搜索页：站点自己按 hash 分页，没有 nozomi。走 search 分支（id 列表由 probe 转发）。
+  if (/^\/search(\.html)?$/i.test(location.pathname)) {
+    searchMode = Array.isArray(searchIds) && searchIds.length > 0;
+    if (searchMode) {
+      document.documentElement.dataset.heSeamless = searchHasMore() ? 'search:' + loadedPages : 'end';
+      renderMoreSearch();
+    }
+    return;
+  }
 
   // 面板里改了页数要当场上限，不用刷新页面。
   const wanted = Math.max(1, Math.min(50, Math.round(pages) || DEFAULT_CAP));

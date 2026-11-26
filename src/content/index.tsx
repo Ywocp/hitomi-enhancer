@@ -13,7 +13,7 @@ import {
 } from './filter';
 import { applyEnhance, applyDetailPages, resetEnhance, resetPages, setCharsRefresh } from './enhance';
 import { applyTranslations, restoreTranslations, tagKindOf, tagLabelOf, tagPathOf } from './translate';
-import { setSeamless } from './seamless';
+import { setSearchIds, setSeamless } from './seamless';
 import { hookReadOnline, primeReaderHook, setGalleryGetter } from './reader';
 import { warmGallery } from './preload';
 import { cleanAds, markAdblockState } from './ads';
@@ -62,6 +62,11 @@ const isReaderPage = (): boolean => /\/(reader|vreader)\//.test(location.pathnam
 window.addEventListener('message', (e) => {
   if (e.source !== window) return;
   const d = e.data;
+  // 搜索页的完整结果 id 列表（probe 从 MAIN world 的 window.results 转发）
+  if (d?.channel === CHANNEL && d?.type === 'hitomi-enhancer:searchids') {
+    setSearchIds(Array.isArray(d.ids) ? (d.ids as string[]) : []);
+    return;
+  }
   if (d?.channel !== CHANNEL || d?.type !== 'hitomi-enhancer:gallery') return;
   gallery = d as GalleryData;
   (window as unknown as { __heGallery?: GalleryData }).__heGallery = gallery;

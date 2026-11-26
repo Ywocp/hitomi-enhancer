@@ -56,6 +56,30 @@ function build(dir: 'webp' | 'avif'): DownloadFile[] {
   });
 }
 
+
+/** 搜索页的完整 id 列表：站点把全部结果放在 window.results 里，靠 hash 分页渲染。 */
+interface SearchWindow {
+  results?: number[];
+}
+const sw = window as unknown as SearchWindow;
+
+function isSearchPage(): boolean {
+  return /^\/search(\.html)?$/i.test(location.pathname);
+}
+
+/** 搜索页把全部 id 转发给 isolated world，供无缝加载按 25 个一批追加 */
+function emitSearch(): void {
+  if (!isSearchPage() || !Array.isArray(sw.results) || sw.results.length === 0) return;
+  window.postMessage(
+    {
+      channel: CHANNEL,
+      type: 'hitomi-enhancer:searchids',
+      ids: sw.results.map((n) => String(n)),
+    },
+    '*'
+  );
+}
+
 function emit(): void {
   const gi = w.galleryinfo;
   if (!gi) return;
@@ -86,13 +110,22 @@ function tryEmit(): boolean {
 }
 
 tryEmit();
+let searchSent = false;
 const timer = window.setInterval(() => {
   if (tryEmit()) window.clearInterval(timer);
+  // 搜索页的 window.results 是异步填的（要等 galleriesindex 拉回版本号），单独轮询
+  if (!searchSent) {
+    emitSearch();
+    if (isSearchPage() && Array.isArray(sw.results) && sw.results.length > 0) searchSent = true;
+  }
 }, 250);
 window.setTimeout(() => window.clearInterval(timer), 120000);
 
 window.addEventListener('message', (e) => {
   if (e.source !== window) return;
   const d = e.data;
-  if (d?.channel === CHANNEL && d?.type === 'hitomi-enhancer:query') tryEmit();
+  if (d?.channel === CHANNEL && d?.type === 'hitomi-enhancer:query') {
+    tryEmit();
+    emitSearch();
+  }
 });

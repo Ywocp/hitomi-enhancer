@@ -2,7 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.8.5**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
+> 当前版本 **v0.8.6**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
 > 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
 
 ## 安装
@@ -247,6 +247,11 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 - 屏蔽**不受「启用筛选」开关影响**（关掉类型/语言/页数筛选时屏蔽依然生效）
 - 本页全部被过滤时自动跳下一页（带防循环保护）
 - 翻页、排序、筛选后自动重新应用（MutationObserver）
+- **搜索页也支持无缝加载**（v0.8.6）。搜索页跟普通列表页是两套机制：站点把全部结果 id
+  放在 `window.results`，靠 `location.hash`（`#2`、`#3`）切 25 个渲染，**根本不发 nozomi**。
+  所以 `parseListState()` 对 `/search` 一律返回 null。接法是：`probe.js`（MAIN world）
+  把 `window.results` 转发给 content，我们按 25 一批追加 `galleryblock/<id>.html`，
+  和普通列表页共用 flip / 翻译 / 图片加载那套逻辑。
 
 ### 站点 → hitomi 索引桥接（v0.7.7）
 DLsite / FANZA 作品页上的日文社团名、作者名旁边会多一个「→ hitomi」小按钮，点开列出它在
@@ -1168,6 +1173,16 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
      （`.dj-img1` 的 `background-color: #272733`）—— 表现就是「无缝加载出来的预览图没加载出来」。
      修法：flip `data-src` 的同时把 `img.loading` 设成 `'eager'`。追加量有上限（一次 25 张、最多 cap 页），
      不会把流量打爆。
+132. **galleryblock 片段里的图指向 `//tn.hitomi.la/`，那个域已经不可用**（v0.8.6）。
+     站点自己在 `common.js:rewrite_tn_paths()` 里把它们改到 `tn.gold-usergeneratedcontent.net`，
+     我们直接插片段就漏了这一步 —— 表现是「追加出来的卡片预览图一片空白，但 DOM 里 `src` 都有值」。
+     另一个连带的坑：`cdnDomain()` 原来**先看图片**再找脚本，于是拿到的就是 `tn.*` 而不是
+     `ltn.*`，拼出来的 galleryblock 地址也跟着歪。正确顺序是**脚本主机优先**（`ltn.*` 才是
+     galleryblock / nozomi 的真实来源），图片主机只作兜底。
+133. **一条用例改了全局设置不复原，会让后面那条假失败**（v0.8.6）。
+     「中文作品跳过」那条把 `translate.imageMaxEdge` 压到 512（为了跑得快），
+     紧接着的「日文作品换图」就沿用 512 —— 小长边下 vivo 会拒掉部分页面，
+     现象是「一张都没换」，看起来像功能坏了。两条用例各用各的尺寸、谁先跑都一样才对。
 
 ## 调试工具
 
