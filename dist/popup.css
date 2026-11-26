@@ -26,6 +26,16 @@ body {
   font: 13px/1.55 system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
 }
 
+/* 手机（Edge Android / 触屏）上 popup 不是「按内容定尺寸的小窗口」，而是一整张底部弹层：
+   视口宽度就是屏幕宽，写死 320px 只会在右边留一条空白。这里让它铺满弹层。
+   用 (hover:none) and (pointer:coarse) 而不是 max-width 断点，是因为桌面 popup 的视口本身
+   就只有 320px 宽，宽度断点会误伤桌面。桌面不吃这条规则，仍按内容定尺寸。 */
+@media (hover: none) and (pointer: coarse) {
+  body {
+    width: 100%;
+  }
+}
+
 .pop {
   display: flex;
   flex-direction: column;

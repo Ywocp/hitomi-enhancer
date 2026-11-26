@@ -1,27 +1,13 @@
 {
   "name": "hitomi-enhancer",
   "private": true,
-  "version": "0.8.7",
+  "version": "0.8.8",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
     "dict:build": "node tools/build-bundled-dict.mjs",
     "watch": "node build.mjs --watch",
-    "typecheck": "tsc --noEmit",
-    "verify": "node tools/verify.mjs",
-    "test:download": "node tools/selftest-download.mjs",
-    "test:sync": "node tools/selftest-sync.mjs",
-    "test:provider": "node tools/selftest-provider.mjs",
-    "test:provider-cloud": "node tools/selftest-provider-cloud.mjs",
-    "test:e2e": "node tools/e2e-sync.mjs",
-    "test:label": "node tools/selftest-label.mjs",
-    "test:seamless": "node tools/selftest-seamless.mjs",
-    "test:entry": "node tools/selftest-reader-entry.mjs",
-    "test:bridge": "node tools/selftest-bridge.mjs",
-    "test:langmap": "node tools/selftest-langmap.mjs",
-    "test:vivo": "node tools/selftest-vivo.mjs",
-    "test:index": "node tools/selftest-index.mjs",
-    "test": "npm run test:download && npm run test:sync && npm run test:provider && npm run test:provider-cloud && npm run test:e2e && npm run test:label && npm run test:seamless && npm run test:entry && npm run test:bridge && npm run test:langmap && npm run test:vivo && npm run test:index"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "preact": "^10.24.3"

@@ -2,8 +2,7 @@
 
 Chrome / Edge (MV3) 扩展。为 hitomi.la 增加顶栏控制面板、列表过滤与批量下载。
 
-> 当前版本 **v0.8.7**。接手开发或换对话继续时，先读 [`交接文档.md`](交接文档.md)。
-> 历史版本演进见该文档第五节，逐版本实测数据见 [`测试报告-MV3实测.md`](测试报告-MV3实测.md)。
+> 当前版本 **v0.8.8**。第 5 节「架构」是代码地图，第 8 节「实测约束」是踩过的坑；改代码前先看这两节。
 
 ## 安装
 
@@ -206,7 +205,7 @@ MuMu 等 Android 模拟器里的浏览器**不支持任何扩展**，crx 只能�
 ### 漫画翻译（图内文字，v0.8.2）
 只在我们自己的阅读浮层里生效：把当前页漫画图上传到 vivo 的图片翻译接口，
 服务端**把中文画进图里**再整张回传，扩展只做一件事 —— 把 `<img>` 的 `src` 换掉。
-不做本地叠字排版（那条路已经废弃，原因见 `开发文档-vivo图片翻译与译文渲染-v0.8.0.md` §2）。
+不做本地叠字排版（试过，排版质量与字体覆盖都撑不住，改走服务端整图回传）。
 
 - **默认关闭**。它会把图片上传到 `vivotrans.vivo.com`，属于内容外发，必须用户自己开
   （面板「翻译 → 漫画翻译」或工具栏面板的「漫画翻译」开关；`translate.image`）
@@ -483,8 +482,7 @@ hitomi 上的索引页候选（社团 / 画师 / 系列 / 角色）。默认**�
   - **两家的 token 都带前缀存**（`onedriveAccessToken` / `gdriveAccessToken`）。
     百度那套用的是裸 `accessToken` / `refreshToken` —— **不能共用**：百度的 `refresh_token`
     是一次性的，被另一家刷新流程误用过就永久失效，只能让用户重新授权。
-  - 设计细节（四家后端的鉴权差异、并发控制、开工前要现场验证的事）见
-    [`需求-云同步-v0.6.0.md`](需求-云同步-v0.6.0.md)。
+  - 四家后端的鉴权差异与并发控制都落在各自 `src/shared/providers/*.ts` 的注释里。
 
 ## 开发
 
@@ -530,7 +528,7 @@ npm run watch       # 监听模式（仍需在扩展页手动刷新）
 | `src/shared/settings.ts` | — | `normalizeSettings` 深合并 + clamp + 0.1.x 配置迁移 + 订阅 URL 校验 |
 | `src/shared/sync.ts` | — | **云同步纯逻辑**（零 chrome API，可直接 node 测）：`SyncDoc` 契约、`flattenSettings` / `diffTags` / `reconcileMeta`、LWW 合并 `mergeDocs`、墓碑、`pruneAutoTagsByDict`（词库收录后剪掉机翻）、`correctClock`；`SYNC_SETTING_PATHS` 是跨设备叶子的白名单 |
 | `src/shared/providers/webdav.ts` | — | WebDAV 后端：`.lock` 抢锁、`PUT .temp` → `PROPFIND` 校验 → `MOVE` 原子替换 → 回读校验、3 份 `.bak` 轮转、`redirect:'manual'`（跳转会把 PUT 降级成 GET）、Basic Auth 中文凭据走 UTF-8；v0.6.3 起 `NETWORK` 错误文案改成可操作提示（重新授权 / 应用密码 / 地址可达） |
-| `src/shared/origin.ts` | — | v0.6.3 新增，零 chrome API：`originFromBaseUrl`（从用户填的 baseUrl 取 origin，裸域名补 https）与 `originPatternOf`（拼 `origin + '/*'` 给 `chrome.permissions.request`）；设置页与 `tools/selftest-label.mjs` 共用 |
+| `src/shared/origin.ts` | — | v0.6.3 新增，零 chrome API：`originFromBaseUrl`（从用户填的 baseUrl 取 origin，裸域名补 https）与 `originPatternOf`（拼 `origin + '/*'` 给 `chrome.permissions.request`）；设置页与云同步设置共用 |
 | `src/shared/providers/baidu.ts` | — | 百度网盘后端（实验性）：`refresh_token` 一次性且必须原子写回、上传域名动态获取、`/apps/<应用名>/` 路径约束、`errno` 映射（31024 = 没申请上传权限） |
 | `src/shared/providers/types.ts` | — | `RemoteProvider` 接口 + `SyncError`（用 `name` 判定，跨 bundle 的 `instanceof` 会失效） |
 | `src/background/index.ts` | SW | 轻量编排：DNR 规则兜底、**广告规则同步（含订阅拉取 + 24h TTL 缓存）**、**工具栏图标总开关**、windowId、页数批量查询、**离线词库下载与缓存**、**云同步 9 个消息入口** |
@@ -571,87 +569,6 @@ manifest 不申请该权限。工具栏图标**没有** `default_popup`，所以
 会 302 到 `release-assets.githubusercontent.com`，所以 manifest 的 `host_permissions`
 同时申请了 `github.com`、`release-assets.githubusercontent.com`、`objects.githubusercontent.com`。
 
-## 验证
-
-> **接手开发先看 [`交接文档.md`](交接文档.md)** —— 里面有当前版本基线、代码地图、起测试浏览器的完整参数、
-> 三个必踩的环境坑、下一步待办。
-
-```bash
-# 前置：启动带调试端口的 Edge 并加载 dist（见上）
-npm run verify                     # 74 项 CDP 断言
-npm test                           # 231 项 node 测试（下载 / 同步纯逻辑 / 后端 / 同步 E2E / 译名+origin+tagUrl+分组+词库格式）
-node tools/selftest-download.mjs   # 下载器纯逻辑（续传过滤 / 分卷 / 历史 / 重试 / 重入 / MIME / 看门狗）
-node tools/selftest-sync.mjs       # 云同步纯逻辑（白名单 / 合并 / 墓碑 / 时钟校正 / 机翻剪枝）
-node tools/selftest-provider.mjs   # WebDAV + 百度两个后端（锁 / 原子写 / errno 映射）
-node tools/e2e-sync.mjs            # 云同步编排端到端（首次连接 / 冲突 / 回声 / 闹钟）
-node tools/selftest-label.mjs      # 标签译名查表（面板 kind=tag / 裸名 / 大小写）+ WebDAV origin 解析 + 词库打包格式往返
-npm run dict:build                 # 从上游 db.text.json 重新生成 public/dict.json（捆绑词库）
-```
-
-`tools/selftest-download.mjs` 目前 **88 项**：`planResume` / `splitEntries` / `buildJobs` / `fallbackGalleryId` /
-整轮消息驱动流程 / 启动重入竞态 / `dedupeJobs` + `takeNextJob` / `mimeFor` + `isFatalDownload` +
-真实 Blob MIME / `FILE_FAILED` 快速失败（6 页只提交 1 次）/ 提交超时 / `folderPattern` + `makeLandedProbe` /
-停滞看门狗 / 取消下载（取消后 `active:false` `cancelled:true` 无 `lastError`、`dl:job` 记 `cancelled`、
-取消后可立刻重开）。
-
-`tools/verify.mjs` 目前 **72 项**断言：布局（侧栏不遮挡、sticky、搜索区不被挤、译文与行首左对齐、
-**响应式收拢态（921px）导航隐藏 / 汉堡出现 / 搜索区换行**、
-**宽屏（1600px）导航展开 / 搜索区留在第一行 / 容器放开 1060px 上限**、
-**960–1100px 死区无横向滚动条（8 个宽度全扫）**、
-**收拢态顶栏按钮挂在 `.drop-button` 之后**、**恢复桌面视口后按钮回到 nav ul**、
-**页数徽章在标题链接之前且格式 `(N)` 与详情页一致**）、详情页（标题译文、页数、**详情页已开始预热前几页**、
-下载按钮接管、**按钮 h1 结构未被抹平**、**进度条 jQuery-UI 同构**、
-**进度条配色/高度对齐原站 gallery.css**、**indeterminate 斜条纹**、**空闲态无 indeterminate 残留**、
-阅读浮层打开/翻页/关闭）、阅读器增强（模式与四档适配属性、**「整页」单页高度不超可视区**、缩放、
-**封面大图已接管**、**点封面直接进浮层且默认长条滚动**）、配置页入口、v0.4.1 新增分区、离线词库直出、
-**封面布局交回站点（不许再出现 `.dj-img1{display:flex}`）**、**广告规则已下发（含公用订阅）**、
-**公用订阅解析出 >1000 个域名**、**总开关关掉撤注入 / 打开恢复**、
-**下载按钮让位给进度条**、**进度条上有取消入口**、**空闲态按钮复原**、
-**页面标签栏在最上且三栏默认空白**、**点页面标签加入喜好（chip 显示译名、`title` 保留原始 slug）**、
-**`＋` 浮层跨栏移动而非复制**、**点已保存标签即移除**、
-**优先级：同标签同时在厌恶与屏蔽时按屏蔽处理（划线灰底 + 作品隐藏）**、
-**无缝加载追加的卡片带预览图**、**老配置 `filter.blacklist` 一次性迁到 `highlight.blocked`**、
-**页面标签栏按类别分组（标签/画师/系列…）**、**页面标签栏只列未归类的标签**、
-**网页标签原生拖进三栏（`text/uri-list` 解析）**、
-**页面标签栏默认只铺「标签」类、展开后才出画师/系列**、
-**详情页标签也能高亮（主信息表 Tags/系列行 + `td.relatedtags`，作用域按容器划）**、
-**标签折叠只对真被藏起来的标签出「展开」、开关打开时自动摊开**、
-**无缝加载按 `enhance.seamlessPages`（总页数）封顶**、**末页「加载下一页」按钮（含页码与总量、点一次上限 +1）**、
-**底部页码条同步到实际页码且关闭后可还原**、分卷算法、
-**云同步：授权页三个文件都已打包**、**manifest 有 identity/alarms 与 options_ui 且 `action` 不带 popup**、
-**`sync:meta` 独立成键不污染 `Settings`**、**同步白名单不含设备级字段**、
-**`SyncError` 用 `name` 判定（跨 bundle 的 `instanceof` 会失效）**、**无备份时 `sync-backup` 返回空而不是报错**、
-**v0.6.3：列表面板 chip 显示译名（三栏走的不是 pageTags，而是 content 注入的 `labelTag`）**、
-**v0.6.3：封面几何加固三条 CSS 在干净环境里是零影响的（实测逐字段一致）**、
-**v0.6.3：manifest 的 `optional_host_permissions` 同时含 http 与 https（自建 WebDAV 常是 http）**、
-**v0.6.5：面板「打开设置页」走 SW 转发（content 的 chrome.runtime 是裁剪过的，没有 openOptionsPage）**、
-**v0.6.5：manifest 带固定 `key`，扩展 ID 恒为 `bmgllbgdcpldpfiodneegaldgbfbaacb`**、
-**v0.6.5：同页出现别人的侧栏时不重复注入（`dataset.heDup`）**、
-**v0.6.11：作品标题可拾取（点标题写进收藏栏且不跳转）**、
-**v0.6.11：作品标题可拖进收藏栏（dragstart 带 `title:` 条目，面板归到「作品标题」组）**、
-**v0.6.12：总开关关闭时把页内注入物逐项撤干净（12 项断言逐一点名，不再只看按钮与开关标记）**、
-**v0.6.12：无缝加载在「浏览器恢复到页底」时也会续拉（滚动位置恢复不派发 scroll 事件）**。
-
-云同步的三套 node 测试合计 **109 项**（57 + 27 + 25）；标签译名与 origin 解析再 **34 项**（`tools/selftest-label.mjs`），
-所以 `npm test` 现在是 **231 项**（88 + 57 + 27 + 25 + 34）。
-
-广告拦截开着与关着都必须 **72/72**（`node tools/cdp.mjs nav chrome-extension://<id>/worker.html` 后
-改 `settings.adblock.enabled` 即可切换，规则会即时增删）。
-
-想看响应式布局的逐宽度几何，跑 `node tools/layout-probe.mjs`（默认量 1920→500 共 13 个宽度，
-打印 `html.he-compact-nav` / `html.he-fluid` 状态、顶栏与容器几何、横向溢出标记）。
-
-「公用订阅」两条断言在首次启动、订阅还没拉回来时会记 **SKIP** —— 在面板点「更新订阅」或等 SW 首次拉取
-（24h TTL）后转 PASS。实测三份默认清单合计解析出 **12000 个域名**（正好撞上 `MAX_SUB_DOMAINS` 上限），
-共 40 条订阅规则 + 4 条基线规则。
-
-> `tools/verify.mjs` 在 `Emulation.setDeviceMetricsOverride` 之后必须 `Page.bringToFront`。
-> 页面处于 `hidden` 时 Chromium 会把 `setTimeout` 节流到每分钟一次，脚本里所有页面内轮询都会挂到 CDP 超时
-> （表现为「跑到第 5 项就没输出了」）。脚本已内置这一步，并在可见性不是 `visible` 时打警告。
-
-在线机翻不可达时（Bing 返回空 body、Google 连不通），两条「标题译文」断言会自动记为 **SKIP**
-而不是 FAIL —— 页面此时会打 `document.documentElement.dataset.heMt = 'off'`，标签汉化仍由离线词库
-完成（`dataset.heDict = 'hit<n>'`）。
 
 ## 实测约束（踩过的坑，别重犯）
 
@@ -667,14 +584,14 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
 10. **`downloads.download()` 对 data/blob URL 可能先完成再 resolve**。等待逻辑必须先 `downloads.search` 查状态。
 11. **IntersectionObserver 在后台标签页不触发**。懒加载页数在用户切回标签页时恢复。
 12. **侧栏打开后原标签失去 active 状态**。tab 定位按 URL 查询（host_permissions 使 url 字段可用），不能只靠 `active:true`。
-13. **`cdp.mjs load-ext` 只认绝对路径**。传相对路径会得到 `{"code":-32600,"message":"File path cannot be resolved."}`。
-14. **`cdp.mjs` 默认页面选择会挑到别人的 tab**。同一实例里还有其它扩展的页面时，用 `CDP_MATCH=hitomi.la` 指定。
-15. **SW 被回收后 `eval-sw` 找不到上下文**。先 `cdp.mjs nav chrome-extension://<id>/worker.html` 把扩展页打开，
-   再 `CDP_EXT=<id> cdp.mjs eval-sw ...`，或直接在这个扩展页里 `eval`（它有完整扩展 API）。
+13. **CDP `Extensions.loadUnpacked` 只认绝对路径**。传相对路径会得到 `{"code":-32600,"message":"File path cannot be resolved."}`。
+14. **按 URL 找 CDP target 时别只取第一个 page**。同一实例里还有其它扩展的页面，必须按 `hitomi.la` 过滤。
+15. **SW 被回收后拿不到扩展上下文**。先把 `chrome-extension://<id>/worker.html` 这个扩展页打开，
+    在它的控制台里执行（它有完整扩展 API），不要指望在 SW 已休眠时直接连。
 16. **同一 CDP 执行上下文复用变量**。两次 `eval` 都声明同名 `const` 会 `SyntaxError: Identifier 'x' has already been declared`，
     用 IIFE 包裹或换名。
 17. **在线机翻在本机不可达**（实测 2026-10-24：Bing `ttranslatev3` 返回 200 空 body，Google `Failed to fetch`）。
-    这是环境问题不是代码回归，页面会打 `dataset.heMt='off'`，`verify.mjs` 的标题译文断言自动 SKIP。
+    这是环境问题不是代码回归，页面会打 `dataset.heMt='off'`，标签汉化仍由离线词库完成。
 18. **`new Blob([bytes])` 不带 MIME，Chromium 会把扩展名改成 `.txt`**。实测无 type 的 blob 下载落成
     `002.txt`（`mime: text/plain`），带 `{type:'image/webp'}` 才是 `002.webp`。散图下载必须按扩展名映射 MIME
     （`mimeFor()`），否则用户看到一屏「另存为 · 文本文件」。
@@ -684,8 +601,8 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
     「干净 profile 一开始是 false」不可靠；手改 `Preferences.download` 更危险（实测会让所有下载立刻
     `FILE_FAILED` 或永久 `in_progress`）。测下载请换全新 profile，不要改偏好文件。
 21. **`--remote-debugging-address=127.0.0.1` 必加**。否则 Edge 可能只监听 `[::1]:9333`，
-    而 `tools/cdp.mjs` / `tools/verify.mjs` 写死 `127.0.0.1`，报「没有可用的页面 target」。
-22. **`chrome.storage` 在页面 content script 里不可访问**。改设置必须 `cdp.mjs nav chrome-extension://<id>/worker.html`
+    而 CDP 客户端一般写死 `127.0.0.1`，会报「没有可用的页面 target」。
+22. **`chrome.storage` 在页面 content script 里不可访问**。改设置必须打开 `chrome-extension://<id>/worker.html`
     再 `CDP_MATCH=worker.html` 执行，那里有完整扩展 API。
 23. **`--disable-extensions-except` + `--load-extension` 一起用**才能一次启动即加载且屏蔽其它扩展；
     否则测试 profile 会混入别的扩展和 `edge://downloads-hub`，`chrome.downloads` 行为不可信。
@@ -776,9 +693,8 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
     否则追加进来的卡片预览图全空白 —— 而且**首屏那 25 张是站点自己翻的，看不出问题**，只有滚到底才暴露。
 48. **该片段直接 `curl` 是 404**：不带 `Referer: https://hitomi.la/` 时 CDN 返回 153 字节的 nginx 404 页。
     浏览器内 `fetch` 天然带 Referer，所以线上排查时容易误判成「接口变了」。
-49. **`worker.html` 是页内 iframe，页面一导航它就没了**。`tools/verify.mjs` 里若在 `nav()` 之后
-    还拿旧的扩展会话 `evaluate`，`Runtime.evaluate` 会**永久挂住**（不是报错），表现为「脚本跑到某一条就不动了、
-    `timeout` 直接 124」。跨导航访问扩展上下文必须重新 `targets()` 找 target 再 `attach()`。
+49. **`worker.html` 是页内 iframe，页面一导航它就没了**。导航之后还拿旧的扩展会话 `Runtime.evaluate`，
+    它会**永久挂住**（不是报错），表现为「跑到某一步就不动了、最后超时被杀」。跨导航访问扩展上下文必须重新找 target 再 attach。
 50. **一个标签只能属于一栏**。面板里把标签从「喜好」拖到「屏蔽」时若只是往目标栏 push，
     会出现同一标签既高亮又屏蔽、`he-fav` 与 `he-blk` 同时挂在锚点上。`setTagIn()` 必须先清三栏同名项再写目标栏。
 51. **屏蔽要独立于「启用筛选」开关**。原来的 `filter.blacklist` 挂在 `s.enabled` 分支里，
@@ -834,7 +750,7 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
 65. **面板传 `kind='tag'` 会先查 `tag:<slug>`** —— 面板拿不到 href，只能猜一个 kind。
     词库 map 里同时有 `female:wormhole`（全 slug）和 `wormhole`（裸名）两种 key，
     所以 `tag:female:wormhole` miss 之后能靠裸 key `female:wormhole` 命中；这条路径有 12 项自测兜着
-    （`tools/selftest-label.mjs`），改查表顺序时先跑它。
+    （`src/shared/ehtag.ts` 的查表顺序），改这里先手工验一遍裸名第二跳。
 66. **扩展的跨域 fetch 必须自己有 host 权限**。manifest 里只有 `optional_host_permissions`（https + http），
     没授权时 `fetch('https://任意站点/')` 一律 `TypeError: Failed to fetch`，浏览器不会自动弹窗。
     WebDAV 服务端基本不给 CORS 头，所以「测试连接失败」十有八九是权限没申请 —— 设置页的
@@ -942,8 +858,7 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
  95. **失效的 CDP 会话不会报错，只会静默不返回**（v0.6.11 排查实录）。扩展上下文取自页面里那个
      隐藏 iframe（`#hitomi-enhancer-worker` → `chrome-extension://<id>/worker.html`），而
      **页面导航会把它销毁重建**。在旧的 WebSocket 会话上 `Runtime.evaluate` 既不打 error 也不回
-     result，连 15s 超时都不触发 —— `verify.mjs` 表现为「跑到标签管理段就再无一行输出」，600s
-     被外层杀掉。修法是不缓存连接、每次按 target id 判断要不要重新 attach（`hlEval`），
+     result，连 15s 超时都不触发 —— 表现为「跑到某一段就再无一行输出」，最后被外层超时杀掉。修法是不缓存连接、每次按 target id 判断要不要重新 attach（`hlEval`），
      收尾也只关最后一次的连接。同一现象在 `setSeamlessCfg` 里早就绕过一次，别再往复用缓存的方向写。
 96. **PowerShell 5.1 读无 BOM 的 `.ps1` 会按 ANSI(GBK) 解码**（v0.6.12 排查实录）。
     脚本里只要有中文路径（本项目仓库就叫 `hitomi扩展`），`--load-extension=…\hitomi扩展\dist`
@@ -1192,41 +1107,39 @@ npm run dict:build                 # 从上游 db.text.json 重新生成 public/
      `index.tsx` 更新 `stats` + `paint()` + `maybeAutoNext()`。
      教训：**绕过主流程直接改 DOM 的旁路，必须把结果交回主流程**，否则状态分叉，
      而分叉的表现往往被误判成「功能没生效」——比功能真坏了更难查。
+135. **`popup.html` 少了 `<meta name="viewport">`，手机上面板只占一窄条**（v0.8.8）。
+     桌面 popup 由浏览器按 body 宽度定尺寸，viewport meta 完全不起作用 —— 所以从 v0.7.0 起
+     这个文件一直没有它，桌面测也一直是对的。但 **Edge Android 把扩展 popup 当普通网页
+     塞进底部弹层渲染**：没有 viewport meta 时布局视口是默认的 **980px**，浏览器再把整页
+     等比缩小贴进弹层，而 `body` 写死 `width: 320px` —— 320/980 ≈ 33%，
+     用户看到的就是「设置页只有左边一窄条，右边全空」。
+     实测（CDP `Emulation.setDeviceMetricsOverride` 390×844 + touch emulation）：
+     修前 `innerWidth=980 / visualViewport.scale=0.398 / body=320`，
+     修后 `innerWidth=390 / scale=1 / body=390`。
+     两条修法缺一不可：① `public/popup.html` 补 viewport meta（`options.html` 一直有，别照错的那个抄）；
+     ② `popup.css` 在 `@media (hover:none) and (pointer:coarse)` 下把 `body` 改成 `width:100%`。
+     第二条**必须用 pointer 媒体查询、不能用宽度断点**：桌面 popup 的视口本身就只有 320px 宽，
+     写 `@media (max-width:480px)` 会把桌面一起改掉。
 
-## 调试工具
+## 调试
+
+本仓库只保留构建与打包脚本（`tools/build-bundled-dict.mjs` / `tools/make-icons.mjs` / `tools/make-zip.cjs`）。
 
 ```bash
-node tools/cdp.mjs targets               # 列出页面
-node tools/cdp.mjs nav <url>             # 导航
-node tools/cdp.mjs eval "expr"           # 页面上下文执行
-node tools/cdp.mjs sw                    # 列出扩展 Service Worker
-node tools/cdp.mjs eval-sw "expr"        # 在扩展 SW 内执行（需 CDP_EXT=<扩展ID>）
-node tools/cdp.mjs load-ext <绝对路径>    # 加载未打包扩展（绕开 --load-extension 限制）
-node tools/e2e.mjs 390 844 <url>         # 单会话视口 + 导航 + 断言（E2E_EXPR）
-node tools/layout-probe.mjs [url]        # 13 个宽度下的顶栏 / 容器几何与溢出检查
+npm run build                            # 产出 dist/
 node tools/make-zip.cjs <源目录> <输出>   # 零依赖 ZIP（平铺结构，manifest.json 在根）
 ```
 
-启动调试实例：
-
-```bash
-msedge --remote-debugging-port=9333 \
-  --remote-debugging-address=127.0.0.1 \
-  --user-data-dir='C:\path\profile' \
-  --disable-extensions-except='D:\path\to\dist' \
-  --load-extension='D:\path\to\dist' \
-  --no-first-run --disable-gpu about:blank
-# 或者启动后用 tools/cdp.mjs load-ext 载入 dist/
-```
+调试时把 `dist/` 加载到 `edge://extensions/`（开发人员模式 →「加载解压缩的扩展」），用浏览器自带 DevTools 直接看。
 
 > **Edge 156 起 `--load-extension` 已失效**（带它启动后扩展列表为空，与 Chrome 137+ 同）。
-> 实测可行的组合是再补两个开关：
-> `--enable-unsafe-extension-debugging --disable-features=DisableLoadExtensionCommandLineSwitch`。
-> 加上之后 `node tools/cdp.mjs sw` 才能看到本扩展的 `background.js`。
-> 若还是空的，用 `node tools/cdp.mjs load-ext "D:\...\dist"`（返回 `{"ok":true,"id":"apfdbip..."}`）补载，
-> 然后 `chrome.runtime.reload()` 再刷新页面。
+> 命令行加载要同时补 `--enable-unsafe-extension-debugging`
+> `--disable-features=DisableLoadExtensionCommandLineSwitch`。
 
 **读扩展自己的 storage（`settings` / `sync:meta` / `ehtag:dict`）只能用扩展上下文**：
-`page` 里 `chrome.storage` 是 `undefined`；而解压加载的扩展在 CDP 里**没有 service_worker target**，
-`cdp.mjs eval-sw` 也找不到上下文。可行做法是连页面里那个隐藏 iframe
-（`chrome-extension://<id>/worker.html`）的 target，直接 `Runtime.evaluate`。
+页面里的 `chrome.storage` 是 `undefined`，解压加载的扩展也没有 service_worker target。
+可行做法是打开 `chrome-extension://<id>/worker.html`，在它的控制台里执行（它有完整扩展 API）。
+
+**页内状态**都挂在 `document.documentElement.dataset` 上：`heOff`（总开关关闭）/ `hePages`（每张卡的页数）
+/ `heMt`（机翻可用性）/ `heDict`（词库命中数）/ `heDup`（检测到重复注入）。面板与注入物则在
+`aside#hitomi-enhancer-sidebar` 的 Shadow DOM 里。

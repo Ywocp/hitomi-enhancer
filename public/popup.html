@@ -2,6 +2,12 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
+    <!-- 必须写 viewport：桌面 popup 由浏览器按 body 宽度定尺寸，这行不起作用；
+         但 Edge Android 把扩展 popup 当普通网页塞进一个底部 sheet 里渲染，
+         缺了它就按默认 980px 布局视口排版、再把整页缩小贴进 sheet ——
+         而 popup 的 body 是固定 width:320px，于是 320/980 ≈ 33%，
+         用户看到的就是「设置面板只有一窄条」。设置页 public/options.html 一直有这一行。 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Hitomi 增强</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
