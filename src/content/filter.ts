@@ -7,6 +7,10 @@ const CARD_SELECTOR =
 
 const TYPE_KEYS = ['dj', 'manga', 'acg', 'cg', 'imageset', 'anime'];
 
+/** 被筛选/屏蔽隐藏的卡片类名。必须与 PAGE_CSS 里的 .gallery-content > .he-filtered 一致：
+ *  手机端卡片样式带 display:flex !important，只写内联 display:none 会被盖掉。 */
+const FILTERED_CLASS = 'he-filtered';
+
 const SLUG_RE = /\/(tag|artist|series|character|type|language|group|circle)\/(.+?)-all\.html/i;
 
 export interface CardInfo {
@@ -78,13 +82,21 @@ function hitList2(slugs: string[], list: string[]): boolean {
   return slugs.some((sl) => hitList(sl, list));
 }
 
+/** 这张卡实际适用的页数区间：类型有单独设置就用它，否则用全局。 */
+export function pageRangeOf(s: Settings['filter'], type: string): { min: number; max: number } {
+  const own = type ? s.pagesByType?.[type] : undefined;
+  if (own && (own.min > 0 || own.max > 0)) return own;
+  return { min: s.minPages, max: s.maxPages };
+}
+
 function keepCard(info: CardInfo, s: Settings['filter']): boolean {
   if (s.types.length > 0 && !s.types.includes(info.type)) return false;
   // 语言识别失败时不过滤，避免误杀
   if (s.languages.length > 0 && info.language && !s.languages.includes(info.language)) return false;
   if (info.pages > 0) {
-    if (s.minPages > 0 && info.pages < s.minPages) return false;
-    if (s.maxPages > 0 && info.pages > s.maxPages) return false;
+    const { min, max } = pageRangeOf(s, info.type);
+    if (min > 0 && info.pages < min) return false;
+    if (max > 0 && info.pages > max) return false;
   }
   // 旧配置路径（blacklist 已废弃，迁移后恒为空；留着以防外部直接构造 settings）
   if (s.blacklist.length > 0 && info.slugs.some((sl) => hitList(sl, s.blacklist))) return false;
@@ -114,6 +126,12 @@ export function applyFilter(root: ParentNode, settings: Settings): ApplyResult {
     // 标题命中屏蔽词也要藏卡：用户填的关键字可能只出现在作品名里（标签里没有）
     const keep =
       !isBlocked(info, blocked) && !titleBlocked(card, blocked) && (!s.enabled || keepCard(info, s));
+    // 用 class 承载「隐藏」而不是只写内联 display：手机端卡片样式里有
+    // 「.gallery-content > div{display:flex !important}」，作者样式表的 !important 会盖掉内联声明，
+    // 只看内联会以为筛掉了、页面其实照样显示（见 PAGE_CSS 里 .he-filtered 的注释）。
+    // 内联仍写一份：总开关关闭 / 别的脚本读 style.display 时行为不变。
+    if (keep) card.classList.remove(FILTERED_CLASS);
+    else card.classList.add(FILTERED_CLASS);
     const nextDisplay = keep ? '' : 'none';
     if (card.style.display !== nextDisplay) card.style.display = nextDisplay;
     if (keep) stats.visible++;
@@ -140,8 +158,10 @@ export function setRefilterListener(fn: (res: ApplyResult) => void): void {
 
 export function scheduleRefilter(): void {
   const s = lastFilterSettings?.filter;
-  // 没设区间就完全不用重扫
-  if (!s || (s.minPages <= 0 && s.maxPages <= 0)) return;
+  // 没设任何区间（全局 + 类型覆盖都为空）就完全不用重扫
+  if (!s) return;
+  const anyTyped = Object.values(s.pagesByType ?? {}).some((v) => v && (v.min > 0 || v.max > 0));
+  if (s.minPages <= 0 && s.maxPages <= 0 && !anyTyped) return;
   if (refilterTimer) return;
   refilterTimer = window.setTimeout(() => {
     refilterTimer = 0;
@@ -553,6 +573,15 @@ export const PAGE_CSS = `
 /* 站点的标签折叠省略号（li 里的 ...）靠 JS 写内联 display 藏起来。
    我们用 class 藏、class 一删就还原 —— 总开关关闭时不必记住原值再写回去。 */
 .he-dots-hidden{display:none !important}
+/* ---------- 被筛选隐藏的卡片（v0.8.9） ----------
+   为什么不能只写内联 display:none：本文件上面那段手机端卡片样式里有
+   「.gallery-content > div{display:flex !important}」（v0.7.6 修封面压标题），
+   而**作者样式表里的 !important 优先于内联声明**，于是手机上筛选写进去的
+   display:none 被它整条盖掉 —— 表现就是「统计说筛掉了、页面上照样显示」，
+   桌面没有那条 media query 所以一直正常。
+   这里用更高的选择器优先级（.gallery-content > .he-filtered 比 .gallery-content > div 多一个类）
+   把「隐藏」重新压回最高，两条规则同为 !important 时优先匹配更具体的那条。 */
+.gallery-content > .he-filtered{display:none !important}
 `;
 
 export function injectPageCss(): void {

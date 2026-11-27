@@ -143,9 +143,12 @@ export interface Settings {
     /** 空数组 = 不限制 */
     types: string[];
     languages: string[];
-    /** 0 = 不限 */
+    /** 0 = 不限。全局默认区间，类型没单独设置时用它 */
     minPages: number;
     maxPages: number;
+    /** 按作品类型覆盖上面的全局区间。键是 GALLERY_TYPES 的 key（dj/manga/acg/cg/imageset/anime），
+     *  值是 {min,max}；某项缺省或为 0 表示沿用全局。用途：同人志只留 ≤10 页、CG 只留 ≤100 页。 */
+    pagesByType: Record<string, { min: number; max: number }>;
     // @deprecated v0.5.0 起改用 `highlight.blocked`（标签语义统一收进高亮页）。
     // 旧值会在加载时一次性迁移过去，之后这里恒为空数组，仅为兼容老配置的读写路径保留。
     blacklist: string[];
@@ -286,6 +289,7 @@ export const DEFAULT_SETTINGS: Settings = {
     languages: [],
     minPages: 0,
     maxPages: 0,
+    pagesByType: {},
     blacklist: [],
     autoNext: false,
   },

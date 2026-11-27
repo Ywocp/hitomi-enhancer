@@ -190,6 +190,16 @@
   justify-content: space-between;
 }
 
+/* 按类型覆盖页数：类型名定宽，两个数字框靠右对齐，六行看起来是一张表 */
+.row.pages-by-type {
+  padding: 3px 0;
+}
+
+.row.pages-by-type .lbl {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .lbl {
   font-size: 12px;
   color: #444;

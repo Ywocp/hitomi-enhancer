@@ -1,4 +1,4 @@
-import { DEFAULT_AD_SUBSCRIPTIONS, DEFAULT_SETTINGS, type Settings } from './types';
+import { DEFAULT_AD_SUBSCRIPTIONS, DEFAULT_SETTINGS, GALLERY_TYPES, type Settings } from './types';
 
 export function clamp(n: number, min: number, max: number): number {
   return Math.min(Math.max(n, min), max);
@@ -82,6 +82,20 @@ export function normalizeSettings(raw: unknown): Settings {
   }
   merged.filter.minPages = Math.max(0, Number(merged.filter.minPages) || 0);
   merged.filter.maxPages = Math.max(0, Number(merged.filter.maxPages) || 0);
+  // 按类型覆盖的页数区间：只留已知类型键，两个值都归一化成非负整数并封顶；
+  // 全 0 的条目直接删掉（等价「沿用全局」），避免把无意义条目写进同步文档。
+  {
+    const raw = (merged.filter.pagesByType ?? {}) as Record<string, unknown>;
+    const clean: Record<string, { min: number; max: number }> = {};
+    for (const t of GALLERY_TYPES) {
+      const v = raw[t.key] as { min?: unknown; max?: unknown } | undefined;
+      if (!v || typeof v !== 'object') continue;
+      const min = Math.min(9999, Math.max(0, Number(v.min) || 0));
+      const max = Math.min(9999, Math.max(0, Number(v.max) || 0));
+      if (min > 0 || max > 0) clean[t.key] = { min, max };
+    }
+    merged.filter.pagesByType = clean;
+  }
   merged.adblock.enabled = merged.adblock.enabled !== false;
   merged.adblock.useSubscriptions = merged.adblock.useSubscriptions !== false;
   merged.adblock.subscriptions = (Array.isArray(merged.adblock.subscriptions) ? merged.adblock.subscriptions : [])

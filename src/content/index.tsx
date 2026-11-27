@@ -874,9 +874,11 @@ function teardownExtension(): void {
     dl.style.userSelect = '';
   }
 
-  // 5) 筛选留下的内联 display：被屏蔽/被筛掉的卡片是 display:none，不清就「关了还在藏」
+  // 5) 筛选留下的隐藏标记：被屏蔽/被筛掉的卡片既有内联 display:none 也有 .he-filtered 类，
+  //    两者都要清，否则「关了扩展卡片还在藏」。
   document.querySelectorAll<HTMLElement>('.gallery-content > div').forEach((card) => {
     if (card.style.display) card.style.display = '';
+    card.classList.remove('he-filtered');
   });
 
   // 6) 根级 class 与调试观测点 ☰ 的接管也要还回去：否则关掉扩展后三条横杠点了没反应（站点自己的下拉打不开）
@@ -952,7 +954,9 @@ function runAll(): void {
 
     applyHighlight(document, settings.highlight);
     // needPages：页数区间过滤要靠 `card.dataset.hePages`，与「显示页数」开关无关（关了徽章也得抓）
-    applyEnhance(document, settings.enhance, settings.filter.minPages > 0 || settings.filter.maxPages > 0);
+    // 按类型区间（pagesByType）同样要用页数，任一类型设了区间就抓
+    const typedRange = Object.values(settings.filter.pagesByType ?? {}).some((v) => v && (v.min > 0 || v.max > 0));
+    applyEnhance(document, settings.enhance, settings.filter.minPages > 0 || settings.filter.maxPages > 0 || typedRange);
     // 页面标签栏的数据源：必须在 applyEnhance 之后扫（标签折叠/展开都会改 DOM），且要排在 paint 之前，否则面板拿到的还是上一轮的标签。
     pageTags = collectPageTags(document).map((t) => ({
       ...t,
