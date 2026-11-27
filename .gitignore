@@ -11,3 +11,20 @@ dist/_metadata/
 .tmp/
 .dsh/
 nohup.out
+# 非扩展核心，只保留在本机（不属于公共仓库）
+/交接文档.md
+/测试报告-MV3实测.md
+/需求-*.md
+/调研-*.md
+/技术方案-*.md
+/开发文档-*.md
+/agent-browser-*.md
+/.workbuddy/
+/ref/
+/tools/cdp.mjs
+/tools/e2e.mjs
+/tools/e2e-sync.mjs
+/tools/layout-probe.mjs
+/tools/probe-bing.js
+/tools/verify.mjs
+/tools/selftest-*.mjs
