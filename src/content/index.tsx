@@ -142,12 +142,36 @@ html.he-compact-nav .navbar .drop-button{display:block;float:right}
    贴满 390；不设 min-width:0 时 flex 子项会被内容撑开，实测会挤出 439px 的横向滚动条。
    所以三个子项都必须允许收缩，容器再加 overflow:hidden 兜底。 */
 html.he-compact-nav .navbar{display:flex !important;flex-wrap:nowrap;align-items:center;height:40px !important;padding:0 8px;box-sizing:border-box;gap:6px}
-html.he-compact-nav .navbar #logo{flex:0 0 auto;float:none !important}
-html.he-compact-nav .navbar .drop-button{flex:0 0 auto;float:none !important;order:2}
-html.he-compact-nav .navbar .header-table{flex:1 1 0%;order:3;float:none !important;clear:none !important;display:flex !important;align-items:center;gap:6px;width:auto;min-width:0;margin:0;padding:0;box-sizing:border-box;overflow:hidden}
-html.he-compact-nav .navbar .header-table .search-input{display:block;flex:1 1 0%;min-width:0;width:auto;box-sizing:border-box}
-html.he-compact-nav .navbar .header-table #query-input{flex:1 1 0%;min-width:0;width:100% !important;height:28px;box-sizing:border-box}
-html.he-compact-nav .navbar .header-table #search-button{flex:0 0 auto;display:inline-block;margin-left:0;height:28px;padding:0 8px;box-sizing:border-box;white-space:nowrap}
+/* ☰ 放最左（用户要求）：order:0 让它排在 logo 前面，logo 顺延到 order:1。
+   logo 自身带 margin:6px 17px（实测起点 26 而非内边距 8），收拢态下这段左侧留白没意义，一起清掉。 */
+html.he-compact-nav .navbar .drop-button{flex:0 0 auto;float:none !important;order:0;display:flex !important;flex-direction:column;align-items:center;justify-content:center;gap:3px;height:28px !important;max-height:28px;min-height:28px;box-sizing:border-box;margin:0;padding:0}
+/* 三条杠是站点用 .icon-bar 的 background + margin 画的（实测每条 18×2px）。
+   ⚠️ 两条都不能碰：
+   1) 别设 height —— 会把三条线各自撑成实心方块，整个按钮变成白色块；
+   2) 别设 margin:0 —— 站点靠每条线的 margin 把它们分开，清掉后三条线会叠在同一行（实测 top 全是 19）。
+   容器改成 column 布局 + gap，让三条线按站点原本的尺寸与间距排列。 */
+html.he-compact-nav .navbar #logo{flex:0 0 auto;float:none !important;display:flex !important;align-items:center;order:1;margin:0 4px 0 0 !important}
+/* 窄屏（≤520px）收掉 logo：它是 80px 固定占位，留着会让输入框最多只能到 36~47%，
+   而用户要的是 3/5（60%）。☰ 已经在最左承担入口，logo 在这里只是装饰。 */
+@media (max-width:520px){
+  html.he-compact-nav .navbar #logo{display:none !important}
+}
+html.he-compact-nav .navbar .header-table{flex:1 1 0%;order:2;float:none !important;clear:none !important;display:flex !important;align-items:center;gap:6px;width:auto;min-width:0;margin:0;padding:0;box-sizing:border-box;overflow:hidden}
+/* 输入框占顶栏 3/5（60%）。
+   百分数在这个层级不可用：.header-table 是 flex 项，它内部元素的 % 相对「自身内容宽」，
+   实测 60% 只算出 168px（应为 ~300px）。收拢态下 .navbar 就是整条视口宽，
+   所以直接用 vw 换算：60vw 再减掉顶栏左右内边距(16)与输入框/按钮间距(6)，≈ 60% 顶栏宽。 */
+html.he-compact-nav .navbar .header-table{flex:1 1 auto;min-width:0}
+/* 输入框固定占顶栏 3/5（60vw ≈ 60% 顶栏宽；收拢态 .navbar 就是整条视口）。
+   为什么用 vw 而不是 %：% 在这个层级相对 .header-table 的自身内容宽解析，实测 60% 只出 168px。
+   max-width:calc(100% - 44px) 是保险丝 —— header-table 装不下时优先保按钮不越界。 */
+html.he-compact-nav .navbar .header-table .search-input{display:block;flex:0 0 auto;min-width:0;width:calc(60vw - 6px);max-width:calc(100% - 44px);box-sizing:border-box}
+html.he-compact-nav .navbar .header-table #query-input{flex:0 0 auto;min-width:0;width:100% !important;height:28px;box-sizing:border-box}
+/* 按钮收窄：站点原版量的是 14px 字号 + 0 8px 内边距（宽 65），在手机顶栏里太占地方。
+   降到 12px / 0 6px，并去掉内层多余留白。 */
+/* 按钮在站点里是 .header-table（display:table）的 table-cell，宽度由内容 + 内边距算出 65px，
+   在 flex 里 flex:0 0 auto 也压不下去。改成 display:block + width:auto 之后它才按自身内容收缩。 */
+html.he-compact-nav .navbar .header-table #search-button{flex:0 0 auto;display:block;margin-left:0;height:28px;width:auto;min-width:0;padding:0 4px;box-sizing:border-box;white-space:nowrap;font-size:11px;line-height:26px;border-width:1px;letter-spacing:0;text-align:center}
 /* 收拢态 nav 仍要能下拉（点 ☰ 展开），但不能把顶栏挤成两行 —— 定位到色块下方浮动。 */
 html.he-compact-nav .navbar nav.active{position:absolute !important;top:100% !important;left:0 !important;right:0 !important}
 /* 导航并入面板（ui.navMerge）：收拢态 nav 整块隐掉 —— 四个导航链接已经搬到侧栏，

@@ -594,6 +594,21 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
     if (!q) return true;
     return t.slug.toLowerCase().includes(q) || t.label.toLowerCase().includes(q);
   });
+  /**
+   * 「＋」浮层按类别分组展示（标签 / 画师 / 系列 / 角色 / 类型 / 语言 / 社团 / 圈子）。
+   * 之前是一整片平铺 —— 一页里 tag 和 artist、series 混在一起，想加某个画师只能在几百个 chip 里扫。
+   * 分组顺序与「页面标签」栏、三栏 chip 共用同一套 TAG_KIND_ORDER，三处位置一致。
+   */
+  const addGroups = [...addOptions]
+    .sort((a, b) => kindRank(a.kind) - kindRank(b.kind) || a.slug.localeCompare(b.slug))
+    .reduce<{ kind: string; tags: typeof addOptions }[]>((acc, t) => {
+      const last = acc[acc.length - 1];
+      if (last && last.kind === t.kind) last.tags.push(t);
+      else acc.push({ kind: t.kind, tags: [t] });
+      return acc;
+    }, []);
+  /** 「＋」浮层里各组是否已展开（key = kind）；换一个目标栏或改搜索词时重置 */
+  const [addOpen, setAddOpen] = useState<Record<string, boolean>>({});
   const addListLabel = addTarget ? HL_LISTS.find((l) => l.key === addTarget)!.title : '';
 
   /** 拾取模式：网页上点标签直接写进对应列表（不会跳转） */
@@ -1556,17 +1571,38 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
             ) : addOptions.length === 0 ? (
               <div class="hint">没有匹配的标签。</div>
             ) : (
-              <div class="chips addchips">
-                {addOptions.map((t) => (
-                  <button
-                    key={`${t.kind}:${t.slug}`}
-                    class="chip"
-                    title={t.slug}
-                    onClick={() => setTagIn(addTarget, t.slug, true)}
-                  >
-                    {t.label}
-                  </button>
-                ))}
+              <div class="addchips">
+                {addGroups.map((g) => {
+                  // 一组动辄上百个（标签类实测 91 个），全铺开会把后面的画师/系列组挤到屏幕外，
+                  // 所以每组默认只显示前 24 个，超出部分点「展开」再看。
+                  const open = !!addOpen[g.kind];
+                  const shown = open ? g.tags : g.tags.slice(0, 24);
+                  return (
+                    <div key={g.kind} class="taggroups">
+                      <div class="taggroup-hd">
+                        {TAG_KIND_LABEL[g.kind] ?? g.kind}
+                        <em>{g.tags.length}</em>
+                      </div>
+                      <div class="chips">
+                        {shown.map((t) => (
+                          <button
+                            key={`${t.kind}:${t.slug}`}
+                            class="chip"
+                            title={t.slug}
+                            onClick={() => setTagIn(addTarget, t.slug, true)}
+                          >
+                            {t.label}
+                          </button>
+                        ))}
+                        {g.tags.length > shown.length ? (
+                          <button class="more" onClick={() => setAddOpen((prev) => ({ ...prev, [g.kind]: true }))}>
+                            展开其余 {g.tags.length - shown.length} 个
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
             <div class="row" style={{ paddingTop: '8px' }}>
