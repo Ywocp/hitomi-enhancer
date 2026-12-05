@@ -130,18 +130,26 @@ html.he-compact-nav .navbar nav.active ul li{display:block}
 /* ☰ 在 769–960 之间站点自己是藏起来的（它只在 768 以下显示），这里补上。
    保持站点的 float:right —— 正是它让搜索区被挤到色块外的第二行，见上面那段说明。 */
 html.he-compact-nav .navbar .drop-button{display:block;float:right}
-/* 搜索区换行：float:none + clear:both 让它落到两个 float（logo / ☰）之下、整宽铺开。
-   关键在于**它仍然留在 .navbar 内部并溢出**（.navbar 写死 40px、overflow 可见），
-   所以深蓝色块只画第一行，搜索行落在色块外面 —— 与用户要的「原版顶栏不包搜索框」一致。
-   千万别改成给 .navbar 加 flex：那会把色块撑成两行高，整块深蓝压住搜索框（v0.7.0 的错）。 */
-html.he-compact-nav .navbar .header-table{float:none;clear:both;display:flex;align-items:center;gap:6px;width:auto;margin:0;padding:2px 8px 6px;box-sizing:border-box}
-/* 父级不再是 table，table-cell 会按内容宽度塌缩；.search-input 改 flex:1 吃掉剩余宽度，
-   #search-button 保持自身宽度 —— 只有这样才能保住站点原版的「输入框与按钮同一行」。
-   v0.7.5 这里写的是 .search-input{display:block;width:100%}，block 占满一行后
-   按钮被挤到第二行（实测 390px：#query-input y=40、#search-button y=70）。 */
-html.he-compact-nav .navbar .header-table .search-input{display:block;flex:1 1 auto;min-width:0;width:auto;box-sizing:border-box}
-html.he-compact-nav .navbar .header-table #query-input{width:100%;box-sizing:border-box}
-html.he-compact-nav .navbar .header-table #search-button{flex:0 0 auto;display:inline-block;margin-left:0}
+/* 搜索区**嵌入顶栏第一行**（v0.9.0，用户要求）：logo — ☰ — 输入框 — 按钮 排成一行，
+   搜索行不再掉到色块外面。
+
+   为什么以前是「掉到第二行」：v0.7.0 曾把 .navbar 改成 flex，色块被撑成两行高、整块深蓝压住
+   搜索框，于是 v0.7.6 退回「float 到下一行」。现在改回来是安全的，因为当时那半个原因已经不成立：
+   那时 #query-input 完全没有 background（站点 search.css 只给了尺寸），白字浮在深蓝上像没有边框；
+   现在下面那条规则给了白底 + 1px 边框，压在色块上也是清楚的输入框。
+
+   尺寸约束（实测 390px）：logo 80 + ☰ 38 + 输入框 + 按钮 65 + 间距，输入框落在 125px 时就刚好
+   贴满 390；不设 min-width:0 时 flex 子项会被内容撑开，实测会挤出 439px 的横向滚动条。
+   所以三个子项都必须允许收缩，容器再加 overflow:hidden 兜底。 */
+html.he-compact-nav .navbar{display:flex !important;flex-wrap:nowrap;align-items:center;height:40px !important;padding:0 8px;box-sizing:border-box;gap:6px}
+html.he-compact-nav .navbar #logo{flex:0 0 auto;float:none !important}
+html.he-compact-nav .navbar .drop-button{flex:0 0 auto;float:none !important;order:2}
+html.he-compact-nav .navbar .header-table{flex:1 1 0%;order:3;float:none !important;clear:none !important;display:flex !important;align-items:center;gap:6px;width:auto;min-width:0;margin:0;padding:0;box-sizing:border-box;overflow:hidden}
+html.he-compact-nav .navbar .header-table .search-input{display:block;flex:1 1 0%;min-width:0;width:auto;box-sizing:border-box}
+html.he-compact-nav .navbar .header-table #query-input{flex:1 1 0%;min-width:0;width:100% !important;height:28px;box-sizing:border-box}
+html.he-compact-nav .navbar .header-table #search-button{flex:0 0 auto;display:inline-block;margin-left:0;height:28px;padding:0 8px;box-sizing:border-box;white-space:nowrap}
+/* 收拢态 nav 仍要能下拉（点 ☰ 展开），但不能把顶栏挤成两行 —— 定位到色块下方浮动。 */
+html.he-compact-nav .navbar nav.active{position:absolute !important;top:100% !important;left:0 !important;right:0 !important}
 /* 导航并入面板（ui.navMerge）：收拢态 nav 整块隐掉 —— 四个导航链接已经搬到侧栏，
    顶栏只留 logo + ☰ + 搜索框，窄屏不再有「点 ☰ 才看到 tags/artists」这一层。
    ☰ 本身**不能**压掉：它被接管成面板入口（见 hijackDropButton），

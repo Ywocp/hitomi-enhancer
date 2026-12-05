@@ -438,6 +438,14 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   const [showAllPage, setShowAllPage] = useState(false);
   // 「恢复默认」的二次确认：这一步会清掉三栏里累积的标签清单，误点一次代价太大，只给一次点击机会不行
   const [resetAsk, setResetAsk] = useState(false);
+  /**
+   * 点「页面标签」里的 chip 时先问归到哪一栏。
+   * 之前是一点就进收藏栏 —— 三栏语义差别大（收藏/厌恶/屏蔽，屏蔽还会隐藏作品），
+   * 猜错一次就得先找到它再从收藏栏挪走，不如点开时直接选。
+   */
+  const [pickTag, setPickTag] = useState<{ slug: string; label: string; kind: string } | null>(null);
+  /** 「清空」的二次确认（就地展开，不用 window.confirm —— 见 panel.css 里 .resetwarn 那段说明） */
+  const [clearAsk, setClearAsk] = useState<HlList | null>(null);
   const [dropZone, setDropZone] = useState<HlList | 'page' | null>(null);
 
   /** 页面标签栏的数据源：只含本页出现的标签（三栏 chip 不用它，见 props.labelTag） */
@@ -575,8 +583,13 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   };
 
   const picking = s.highlight.picking;
-  // 「＋」浮层要能显示已经归类的标签（点一下移除），所以这里用全量而不是未归类的那份
-  const addOptions = allPageTags.filter((t) => {
+  /**
+   * 「＋」浮层只列**还没进任何一栏**的标签。
+   * 已经在别栏高亮的标签不在这里重复出现 —— 它们已经在页面上方各自的栏里躺着，
+   * 再在「添加到我这一栏」里列一遍，等于给了一个「点一下就在两栏之间搬来搬去」的隐式入口，
+   * 很容易手滑把收藏挪成屏蔽。要挪就用上面的拖拽，或先在那栏里 × 掉。
+   */
+  const addOptions = pageTags.filter((t) => {
     const q = addQuery.trim().toLowerCase();
     if (!q) return true;
     return t.slug.toLowerCase().includes(q) || t.label.toLowerCase().includes(q);
@@ -586,11 +599,15 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   /** 拾取模式：网页上点标签直接写进对应列表（不会跳转） */
   const togglePicking = (list: HlList) => patchHighlight('picking', picking === list ? 'off' : list);
 
+  /**
+   * 清空一栏。二次确认就地展开（clearAsk），不用 window.confirm()：
+   * 面板跑在页面的 Shadow DOM 里，confirm() 会阻塞整个标签页（连同页面滚动），
+   * 而且 Chrome 原生弹窗与面板是两套样式 —— 与「恢复默认」保持同一套交互。
+   */
   const clearList = (list: HlList) => {
-    const n = s.highlight[list].length;
-    if (n === 0) return;
-    if (!confirm(`确定清空${HL_LISTS.find((l) => l.key === list)!.title}吗？共 ${n} 个，清空后不可恢复。`)) return;
+    if (s.highlight[list].length === 0) return;
     patchHighlight(list, []);
+    setClearAsk(null);
   };
 
   const langQ = langQuery.trim().toLowerCase();
@@ -762,7 +779,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                             dragTag = null;
                             setDropZone(null);
                           }}
-                          onClick={() => setTagIn('favorite', t.slug, true)}
+                          onClick={() => setPickTag({ slug: t.slug, label: t.label, kind: t.kind })}
                         >
                           {t.label}
                           {t.count > 1 ? <em>{t.count}</em> : null}
@@ -817,11 +834,31 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
                     <button class="mini" onClick={() => setAddTarget(L.key)} title="从页面标签栏里选">
                       ＋
                     </button>
-                    <button class="mini danger" disabled={list.length === 0} onClick={() => clearList(L.key)}>
+                    <button
+                      class="mini danger"
+                      disabled={list.length === 0}
+                      onClick={() => setClearAsk(clearAsk === L.key ? null : L.key)}
+                    >
                       清空
                     </button>
                   </span>
                 </div>
+                {clearAsk === L.key ? (
+                  <>
+                    <div class="resetwarn">
+                      <b>确认清空{L.title}？</b>
+                      共 {list.length} 个，清空后不可恢复。
+                    </div>
+                    <div class="confirm-actions">
+                      <button class="btn danger" onClick={() => clearList(L.key)}>
+                        确认清空
+                      </button>
+                      <button class="btn" onClick={() => setClearAsk(null)}>
+                        取消
+                      </button>
+                    </div>
+                  </>
+                ) : null}
                 {list.length === 0 ? (
                   <div class="hint">还没有标签。点「拾取」再点网页标签，或用「＋」从页面标签栏里选。</div>
                 ) : (
@@ -1449,6 +1486,40 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
         </div>
       ) : null}
 
+      {pickTag ? (
+        <div
+          class="addmask"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPickTag(null);
+          }}
+        >
+          <div class="addbox">
+            <div class="row between">
+              <span class="lbl">把「{pickTag.label}」放到</span>
+              <button class="x" title="关闭" onClick={() => setPickTag(null)}>
+                ×
+              </button>
+            </div>
+            <div class="pickcats">
+              {HL_LISTS.map((L) => (
+                <button
+                  key={L.key}
+                  class={`btn ${L.cls}`}
+                  onClick={() => {
+                    setTagIn(L.key, pickTag.slug, true);
+                    setPickTag(null);
+                  }}
+                >
+                  {L.title}
+                  <em>{L.note}</em>
+                </button>
+              ))}
+            </div>
+            <div class="hint hint-desc">同一个标签只存一栏；想换栏就再选一次。</div>
+          </div>
+        </div>
+      ) : null}
+
       {addTarget ? (
         <div
           class="addmask"
@@ -1486,22 +1557,16 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               <div class="hint">没有匹配的标签。</div>
             ) : (
               <div class="chips addchips">
-                {addOptions.map((t) => {
-                  const already = s.highlight[addTarget].includes(t.slug);
-                  return (
-                    <button
-                      key={`${t.kind}:${t.slug}`}
-                      class={already ? 'chip on' : 'chip'}
-                      title={t.slug}
-                      onClick={() => {
-                        if (already) removeTag(addTarget, t.slug);
-                        else setTagIn(addTarget, t.slug, true);
-                      }}
-                    >
-                      {t.label}
-                    </button>
-                  );
-                })}
+                {addOptions.map((t) => (
+                  <button
+                    key={`${t.kind}:${t.slug}`}
+                    class="chip"
+                    title={t.slug}
+                    onClick={() => setTagIn(addTarget, t.slug, true)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
               </div>
             )}
             <div class="row" style={{ paddingTop: '8px' }}>

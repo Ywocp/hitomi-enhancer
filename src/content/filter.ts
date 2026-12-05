@@ -498,6 +498,11 @@ export const PAGE_CSS = `
 #gallery-brand{display:block !important}
 #gallery-brand > a,#gallery-brand > .he-detail-pages{display:inline}
 #gallery-brand > .he-tr-title{display:block !important;margin:2px 0 0}
+/* 列表卡的译文改成**独立行**，不再塞进 h1.lillie 内部（v0.9.0）。
+   为什么：h1 是站点的「色带」（padding-left:300px，桌面 300 / 手机 10），译文挂进去会把
+   色带撑高 —— 实测手机端 h1 从 32px 涨到 73~143px，而封面 .dj-img-cont 是绝对定位在
+   top:60px 的，色带一涨就压住封面。译文搬出来后 h1 回到只承载原文，高度由原文自己决定。 */
+.gallery-content > div > .he-tr-row{margin:2px 0 0;padding:0 4px 0 300px;font-size:13px;line-height:1.5;font-weight:400;color:#486581;word-break:break-word;text-transform:none;letter-spacing:0}
 /* 列表卡标题同理：h1.lillie 里只有页数徽章与原文，一旦被 flex 化也会竖排 */
 .gallery-content h1.lillie{display:block !important}
 .he-jump{width:62px;margin-left:8px;padding:2px 6px;border:1px solid #d0d7de;border-radius:5px;font-size:12px}
@@ -519,8 +524,9 @@ export const PAGE_CSS = `
   .gallery-content > div{display:flex !important;flex-direction:column !important}
   .gallery-content > div > h1.lillie{order:1 !important}
   .gallery-content > div > .artist-list{order:2 !important}
-  .gallery-content > div > a.lillie{order:3 !important;display:block !important;width:auto !important;height:auto !important}
-  .gallery-content > div > .dj-content{order:4 !important;padding-top:0 !important}
+  .gallery-content > div > .he-tr-row{order:3 !important;padding:0 10px 0 10px !important}
+  .gallery-content > div > a.lillie{order:4 !important;display:block !important;width:auto !important;height:auto !important}
+  .gallery-content > div > .dj-content{order:5 !important;padding-top:0 !important}
   .gallery-content > div > a.lillie > .dj-img-cont{position:relative !important;top:auto !important;left:-15px !important;margin:2px 0 4px !important;float:none !important;display:block !important;width:300px !important;height:220px !important}
 }
 /* 标签折叠切换器 */

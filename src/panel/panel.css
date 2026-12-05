@@ -796,3 +796,41 @@ input:focus {
   overflow: auto;
   padding-top: 2px;
 }
+
+/* 「页面标签」点击后的归类选择器。三栏各用自己的配色（与 .chip.on.fav/dis/blk 同一套色），
+   让「选哪一栏」和「选完长什么样」是同一个颜色，不用再回头确认。 */
+.pickcats {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0 2px;
+}
+
+.pickcats .btn {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+}
+
+.pickcats .btn em {
+  font-style: normal;
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.pickcats .btn.fav {
+  border-color: #3d6849;
+  background: #4a7c59;
+}
+
+.pickcats .btn.dis {
+  border-color: #7a2f2f;
+  background: #8f3a3a;
+}
+
+.pickcats .btn.blk {
+  border-color: #454c58;
+  background: #5b6472;
+}

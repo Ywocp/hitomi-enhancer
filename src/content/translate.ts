@@ -295,7 +295,7 @@ export function restoreTranslations(root: ParentNode = document): void {
     delete a.dataset.hePending;
     if (a.title) a.removeAttribute('title');
   });
-  root.querySelectorAll<HTMLElement>('.he-tr-title').forEach((n) => n.remove());
+  root.querySelectorAll<HTMLElement>('.he-tr-title, .he-tr-row').forEach((n) => n.remove());
   root.querySelectorAll<HTMLElement>('[data-he-tr]').forEach((n) => {
     delete n.dataset.heTr;
     delete n.dataset.hePending;
@@ -443,7 +443,19 @@ function hasTrans(host: HTMLElement): boolean {
   return !!host.querySelector(':scope > .he-tr-title');
 }
 
-/** 译文必须放在标题元素**内部**：列表卡片 h1.lillie 有 padding-left:300px 的色带，放到外面会顶到卡片最左侧。 */
+/** 列表卡标题属于「换行 + 独立译文行」体系，译文不挂在 h1 里，见 insertListTrans。 */
+function isListTitle(host: HTMLElement): boolean {
+  return host.tagName === 'H1' && !!host.closest('.gallery-content');
+}
+
+/**
+ * 详情页标题（#gallery-brand）的译文必须放在标题元素**内部**：它是站点的标题块，
+ * 放在外面就脱离了标题的字号与内边距。
+ *
+ * 列表卡（h1.lillie）则相反 —— 它是 padding-left:300px 的「色带」，译文塞进去会把色带撑高
+ * （实测手机端 32px → 73~143px），而封面 .dj-img-cont 绝对定位在 top:60px，色带一高就压住封面。
+ * 所以列表卡改成把译文作为**同级的独立行**插在 .artist-list 之后，见 insertListTrans。
+ */
 function makeTransNode(text: string): HTMLElement {
   const span = document.createElement('span');
   span.className = 'he-tr-title';
@@ -451,8 +463,37 @@ function makeTransNode(text: string): HTMLElement {
   return span;
 }
 
+/** 列表卡的独立译文行：与 h1 同级，靠 CSS 的 padding-left 对齐色带内的文字起点。 */
+function makeTransRow(text: string): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'he-tr-row';
+  row.textContent = text;
+  return row;
+}
+
+/** 列表卡是否已有译文行（独立行挂在卡片上，不在 h1 里）。 */
+function hasListTrans(card: HTMLElement): boolean {
+  return !!card.querySelector(':scope > .he-tr-row');
+}
+
+function insertListTrans(h1: HTMLElement, text: string): void {
+  const card = h1.parentElement;
+  if (!card || !h1.isConnected) return;
+  if (hasListTrans(card)) return;
+  const row = makeTransRow(text);
+  // 紧跟作者行插入；没有作者行就插在 h1 之后。顺序靠 CSS 的 order 兜底。
+  const artist = card.querySelector(':scope > .artist-list');
+  const anchor = artist ?? h1;
+  anchor.insertAdjacentElement('afterend', row);
+}
+
 function putTrans(host: HTMLElement, text: string): void {
-  if (hasTrans(host) || !host.isConnected) return;
+  if (!host.isConnected) return;
+  if (isListTitle(host)) {
+    insertListTrans(host, text);
+    return;
+  }
+  if (hasTrans(host)) return;
   host.appendChild(makeTransNode(text));
 }
 
