@@ -165,7 +165,13 @@ html.he-compact-nav .navbar .header-table #query-input{flex:1 1 auto;min-width:0
    2) 给 .icon-bar 设 margin:0 → 三条线叠成一条；
    3) 给容器设 display:flex + column + gap → 容器宽度从原版 38px 塌成 18px。
    所以这里只动 flex/order/margin-left:auto，其余交给站点原版 CSS。 */
-html.he-compact-nav .navbar .drop-button{flex:0 0 auto;float:none !important;order:3;margin-left:auto}
+/* ☰ 定位到最右（order:3）。只改定位，尺寸与画法全交回站点。
+   ⚠️ 但它自带 margin:5px 5px 0 0（上 5、右 5、下 0、左 0）—— 底部没有 margin 平衡，
+   放进 flex 居中的顶栏后，盒子在 40px 色块里就是「上 9 / 下 4」，视觉上明显偏下
+   （实测 dropTop=9、dropBot=4，相差 5px，正是这个 margin-bottom:0）。
+   站点原本是 float 布局不需要让它垂直居中，所以这条 margin 在那边不出问题。
+   这里把 bottom 补成 5px，与 margin-top 对称，盒子才在色块里真正居中。 */
+html.he-compact-nav .navbar .drop-button{flex:0 0 auto;float:none !important;order:3;margin-left:auto;margin-bottom:5px}
 /* 搜索按钮尽量紧凑（用户要求），把宽度让给输入框。
    站点原版：14px 字号 + 0 8px 内边距 → 65px 宽。
    这里降到 11px 字号 + 0 3px 内边距 → 约 30px，再多就挤字了（"搜索"两字 22px + 边框）。
