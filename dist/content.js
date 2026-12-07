@@ -1132,7 +1132,7 @@ html.he-compact-nav .navbar .drop-button{display:block;float:right}
 /* \u7EDF\u4E00\u95F4\u8DDD\uFF1Av0.9.4 \u8D77\u9876\u680F\u6240\u6709\u6A2A\u5411\u95F4\u9699\u56FA\u5B9A\u4E3A 8px\uFF08--he-gap\uFF09\u3002
    \u6539\u524D\u5B9E\u6D4B\uFF1Alogo\u2192\u641C\u7D22\u533A 10\u3001\u8F93\u5165\u6846\u2192\u6309\u94AE 6\u3001\u6309\u94AE\u2192\u2630 6\u3001\u2630\u2192\u53F3\u8FB9\u6846 13\uFF0C\u56DB\u4E2A\u503C\u4E92\u4E0D\u76F8\u540C\u3002
    \u6539\u540E\uFF1A\u5DE6\u8FB9\u6846\u2192logo 8\u3001logo\u2192\u641C\u7D22\u533A 8\u3001\u8F93\u5165\u6846\u2192\u6309\u94AE 8\u3001\u6309\u94AE\u2192\u2630 8\u3001\u2630\u2192\u53F3\u8FB9\u6846 8\u3002 */
-html.he-compact-nav .navbar{--he-gap:16px;display:flex !important;flex-wrap:nowrap;align-items:center;height:40px !important;padding:0 var(--he-gap);box-sizing:border-box;gap:var(--he-gap)}
+html.he-compact-nav .navbar{--he-gap:10px;display:flex !important;flex-wrap:nowrap;align-items:center;height:40px !important;padding:0 var(--he-gap);box-sizing:border-box;gap:var(--he-gap)}
 /* logo \u5C45\u5DE6\uFF1A\u7AD9\u70B9\u81EA\u5E26 margin:6px 17px\uFF0C\u6536\u62E2\u6001\u6E05\u6389\u5DE6\u53F3 margin \u8BA9\u95F4\u8DDD\u5B8C\u5168\u7531 flex gap \u51B3\u5B9A\u3002 */
 html.he-compact-nav .navbar #logo{flex:0 0 auto;float:none !important;display:flex !important;align-items:center;order:1;margin:0 !important}
 /* \u641C\u7D22\u533A\u6392\u7B2C\u4E8C\uFF1A\u5403\u6389 logo \u4E0E \u2630 \u4E4B\u95F4\u7684\u5168\u90E8\u5269\u4F59\u5BBD\u5EA6\u3002

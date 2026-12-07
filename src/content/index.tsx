@@ -151,7 +151,7 @@ html.he-compact-nav .navbar .drop-button{display:block;float:right}
 /* 统一间距：v0.9.4 起顶栏所有横向间隙固定为 8px（--he-gap）。
    改前实测：logo→搜索区 10、输入框→按钮 6、按钮→☰ 6、☰→右边框 13，四个值互不相同。
    改后：左边框→logo 8、logo→搜索区 8、输入框→按钮 8、按钮→☰ 8、☰→右边框 8。 */
-html.he-compact-nav .navbar{--he-gap:16px;display:flex !important;flex-wrap:nowrap;align-items:center;height:40px !important;padding:0 var(--he-gap);box-sizing:border-box;gap:var(--he-gap)}
+html.he-compact-nav .navbar{--he-gap:10px;display:flex !important;flex-wrap:nowrap;align-items:center;height:40px !important;padding:0 var(--he-gap);box-sizing:border-box;gap:var(--he-gap)}
 /* logo 居左：站点自带 margin:6px 17px，收拢态清掉左右 margin 让间距完全由 flex gap 决定。 */
 html.he-compact-nav .navbar #logo{flex:0 0 auto;float:none !important;display:flex !important;align-items:center;order:1;margin:0 !important}
 /* 搜索区排第二：吃掉 logo 与 ☰ 之间的全部剩余宽度。
