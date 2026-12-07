@@ -148,17 +148,32 @@ html.he-compact-nav .navbar .drop-button{display:block;float:right}
 
    实现要点：.navbar 保持站点原 height:40px，只把它变成 flex 行；
    色块不会被撑高，因为三个子项都固定在 28px 内、且 flex-wrap:nowrap。 */
-html.he-compact-nav .navbar{display:flex !important;flex-wrap:nowrap;align-items:center;height:40px !important;padding:0 8px;box-sizing:border-box;gap:6px}
-/* logo 居左：站点自带 margin:6px 17px，收拢态保留它（原版就是这段留白），只保证不被 flex 拉伸。 */
-html.he-compact-nav .navbar #logo{flex:0 0 auto;float:none !important;display:flex !important;align-items:center;order:1;margin:0 4px 0 0 !important}
-/* 搜索区排第二：吃掉 logo 与 ☰ 之间的全部剩余宽度。 */
-html.he-compact-nav .navbar .header-table{flex:1 1 auto;order:2;float:none !important;clear:none !important;display:flex !important;align-items:center;gap:6px;width:auto;min-width:0;margin:0;padding:0;box-sizing:border-box}
+/* 统一间距：v0.9.4 起顶栏所有横向间隙固定为 8px（--he-gap）。
+   改前实测：logo→搜索区 10、输入框→按钮 6、按钮→☰ 6、☰→右边框 13，四个值互不相同。
+   改后：左边框→logo 8、logo→搜索区 8、输入框→按钮 8、按钮→☰ 8、☰→右边框 8。 */
+html.he-compact-nav .navbar{--he-gap:16px;display:flex !important;flex-wrap:nowrap;align-items:center;height:40px !important;padding:0 var(--he-gap);box-sizing:border-box;gap:var(--he-gap)}
+/* logo 居左：站点自带 margin:6px 17px，收拢态清掉左右 margin 让间距完全由 flex gap 决定。 */
+html.he-compact-nav .navbar #logo{flex:0 0 auto;float:none !important;display:flex !important;align-items:center;order:1;margin:0 !important}
+/* 搜索区排第二：吃掉 logo 与 ☰ 之间的全部剩余宽度。
+   v0.9.4：它现在不只是布局容器，而是搜索框与按钮**共用的那个深色胶囊** ——
+   输入框和按钮都去掉自己的背景/边框，由它统一提供深底与圆角，两者之间 0 间隙，
+   视觉上就是一个整体（用户要求「融入到一个容器」）。 */
+/* 胶囊容器：深底 + 圆角，输入框与按钮都透明地待在里面。
+   用 outline 而不是 border 描边 —— border 会让盒子比 ☰ 宽 2px，
+   实测胶囊→☰ 的间隙变成 17 而不是 16（多出来的正是这 1px 边框）。
+   这里改 box-shadow 内描边，盒模型宽度与 ☰ 完全一致，gap 才是精确的 16。 */
+html.he-compact-nav .navbar .header-table{flex:1 1 auto;order:2;float:none !important;clear:none !important;display:flex !important;align-items:stretch;gap:0;width:auto;min-width:0;height:28px;margin:0;padding:0;box-sizing:border-box;background:#29313d;border:0;border-radius:3px;overflow:hidden;box-shadow:inset 0 0 0 1px #29313d}
 /* 搜索区占满 logo 与 ☰ 之间的**全部**宽度（用户要求：给输入框尽可能大的显示区）。
    实现：.header-table 已经是 flex:1 吃掉剩余空间，输入框在它内部再 flex:1，
    按钮 flex:none 按自身最小宽度贴右 —— 这样按钮越紧凑，输入框自动越宽，
    不需要再算 vw 或百分比（之前用 60vw 固定宽度，缩按钮不会让输入框变宽）。 */
 html.he-compact-nav .navbar .header-table .search-input{display:block;flex:1 1 auto;min-width:0;width:auto;box-sizing:border-box}
-html.he-compact-nav .navbar .header-table #query-input{flex:1 1 auto;min-width:0;width:100% !important;height:28px;box-sizing:border-box}
+/* 输入框与按钮的高度都钉成 28px，与 ☰ 的盒子同高（用户要求三者高度一致）。
+   line-height 同步成 26px（28 − 上下边框各 1px），否则站点原 line-height 会让文字偏上。 */
+/* 输入框在容器内：去掉自己的背景与边框，只留文字，融进外层深色胶囊。 */
+/* 站点的 search.css 给 #query-input 钉了固定 height 与 line-height，普通声明压不住，
+   这里必须 !important；align-self:stretch + height:auto 让它填满胶囊内部。 */
+html.he-compact-nav .navbar .header-table #query-input{display:block !important;flex:1 1 auto;min-width:0;width:100% !important;height:auto !important;min-height:0 !important;max-height:none !important;align-self:stretch;line-height:26px !important;box-sizing:border-box;background:transparent !important;border:0 !important;border-radius:0;padding:0 0 0 10px !important;margin:0 !important;box-shadow:none !important}
 /* ☰ 定位到最右（order:3），**完全不改它的尺寸与内部画法**。
    实测教训（v0.9.0/v0.9.1 两次踩坑）：
    1) 给 .icon-bar 设 height → 三条线各自撑成实心方块，整个按钮变成白块；
@@ -171,13 +186,19 @@ html.he-compact-nav .navbar .header-table #query-input{flex:1 1 auto;min-width:0
    （实测 dropTop=9、dropBot=4，相差 5px，正是这个 margin-bottom:0）。
    站点原本是 float 布局不需要让它垂直居中，所以这条 margin 在那边不出问题。
    这里把 bottom 补成 5px，与 margin-top 对称，盒子才在色块里真正居中。 */
-html.he-compact-nav .navbar .drop-button{flex:0 0 auto;float:none !important;order:3;margin-left:auto;margin-bottom:5px}
-/* 搜索按钮尽量紧凑（用户要求），把宽度让给输入框。
-   站点原版：14px 字号 + 0 8px 内边距 → 65px 宽。
-   这里降到 11px 字号 + 0 3px 内边距 → 约 30px，再多就挤字了（"搜索"两字 22px + 边框）。
+/* margin-right 归零：否则它自带的 margin-right:5px 会和 navbar 的 padding-right 叠加，
+   实测 ☰→右边框变成 13px，而输入框→按钮只有 6px，四个间隙互不相同。
+   margin-bottom 仍补 5px 与 margin-top 对称，保证垂直居中。 */
+html.he-compact-nav .navbar .drop-button{flex:0 0 auto;float:none !important;order:3;margin:5px 0 5px auto}
+/* 搜索按钮：文字「搜索」换成放大镜图标（用户提供的 SVG），做成方形图标按钮。
+   原来它靠 11px 字号的「搜索」二字撑出 30px；换成图标后宽度由 SVG 决定，
+   这里钉成 28×28 的正方形，与输入框、☰ 三者同高（用户要求高度一致）。
    注意它本来是 .header-table（display:table）的 table-cell，宽度由内容算出、flex 压不下去，
-   必须改成 display:block 才会按 padding 收缩。 */
-html.he-compact-nav .navbar .header-table #search-button{flex:0 0 auto;display:block;margin-left:0;height:28px;width:auto;min-width:0;padding:0 3px;box-sizing:border-box;white-space:nowrap;font-size:11px;line-height:26px;border-width:1px;letter-spacing:0;text-align:center}
+   必须改成 display:block 才会按固定尺寸收缩。 */
+/* 按钮也去掉自身背景与边框，作为胶囊右端的图标区。 */
+html.he-compact-nav .navbar .header-table #search-button{flex:0 0 auto;display:flex;align-items:center;justify-content:center;align-self:stretch;margin:0;height:auto;width:32px;min-width:32px;padding:0;box-sizing:border-box;border:0 !important;background:transparent !important;border-radius:0;letter-spacing:0;border-left:1px solid rgba(255,255,255,.16) !important}
+/* 图标本体：白底按钮配深色图标；深色块变体下由下面的规则反色成白图标。 */
+html.he-compact-nav .navbar .header-table #search-button .he-search-icon{display:block;width:15px;height:15px;fill:currentColor;color:#F5F5F5;pointer-events:none}
 /* 收拢态 nav 仍要能下拉（点 ☰ 展开），但不能把顶栏挤成两行 —— 定位到色块下方浮动。 */
 html.he-compact-nav .navbar nav.active{position:absolute !important;top:100% !important;left:0 !important;right:0 !important}
 /* 导航并入面板（ui.navMerge）：收拢态 nav 整块隐掉 —— 四个导航链接已经搬到侧栏，
@@ -193,6 +214,15 @@ html.he-nav-merged .navbar .drop-button{cursor:pointer}
 .navbar .header-table #query-input,.navbar .header-table #search-button{background:#fff;border:1px solid #cfd6e2;border-radius:2px;color:#30425f}
 .navbar .header-table #query-input::placeholder{color:#8a94a6}
 .navbar .header-table #query-input:focus{outline:none;border-color:#53617b}
+/* 收拢态（手机）改成**深色块**（v0.9.4，用户选定）：输入框与搜索按钮跟 ☰ 用同一个深底，
+   三者都是 28px 高、同色实心，视觉高度才真正一致。
+   之前是白底细边框，虽然高度同为 28px，但深色实心块在白框旁边会显得更矮。 */
+/* 深色胶囊里只调文字色与 placeholder；背景由 .header-table 统一提供，
+   输入框/按钮自身保持 transparent（上面已设），否则会在胶囊里叠出两块色差。 */
+html.he-compact-nav .navbar .header-table #query-input{color:#eef2f7}
+html.he-compact-nav .navbar .header-table #query-input::placeholder{color:#9aa7b8}
+/* 聚焦时不换背景，只把胶囊描边提亮 —— 输入框自身没有边框可改。 */
+html.he-compact-nav .navbar .header-table:focus-within{box-shadow:inset 0 0 0 1px #7b8aa0}
 /* 译文放进标题内部，跟随标题的字色与内边距，只缩小字号 */
 .he-tr-title{display:block;margin:1px 0 0;font-size:.72em;line-height:1.45;font-weight:400;opacity:.92;text-transform:none;letter-spacing:0;white-space:normal;word-break:break-word}
 /* 下载按钮：原站是 <a id="dl-button"><h1>Download</h1></a>，只改文案不动结构 */
@@ -414,12 +444,44 @@ function isDetailPage(): boolean {
   return /-\d+\.html$/.test(location.pathname);
 }
 
+/**
+ * 搜索按钮的图标（用户提供的 SVG，放大镜）。
+ * 站点原版按钮里是「搜索 / Search」两个字；收拢态把它换成图标，按钮就能压成 28×28 的正方形，
+ * 与输入框、☰ 三者同宽高同底色，视觉高度完全一致。
+ * 用 innerHTML 注入而不是外部文件：content script 里引用 chrome-extension:// 资源还要额外 web_accessible_resources，
+ * 图标只有一个、路径也就几百字节，内联最省事。
+ */
+const SEARCH_ICON_SVG =
+  '<svg class="he-search-icon" viewBox="0 0 1029 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+  '<path d="M942.616856 1024c-21.994245 0-43.986785-8.393708-60.775908-25.182831L623.876019 740.939247c-33.578245-33.494649-33.578245-87.97357 0-121.551815 33.579951-33.579951 87.97357-33.579951 121.553521 0l257.961518 257.877922c33.578245 33.492943 33.578245 87.97357 0 121.551815C986.603641 1015.606292 964.609396 1024 942.616856 1024z" fill="currentColor"></path>' +
+  '<path d="M429.797105 859.971244c-236.975541 0-429.797105-192.819858-429.797105-429.83805 0-236.975541 192.819858-429.75616 429.797105-429.75616S859.594209 193.157654 859.594209 430.133194C859.594209 667.151386 666.772645 859.971244 429.797105 859.971244zM429.797105 172.296218c-142.203408 0-257.877922 115.676219-257.877922 257.836977 0 142.159051 115.676219 257.920573 257.877922 257.920573s257.877922-115.761521 257.877922-257.920573C687.675026 287.972437 571.998807 172.296218 429.797105 172.296218z" fill="currentColor"></path>' +
+  '</svg>';
+
+/** 收拢态把搜索按钮的「搜索 / Search」文字换成放大镜图标；宽屏恢复原文字。 */
+function applySearchIcon(): void {
+  const btn = document.querySelector<HTMLElement>('.navbar .header-table #search-button');
+  if (!btn) return;
+  const compact = window.innerWidth < NAV_COMPACT_MAX;
+  const hasIcon = !!btn.querySelector('.he-search-icon');
+  if (compact && !hasIcon) {
+    // 原文案存起来，宽屏时还原（站点可能是「搜索」或「Search」，不写死）
+    btn.dataset.heOrigText = (btn.textContent ?? '').trim();
+    btn.innerHTML = SEARCH_ICON_SVG;
+  } else if (!compact && hasIcon) {
+    btn.textContent = btn.dataset.heOrigText || 'Search';
+    delete btn.dataset.heOrigText;
+  }
+}
+
 function injectButton(): void {
   // 收拢态（< NAV_COMPACT_MAX）nav 是隐藏的，按钮必须挂在 .drop-button 后面才不会跟着消失；
   // 用同一个断点判断，避免 900px 时按钮被塞进 display:none 的 nav 里。
   const mobile = window.innerWidth < NAV_COMPACT_MAX;
   const navUl = document.querySelector('.navbar nav > ul');
   const drop = document.querySelector<HTMLElement>('.navbar .drop-button');
+
+  // 搜索按钮的图标：每次注入都对齐一次当前断点（宽屏还原文字、收拢态换图标）
+  applySearchIcon();
 
   if (mobile && !drop) return;
   if (!mobile && !navUl) return;
