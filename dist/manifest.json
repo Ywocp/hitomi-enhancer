@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hitomi 增强",
-  "version": "0.9.21",
+  "version": "0.9.24",
   "description": "页内常驻侧栏、筛选高亮、ZIP 批量下载与翻译",
   "minimum_chrome_version": "114",
   "icons": {
@@ -20,7 +20,10 @@
     "alarms",
     "contextMenus"
   ],
-  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
   "options_ui": {
     "page": "options.html",
     "open_in_tab": true
@@ -49,8 +52,13 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["worker.html", "worker.js"],
-      "matches": ["*://*.hitomi.la/*"]
+      "resources": [
+        "worker.html",
+        "worker.js"
+      ],
+      "matches": [
+        "*://*.hitomi.la/*"
+      ]
     }
   ],
   "background": {
@@ -59,27 +67,44 @@
   },
   "content_scripts": [
     {
-      "matches": ["*://*.hitomi.la/*"],
-      "js": ["content.js"],
+      "matches": [
+        "*://*.hitomi.la/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_end",
       "all_frames": true
     },
     {
-      "matches": ["*://*.hitomi.la/*"],
-      "js": ["guard.js"],
+      "matches": [
+        "*://*.hitomi.la/*"
+      ],
+      "js": [
+        "guard.js"
+      ],
       "run_at": "document_start",
       "all_frames": true
     },
     {
-      "matches": ["*://*.hitomi.la/*"],
-      "js": ["probe.js"],
+      "matches": [
+        "*://*.hitomi.la/*"
+      ],
+      "js": [
+        "probe.js"
+      ],
       "run_at": "document_start",
       "all_frames": true,
       "world": "MAIN"
     },
     {
-      "matches": ["*://www.dlsite.com/*", "*://www.dmm.co.jp/*"],
-      "js": ["bridge.js"],
+      "matches": [
+        "*://www.dlsite.com/*",
+        "*://www.dmm.co.jp/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
       "run_at": "document_idle",
       "all_frames": false
     }
