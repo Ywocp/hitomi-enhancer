@@ -268,3 +268,11 @@ button.danger:hover:not(:disabled) {
   word-break: break-all;
   user-select: all;
 }
+
+/* Standalone options page follows the same schedule as the page. */
+:root.he-dark { color-scheme:dark; --he-text:#e3eaf3; --he-sub:#abb9cb; --he-border:#4b5b70; --he-bg:#1b2532; --he-soft:#253243; --he-ok:#8bc9a5; --he-ok-bg:#254437; --he-warn:#ffb2b2; --he-warn-bg:#4a292e; }
+:root.he-dark body { background:#10151d; }
+:root.he-dark .row > input, :root.he-dark .row > select, :root.he-dark button:not(.primary) { background:#253243; color:#e3eaf3; }
+:root.he-dark button:not(.primary):hover:not(:disabled) { background:#344459; }
+:root.he-dark .radios label.on { background:#334358; border-color:#7797bd; }
+:root.he-dark .msg.info { background:#29394e; color:#d6e5f7; }

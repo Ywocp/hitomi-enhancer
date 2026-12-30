@@ -3,6 +3,7 @@
 import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { loadSettings, normalizeSettings, saveSettings } from '../shared/settings';
+import { watchTheme } from '../shared/theme';
 import { CHANNEL, DEFAULT_SETTINGS, TOOLBAR_TOGGLES, type Settings } from '../shared/types';
 
 /** popup 里能看到的「当前页」信息；没有 hitomi 标签时为 null */
@@ -31,19 +32,39 @@ export function App() {
   const [busy, setBusy] = useState('');
 
   useEffect(() => {
+    let mounted = true;
+    let revision = 0;
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area !== 'local' || !changes.settings) return;
+      revision++;
+      setS(normalizeSettings(changes.settings.newValue));
+    };
+    chrome.storage.onChanged.addListener(onChanged);
+    const startRevision = revision;
     void (async () => {
       const cur = await loadSettings();
-      setS(cur);
+      if (!mounted) return;
+      if (revision === startRevision) setS(cur);
       setReady(true);
       try {
         const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
         const url = active?.url ?? '';
-        setTab({ id: active?.id, url, isHitomi: isHitomiUrl(url) });
+        if (mounted) setTab({ id: active?.id, url, isHitomi: isHitomiUrl(url) });
       } catch {
         /* 拿不到标签信息不影响开关 */
       }
     })();
+    return () => {
+      mounted = false;
+      chrome.storage.onChanged.removeListener(onChanged);
+    };
   }, []);
+
+  useEffect(() => {
+    const theme = s.enabled ? s.ui.theme : { ...s.ui.theme, mode: 'light' as const };
+    const watcher = watchTheme(theme, (dark) => document.documentElement.classList.toggle('he-dark', dark));
+    return () => watcher.dispose();
+  }, [s.enabled, s.ui.theme.mode, s.ui.theme.start, s.ui.theme.end]);
 
   // 写设置。走 saveSettings（整对象写回 monaco settings 键）而不是 `patch`：content 侧的 `storage.onChanged` 只认 `changes.settings`，
   // 整对象写回能保证它一定收到一次，也就一定重跑 runAll() / teardownExtension()。

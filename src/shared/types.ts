@@ -1,3 +1,5 @@
+import { DEFAULT_THEME, type ThemeSettings } from './theme';
+
 /** content 与 MAIN world 探针之间的通道名 */
 export const CHANNEL = 'hitomi-enhancer';
 
@@ -14,7 +16,9 @@ export interface DownloadFile {
 export interface GalleryData {
   galleryid: number;
   title: string;
+  originalTitle?: string;
   artists: string[];
+  groups?: string[];
   /** hitomi 的语言 tag（galleryinfo.language），英文小写名如 japanese / chinese / not-applicable。
    *  图片翻译靠它决定 from 参数 —— vivo 传错语种会把原文原样返回（见 shared/langmap.ts）。
    *  老版本探针不带这个字段，所以是可选的。 */
@@ -79,6 +83,8 @@ export interface PageTag {
   kind: string;
   /** 在本页出现的次数（列表页用于排序，详情页恒为 1） */
   count: number;
+  /** 当前详情作品本身的画师或社团（不含相关作品）。 */
+  currentCredit?: boolean;
 }
 
 /** hitomi 的 6 种作品类型，对应列表项 class */
@@ -169,8 +175,7 @@ export interface Settings {
   enhance: {
     expandTags: boolean;
     showPages: boolean;
-    // 列表页「点画廊」是否在新标签页打开 —— 封面与标题都算。
-    // 与已删除的 previewNewTab 的关系：那个只管封面一个 <a>，标题那个 <a> 自己不带 class （lillie 挂在父级 h1 上），选择器一直没命中过，等于半残。
+    // 列表封面与标题以画廊详情弹窗打开；保留旧字段名兼容配置与云同步。
     openGalleryInNewTab: boolean;
     pageJump: boolean;
     /** 无缝加载：滚到列表底部自动抓下一页并追加卡片，取代旧的滚轮快滑翻页 */
@@ -243,6 +248,8 @@ export interface Settings {
     shortcuts: boolean;
   };
   ui: {
+    /** 页面与扩展面板的外观模式和本地定时区间。 */
+    theme: ThemeSettings;
     /** 桌面常驻侧栏默认展开 */
     sidebarOpen: boolean;
     /** 收拢态把顶栏的 languages / tags / artists / characters 并入面板。站点只在 768px 以下收拢，769–1060 是死区 */
@@ -323,7 +330,7 @@ export const DEFAULT_SETTINGS: Settings = {
     subsUpdatedAt: 0,
   },
   reader: { mode: 'scroll', fit: 'page', preload: 10, shortcuts: true },
-  ui: { sidebarOpen: true, navMerge: true, showHints: true },
+  ui: { sidebarOpen: true, navMerge: true, showHints: true, theme: { ...DEFAULT_THEME } },
   toolbar: { quick: ['adblock', 'translateUi', 'translateTags', 'seamless', 'readerOverlay'] },
   bridge: { enabled: true, inject: 'detail', autoJump: false, language: 'chinese' },
 };
@@ -415,6 +422,8 @@ export const TOOLBAR_TOGGLES: ToolbarToggle[] = [
 export const DL_JOB_PREFIX = 'dl:job:';
 /** 任务历史（数组，最多 settings.download.historyLimit 条） */
 export const DL_HISTORY_KEY = 'dl:history';
+/** 最近一次下载任务的有界诊断事件，供用户导出排查。 */
+export const DL_DEBUG_KEY = 'dl:debug:last';
 /** EhTagTranslation 离线词库缓存 */
 export const EHTAG_KEY = 'ehtag:dict';
 /** 广告订阅清单解析结果缓存 */
@@ -471,16 +480,23 @@ export interface DictPayload {
 
 export interface DownloadProgress {
   type: 'hitomi-enhancer:progress';
+  galleryid?: number;
   total: number;
   done: number;
   failed: number;
   active: boolean;
+  /** 已进入成功或最终失败状态的唯一页数，用于单调进度条。 */
+  settled?: number;
   cancelled?: boolean;
   /** 当前生效并发（自适应后） */
   effectiveConcurrency?: number;
   lastError?: string;
-  /** zip 模式：取图中 fetching → 打包中 zipping */
-  phase?: 'fetching' | 'zipping';
+  bytesFetched?: number;
+  attemptsTotal?: number;
+  startedAt?: number;
+  /** ZIP 已生成并提交给浏览器后，等待浏览器保存。 */
+  phase?: 'fetching' | 'zipping' | 'awaiting-save';
+  archiveSaveFailed?: boolean;
 }
 
 export interface GalleryResponse {

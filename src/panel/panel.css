@@ -834,3 +834,35 @@ input:focus {
   border-color: #454c58;
   background: #5b6472;
 }
+
+/* Schedule inputs and dark palette; scoped to the extension's Shadow DOM host. */
+.time-field{width:112px;max-width:48%;padding:4px 7px;border:1px solid #bbb;border-radius:2px;background:#fff;color:#333;font:12px Arial,Helvetica,sans-serif}
+:host([data-he-theme="dark"]) .panel { background:#151c27; color:#e3eaf3; color-scheme:dark; }
+:host([data-he-theme="dark"]) .panel.embedded { border-color:#3b495d; box-shadow:0 0 14px #080b10; }
+:host([data-he-theme="dark"]) .panel.drawer { border-color:#3b495d; box-shadow:0 6px 22px rgba(0,0,0,.5); }
+:host([data-he-theme="dark"]) :is(.hd,.tabs) { background:#1c2634; border-color:#3b495d; }
+:host([data-he-theme="dark"]) :is(.hd h2,.lbl,.sec,.hist .t) { color:#e3eaf3; border-color:#39485b; }
+:host([data-he-theme="dark"]) :is(.meta,.sec em,.hint,.dash,.num em,.taggroup-hd,.chipgroup > .taggroup-hd,.hist .m) { color:#aab8ca; }
+:host([data-he-theme="dark"]) :is(.stat,.tagzone,.addbox) { background:#202b39; color:#e3eaf3; border-color:#46566b; }
+:host([data-he-theme="dark"]) :is(.search,.num input,.time-field,textarea) { background:#253243; color:#eef4fa; border-color:#52647a; }
+:host([data-he-theme="dark"]) :is(.search,.num input,.time-field,textarea):focus { outline-color:#91b5dc; border-color:#91b5dc; }
+:host([data-he-theme="dark"]) :is(.tab:not(.on),.mini:not(.on),.seg button:not(.on),.chip:not(.on),.sitenav-link,.master:not(.on):not(.off)) { background:#253243; color:#d7e1ef; border-color:#52647a; }
+:host([data-he-theme="dark"]) :is(.tab:not(.on),.mini:not(.on),.seg button:not(.on),.chip:not(.on),.sitenav-link):hover { background:#334358; }
+:host([data-he-theme="dark"]) :is(.tab.on,.seg button.on,.mini.on) { background:#58769b; border-color:#7797bd; color:#fff; }
+:host([data-he-theme="dark"]) .sw i { background:#586779; }
+:host([data-he-theme="dark"]) .sw input:checked + i { background:#719bc7; }
+:host([data-he-theme="dark"]) :is(.more,.x) { color:#bcd1e9; }
+:host([data-he-theme="dark"]) .x:hover { background:#334358; color:#fff; }
+:host([data-he-theme="dark"]) .hint code { background:#273446; color:#d7e1ef; border-color:#52647a; }
+:host([data-he-theme="dark"]) :is(.hint.err,.mini.danger) { color:#ffa9a9; }
+:host([data-he-theme="dark"]) .resetwarn { background:#4c292e; color:#ffd4d4; border-color:#94535a; }
+:host([data-he-theme="dark"]) .resetwarn b { color:#ffd4d4; }
+:host([data-he-theme="dark"]) .bar { background:#3d4a5b; }
+:host([data-he-theme="dark"]) .bar > i { background:#82a7d1; }
+:host([data-he-theme="dark"]) .tagzone.drop { background:#334358; }
+:host([data-he-theme="dark"]) .tagzone.drop.fav { background:#264639; }
+:host([data-he-theme="dark"]) .tagzone.drop.dis { background:#4b3034; }
+:host([data-he-theme="dark"]) .tagzone.drop.blk { background:#383f4c; }
+:host([data-he-theme="dark"]) .tagzone .lbl em { background:#39485b; color:#e0e8f2; }
+:host([data-he-theme="dark"]) .addmask { background:rgba(0,0,0,.62); }
+:host([data-he-theme="dark"]) .hist li { border-color:#39485b; }

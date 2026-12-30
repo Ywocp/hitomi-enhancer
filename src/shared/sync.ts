@@ -108,6 +108,9 @@ export const SYNC_SETTING_PATHS = [
   'reader.preload',
   'reader.shortcuts',
   'ui.sidebarOpen',
+  'ui.theme.mode',
+  'ui.theme.start',
+  'ui.theme.end',
 ] as const;
 
 export type SyncSettingPath = (typeof SYNC_SETTING_PATHS)[number];

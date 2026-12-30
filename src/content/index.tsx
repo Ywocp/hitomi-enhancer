@@ -1,6 +1,12 @@
 import { render } from 'preact';
 import { App } from '../panel/App';
 import css from '../panel/panel.css';
+import darkPageCss from './dark.css';
+import galleryAppearanceCss from './gallery-appearance.css';
+import { configureGalleryPreview } from './gallery-preview';
+import { configureSearchSuggestions } from './search-suggest';
+import { previewParentWorkerId } from './preview-frame';
+import { watchTheme, type ThemeWatcher } from '../shared/theme';
 import {
   applyFilter,
   applyHighlight,
@@ -13,7 +19,7 @@ import {
   removePageCss,
 } from './filter';
 import { applyEnhance, applyDetailPages, resetEnhance, resetPages, setCharsRefresh } from './enhance';
-import { applyTranslations, restoreTranslations, tagKindOf, tagLabelOf, tagPathOf } from './translate';
+import { applyTranslations, restoreTranslations, setTagRefreshListener, tagKindOf, tagLabelOf, tagPathOf } from './translate';
 import { setSearchIds, setSeamless } from './seamless';
 import { hookReadOnline, primeReaderHook, setGalleryGetter } from './reader';
 import { warmGallery } from './preload';
@@ -29,6 +35,7 @@ import {
   type Settings,
 } from '../shared/types';
 
+const PREVIEW_PARENT_WORKER_ID = previewParentWorkerId();
 const SIDEBAR_ID = 'hitomi-enhancer-sidebar';
 const BTN_ID = 'hitomi-enh-btn';
 const PAGE_STYLE_ID = 'hitomi-enhancer-page-css';
@@ -41,6 +48,7 @@ const NAV_COMPACT_MAX = 960;
 let settings: Settings = structuredClone(DEFAULT_SETTINGS);
 let gallery: GalleryData | null = null;
 let progress: DownloadProgress | null = null;
+let progressRevision = 0;
 let stats: PageStats = { total: 0, visible: 0, types: {}, languages: {} };
 let lastAllHidden = false;
 
@@ -51,18 +59,113 @@ let anchorPos = { top: 0, left: 0 };
 let cachedWindowId: number | null = null;
 /** 面板「页面标签栏」的数据源：每轮 runAll 从 DOM 重算，面板只读 */
 let pageTags: PageTag[] = [];
+
+interface PreviewContext {
+  gallery: GalleryData | null;
+  stats: PageStats;
+  pageTags: PageTag[];
+}
+let previewFrame: HTMLIFrameElement | null = null;
+let previewContext: PreviewContext | null = null;
+let previewViewRevision = 0;
+let previewPublishPending = false;
+
+/** The original page keeps the single panel; the preview reports its own active page data. */
+function publishPreviewContext(): void {
+  if (!PREVIEW_PARENT_WORKER_ID || previewPublishPending) return;
+  previewPublishPending = true;
+  queueMicrotask(() => {
+    previewPublishPending = false;
+    if (!previewParentWorkerId()) return; // The iframe may already have been removed.
+    window.parent.postMessage({
+      channel: CHANNEL,
+      type: 'hitomi-enhancer:preview-context',
+      context: { gallery, stats, pageTags },
+    }, location.origin);
+  });
+}
+
+function requestPreviewAction(type: 'hitomi-enhancer:preview-query' | 'hitomi-enhancer:preview-download'): void {
+  previewFrame?.contentWindow?.postMessage({ channel: CHANNEL, type }, location.origin);
+}
+
+function setActivePreviewFrame(frame: HTMLIFrameElement | null, reloaded = false): void {
+  if (frame !== previewFrame || reloaded) {
+    previewFrame = frame;
+    previewContext = null; // Never show a previous gallery while this frame loads or fails.
+    previewViewRevision++;
+    paint();
+  }
+  if (frame && reloaded) requestPreviewAction('hitomi-enhancer:preview-query');
+}
 /** 顶栏导航项（languages / tags / artists / series / characters…）。收拢态（< NAV_COMPACT_MAX）站点把整个 nav 藏进 ☰ 下拉。 */
 let siteNav: { label: string; href: string }[] = [];
 const galleryWaiters: ((g: GalleryData) => void)[] = [];
 
+function refreshPageTagLabels(): void {
+  if (!settings.enabled) return;
+  pageTags = pageTags.map((t) => ({ ...t, label: tagLabelOf(t.slug, t.kind, settings.translate) }));
+  if (PREVIEW_PARENT_WORKER_ID || (isDesktop() ? settings.ui.sidebarOpen : drawerOpen)) paint();
+}
+setTagRefreshListener(refreshPageTagLabels);
+
 const isDesktop = (): boolean => window.innerWidth >= DESKTOP_MIN;
 const isReaderPage = (): boolean => /\/(reader|vreader)\//.test(location.pathname) || !!document.querySelector('#comicImages');
+
+let themeWatcher: ThemeWatcher | null = null;
+let darkActive = false;
+let themeInitialized = false;
+let themeTransitionTimer = 0;
+
+function syncTheme(): void {
+  const theme = settings.enabled ? settings.ui.theme : { ...settings.ui.theme, mode: 'light' as const };
+  const apply = (dark: boolean): void => {
+    const changed = darkActive !== dark;
+    const html = document.documentElement;
+    const animate = changed && themeInitialized && settings.enabled && !!document.getElementById(PAGE_STYLE_ID) &&
+      !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (changed) {
+      window.clearTimeout(themeTransitionTimer);
+      html.classList.toggle('he-theme-transition', animate);
+      // Commit the previous computed colors before changing the theme class.
+      if (animate) void html.offsetWidth;
+    }
+    darkActive = dark;
+    html.classList.toggle('he-dark', dark);
+    if (animate) themeTransitionTimer = window.setTimeout(() => html.classList.remove('he-theme-transition'), 220);
+    themeInitialized = true;
+    if (sidebarEl) sidebarEl.dataset.heTheme = dark ? 'dark' : 'light';
+    if (changed) paint();
+  };
+  if (themeWatcher) themeWatcher.update(theme);
+  else themeWatcher = watchTheme(theme, apply);
+}
 
 // ---------- 探针通信 ----------
 
 window.addEventListener('message', (e) => {
-  if (e.source !== window) return;
   const d = e.data;
+  if (PREVIEW_PARENT_WORKER_ID && e.source === window.parent && e.origin === location.origin &&
+      d?.channel === CHANNEL && previewParentWorkerId()) {
+    if (d.type === 'hitomi-enhancer:preview-query') publishPreviewContext();
+    if (d.type === 'hitomi-enhancer:preview-download') void startDownload();
+    return;
+  }
+  if (!PREVIEW_PARENT_WORKER_ID && previewFrame && e.source === previewFrame.contentWindow &&
+      e.origin === location.origin && d?.channel === CHANNEL && d.type === 'hitomi-enhancer:preview-context') {
+    const context = d.context as PreviewContext | undefined;
+    if (!context || !context.stats || !Array.isArray(context.pageTags)) return;
+    try {
+      const id = /-(\d+)\.html$/i.exec(previewFrame.contentWindow?.location.pathname ?? '')?.[1];
+      if (context.gallery && Number(id) !== context.gallery.galleryid) return;
+    } catch {
+      return;
+    }
+    previewContext = context;
+    paint();
+    return;
+  }
+  if (e.source !== window) return;
   // 搜索页的完整结果 id 列表（probe 从 MAIN world 的 window.results 转发）
   if (d?.channel === CHANNEL && d?.type === 'hitomi-enhancer:searchids') {
     setSearchIds(Array.isArray(d.ids) ? (d.ids as string[]) : []);
@@ -76,6 +179,7 @@ window.addEventListener('message', (e) => {
   hookReadOnline(settings.enhance.readerOverlay);
   // 详情页就开始预热头部几页，点封面进浮层时不用等网络
   if (settings.enabled) warmGallery(gallery, Math.min(12, settings.reader.preload + 3));
+  paint();
 });
 
 function requestGallery(timeout = 1500): Promise<GalleryData | null> {
@@ -119,7 +223,8 @@ html.he-fluid .navbar,html.he-fluid .container{max-width:none;width:auto}
    scrollHeight 80，.header-table 的 y=40）。也就是说「原版顶栏本来就没有包裹搜索框」。
    v0.7.0 用 flex 把它拉了进来，色块随之被撑到 82px，手机上一整块深蓝压住搜索框 —— 这是错的。
    所以这里保持 .navbar 的 block/40px 不动，只把 .header-table 显式 float 到下一行。 */
-html.he-compact-nav .navbar{max-width:none;width:auto;background-size:auto 100%;background-repeat:repeat-x}
+/* Only change layout here; the site's navbar image, size and repeat remain intact. */
+html.he-compact-nav .navbar{max-width:none;width:auto}
 /* 收拢态还必须解掉站点「@media (min-width:768px){.container{width:1060px}}」那把锁，
    否则 769–1060 之间容器仍是 1060，页面继续出横向滚动条。 */
 html.he-compact-nav .container{width:auto;max-width:none;margin:0}
@@ -168,6 +273,8 @@ html.he-compact-nav .navbar .header-table{flex:1 1 auto;order:2;float:none !impo
    按钮 flex:none 按自身最小宽度贴右 —— 这样按钮越紧凑，输入框自动越宽，
    不需要再算 vw 或百分比（之前用 60vw 固定宽度，缩按钮不会让输入框变宽）。 */
 html.he-compact-nav .navbar .header-table .search-input{display:block;flex:1 1 auto;min-width:0;width:auto;box-sizing:border-box}
+/* The native suggestions extend below the 28px capsule; only unclamp when a list is actually open. */
+html.he-compact-nav .navbar .header-table:has(.search-input.active #search-suggestions:not(:empty)){overflow:visible!important}
 /* 输入框与按钮的高度都钉成 28px，与 ☰ 的盒子同高（用户要求三者高度一致）。
    line-height 同步成 26px（28 − 上下边框各 1px），否则站点原 line-height 会让文字偏上。 */
 /* 输入框在容器内：去掉自己的背景与边框，只留文字，融进外层深色胶囊。 */
@@ -190,15 +297,14 @@ html.he-compact-nav .navbar .header-table #query-input{display:block !important;
    实测 ☰→右边框变成 13px，而输入框→按钮只有 6px，四个间隙互不相同。
    margin-bottom 仍补 5px 与 margin-top 对称，保证垂直居中。 */
 html.he-compact-nav .navbar .drop-button{flex:0 0 auto;float:none !important;order:3;margin:5px 0 5px auto}
-/* 搜索按钮：文字「搜索」换成放大镜图标（用户提供的 SVG），做成方形图标按钮。
-   原来它靠 11px 字号的「搜索」二字撑出 30px；换成图标后宽度由 SVG 决定，
-   这里钉成 28×28 的正方形，与输入框、☰ 三者同高（用户要求高度一致）。
-   注意它本来是 .header-table（display:table）的 table-cell，宽度由内容算出、flex 压不下去，
-   必须改成 display:block 才会按固定尺寸收缩。 */
-/* 按钮也去掉自身背景与边框，作为胶囊右端的图标区。 */
-html.he-compact-nav .navbar .header-table #search-button{flex:0 0 auto;display:flex;align-items:center;justify-content:center;align-self:stretch;margin:0;height:auto;width:32px;min-width:32px;padding:0;box-sizing:border-box;border:0 !important;background:transparent !important;border-radius:0;letter-spacing:0;border-left:1px solid rgba(255,255,255,.16) !important}
-/* 图标本体：白底按钮配深色图标；深色块变体下由下面的规则反色成白图标。 */
-html.he-compact-nav .navbar .header-table #search-button .he-search-icon{display:block;width:15px;height:15px;fill:currentColor;color:#F5F5F5;pointer-events:none}
+/* 保留原站按钮及其 click/Enter 搜索：仅隐藏站点写回的 Search 文本。
+   原站搜索时会临时写入 <em> 加载动画，空闲时再写回文字；不要再用 JS 覆盖按钮内容，
+   否则 MutationObserver 会把加载动画抢换成图标，或留下被截断的文字。 */
+html.he-compact-nav .navbar .header-table #search-button{position:relative;flex:0 0 auto;display:flex;align-items:center;justify-content:center;align-self:stretch;margin:0;height:auto;width:32px;min-width:32px;padding:0;box-sizing:border-box;border:0 !important;background:transparent !important;border-radius:0;letter-spacing:0;border-left:1px solid rgba(255,255,255,.16) !important;font-size:0 !important;color:#fff !important}
+/* 仅在原站没有显示加载动画时绘制放大镜；动画期间由原站 <em> 接管。 */
+html.he-compact-nav .navbar .header-table #search-button:not(:has(em))::before{content:'';display:block;width:12px;height:12px;box-sizing:border-box;border:2px solid currentColor;border-radius:50%;transform:translate(-1px,-1px)}
+html.he-compact-nav .navbar .header-table #search-button:not(:has(em))::after{content:'';position:absolute;left:calc(50% + 3px);top:calc(50% + 3px);width:6px;height:2px;background:currentColor;transform:rotate(45deg);transform-origin:left center}
+html.he-compact-nav .navbar .header-table #search-button>em{flex:0 0 auto;filter:brightness(0) invert(1)}
 /* 收拢态 nav 仍要能下拉（点 ☰ 展开），但不能把顶栏挤成两行 —— 定位到色块下方浮动。 */
 html.he-compact-nav .navbar nav.active{position:absolute !important;top:100% !important;left:0 !important;right:0 !important}
 /* 导航并入面板（ui.navMerge）：收拢态 nav 整块隐掉 —— 四个导航链接已经搬到侧栏，
@@ -223,8 +329,6 @@ html.he-compact-nav .navbar .header-table #query-input{color:#eef2f7}
 html.he-compact-nav .navbar .header-table #query-input::placeholder{color:#9aa7b8}
 /* 聚焦时不换背景，只把胶囊描边提亮 —— 输入框自身没有边框可改。 */
 html.he-compact-nav .navbar .header-table:focus-within{box-shadow:inset 0 0 0 1px #7b8aa0}
-/* 译文放进标题内部，跟随标题的字色与内边距，只缩小字号 */
-.he-tr-title{display:block;margin:1px 0 0;font-size:.72em;line-height:1.45;font-weight:400;opacity:.92;text-transform:none;letter-spacing:0;white-space:normal;word-break:break-word}
 /* 下载按钮：原站是 <a id="dl-button"><h1>Download</h1></a>，只改文案不动结构 */
 #dl-button{cursor:pointer;-webkit-user-select:none;user-select:none}
 /* 进度条：复刻原站 jQuery UI progressbar（#progressbar.progressbar({value:N})）的外观。
@@ -266,6 +370,8 @@ html.he-compact-nav .navbar .header-table:focus-within{box-shadow:inset 0 0 0 1p
 .he-more-btn:hover:not(:disabled){background:#29313e}
 .he-more-btn:disabled{background:#e8e8e8;border-color:#cfd6e2;color:#8a8a8a;cursor:default}
 .he-more-meta{display:block;margin-top:6px;color:#696969;font-size:12px;font-variant-numeric:tabular-nums}
+${darkPageCss}
+${galleryAppearanceCss}
 `;
   document.head.appendChild(style);
 }
@@ -289,6 +395,7 @@ function foreignSidebar(): HTMLElement | null {
 }
 
 function ensureSidebar(): void {
+  if (PREVIEW_PARENT_WORKER_ID) return;
   if (sidebarEl?.isConnected && mountEl) return;
 
   // 旧版本已经注入了同 id 的宿主：它的 Shadow DOM 是闭合给别人的，我们插进去只会变成
@@ -302,6 +409,7 @@ function ensureSidebar(): void {
 
   sidebarEl = document.createElement('aside');
   sidebarEl.id = SIDEBAR_ID;
+  sidebarEl.dataset.heTheme = darkActive ? 'dark' : 'light';
   document.body.appendChild(sidebarEl);
 
   const shadow = sidebarEl.attachShadow({ mode: 'open' });
@@ -356,6 +464,10 @@ function applyResponsiveLayout(): boolean {
 }
 
 function paint(): void {
+  if (PREVIEW_PARENT_WORKER_ID) {
+    publishPreviewContext();
+    return;
+  }
   if (!mountEl) return;
   const desktop = isDesktop();
   const visible = desktop ? settings.ui.sidebarOpen : drawerOpen;
@@ -367,9 +479,11 @@ function paint(): void {
   render(
     <App
       settings={settings}
-      stats={stats}
-      gallery={gallery}
-      pageTags={pageTags}
+      stats={previewFrame ? (previewContext?.stats ?? { total: 0, visible: 0, types: {}, languages: {} }) : stats}
+      gallery={previewFrame ? (previewContext?.gallery ?? null) : gallery}
+      pageTags={previewFrame ? (previewContext?.pageTags ?? []) : pageTags}
+      isDetail={!!previewFrame || isDetailPage()}
+      pageContextRevision={previewViewRevision}
       siteNav={siteNav}
       labelTag={(slug) => tagLabelOf(slug, 'tag', settings.translate)}
       tagPath={(slug) => tagPathOf(slug, settings.translate)}
@@ -379,6 +493,7 @@ function paint(): void {
       position={anchorPos}
       onPatch={(fn) => {
         settings = fn(settings);
+        syncTheme();
         void saveSettings(settings);
         applySidebarLayout();
         runAll();
@@ -386,13 +501,18 @@ function paint(): void {
       }}
       onReplace={(next) => {
         settings = next;
+        syncTheme();
         void saveSettings(settings);
         applySidebarLayout();
         runAll();
         paint();
       }}
-      onDownload={() => void startDownload()}
-      onCancel={() => void chrome.runtime.sendMessage({ type: 'hitomi-enhancer:cancel-download' }).catch(() => undefined)}
+      onDownload={() => {
+        if (previewFrame) requestPreviewAction('hitomi-enhancer:preview-download');
+        else void startDownload();
+      }}
+      onCancel={requestCancelDownload}
+      downloadWorkerId={DOWNLOAD_WORKER_ID}
       onClose={() => {
         if (desktop) {
           settings = { ...settings, ui: { ...settings.ui, sidebarOpen: false } };
@@ -427,7 +547,8 @@ function togglePanel(anchor: HTMLElement): void {
   applySidebarLayout();
   paint();
 
-  if (!gallery && isDetailPage()) {
+  if (previewFrame) requestPreviewAction('hitomi-enhancer:preview-query');
+  else if (!gallery && isDetailPage()) {
     void requestGallery().then(() => paint());
   }
 }
@@ -444,44 +565,13 @@ function isDetailPage(): boolean {
   return /-\d+\.html$/.test(location.pathname);
 }
 
-/**
- * 搜索按钮的图标（用户提供的 SVG，放大镜）。
- * 站点原版按钮里是「搜索 / Search」两个字；收拢态把它换成图标，按钮就能压成 28×28 的正方形，
- * 与输入框、☰ 三者同宽高同底色，视觉高度完全一致。
- * 用 innerHTML 注入而不是外部文件：content script 里引用 chrome-extension:// 资源还要额外 web_accessible_resources，
- * 图标只有一个、路径也就几百字节，内联最省事。
- */
-const SEARCH_ICON_SVG =
-  '<svg class="he-search-icon" viewBox="0 0 1029 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
-  '<path d="M942.616856 1024c-21.994245 0-43.986785-8.393708-60.775908-25.182831L623.876019 740.939247c-33.578245-33.494649-33.578245-87.97357 0-121.551815 33.579951-33.579951 87.97357-33.579951 121.553521 0l257.961518 257.877922c33.578245 33.492943 33.578245 87.97357 0 121.551815C986.603641 1015.606292 964.609396 1024 942.616856 1024z" fill="currentColor"></path>' +
-  '<path d="M429.797105 859.971244c-236.975541 0-429.797105-192.819858-429.797105-429.83805 0-236.975541 192.819858-429.75616 429.797105-429.75616S859.594209 193.157654 859.594209 430.133194C859.594209 667.151386 666.772645 859.971244 429.797105 859.971244zM429.797105 172.296218c-142.203408 0-257.877922 115.676219-257.877922 257.836977 0 142.159051 115.676219 257.920573 257.877922 257.920573s257.877922-115.761521 257.877922-257.920573C687.675026 287.972437 571.998807 172.296218 429.797105 172.296218z" fill="currentColor"></path>' +
-  '</svg>';
-
-/** 收拢态把搜索按钮的「搜索 / Search」文字换成放大镜图标；宽屏恢复原文字。 */
-function applySearchIcon(): void {
-  const btn = document.querySelector<HTMLElement>('.navbar .header-table #search-button');
-  if (!btn) return;
-  const compact = window.innerWidth < NAV_COMPACT_MAX;
-  const hasIcon = !!btn.querySelector('.he-search-icon');
-  if (compact && !hasIcon) {
-    // 原文案存起来，宽屏时还原（站点可能是「搜索」或「Search」，不写死）
-    btn.dataset.heOrigText = (btn.textContent ?? '').trim();
-    btn.innerHTML = SEARCH_ICON_SVG;
-  } else if (!compact && hasIcon) {
-    btn.textContent = btn.dataset.heOrigText || 'Search';
-    delete btn.dataset.heOrigText;
-  }
-}
-
 function injectButton(): void {
+  if (PREVIEW_PARENT_WORKER_ID) return;
   // 收拢态（< NAV_COMPACT_MAX）nav 是隐藏的，按钮必须挂在 .drop-button 后面才不会跟着消失；
   // 用同一个断点判断，避免 900px 时按钮被塞进 display:none 的 nav 里。
   const mobile = window.innerWidth < NAV_COMPACT_MAX;
   const navUl = document.querySelector('.navbar nav > ul');
   const drop = document.querySelector<HTMLElement>('.navbar .drop-button');
-
-  // 搜索按钮的图标：每次注入都对齐一次当前断点（宽屏还原文字、收拢态换图标）
-  applySearchIcon();
 
   if (mobile && !drop) return;
   if (!mobile && !navUl) return;
@@ -560,12 +650,14 @@ function hijackDropButton(drop: HTMLElement): void {
 
 // ---------- 下载按钮接管 / 进度 ----------
 
-/** 隐藏 iframe 加载扩展 worker 页面（完整 chrome API，含 downloads）：取图、ZIP 打包、落盘、翻译请求都在这里执行。 */
+/** 每个页面有自己的 iframe；广播型 runtime 消息必须明确指定下载接收者。 */
+const DOWNLOAD_WORKER_ID = PREVIEW_PARENT_WORKER_ID ?? Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
 function ensureWorker(): void {
+  if (PREVIEW_PARENT_WORKER_ID) return; // The top-level page owns the durable worker.
   if (document.getElementById('hitomi-enhancer-worker')) return;
   const iframe = document.createElement('iframe');
   iframe.id = 'hitomi-enhancer-worker';
-  iframe.src = chrome.runtime.getURL('worker.html');
+  iframe.src = chrome.runtime.getURL('worker.html') + '#' + DOWNLOAD_WORKER_ID;
   iframe.style.cssText = 'display:none;width:0;height:0;border:0;';
   (document.body ?? document.documentElement).appendChild(iframe);
 }
@@ -629,7 +721,9 @@ function syncDlButtonLabel(): void {
     flashDlResult(
       progress.cancelled
         ? '已取消'
-        : progress.failed > 0
+        : progress.archiveSaveFailed
+          ? 'ZIP 未保存'
+          : progress.failed > 0
           ? `失败 ${progress.failed} 页`
           : '下载完成 ✓'
     );
@@ -815,12 +909,16 @@ function syncPageProgress(): void {
   // 文案只报「已下载/总数」（形如 15/40），不显示百分比 —— 用户要求占比居中、只留这一种信息
   const count = `${progress.done}/${progress.total}`;
   const label = progress.active
-    ? progress.phase === 'zipping'
+    ? progress.phase === 'awaiting-save'
+      ? '等待浏览器保存 ZIP…'
+      : progress.phase === 'zipping'
       ? `${count} 打包中…`
       : count
     : progress.cancelled
       ? '已取消'
-      : progress.failed > 0
+      : progress.archiveSaveFailed
+        ? 'ZIP 未保存'
+        : progress.failed > 0
         ? `失败 ${progress.failed} 页`
         : '下载完成 ✓';
 
@@ -911,6 +1009,8 @@ function resetDownloadUi(): void {
 // 总开关（settings.enabled）关闭时，把页面上所有注入物撤掉。
 // 每个模块各自可能抛错，所以逐块 try：一处失败不能让后面的还原被跳过，否则又回到「关了一半」的老问题上。
 function teardownExtension(): void {
+  configureSearchSuggestions(false);
+  configureGalleryPreview(false);
   const html = document.documentElement;
 
   // 1) 样式表：页面加固（PAGE_CSS）与侧栏布局（PAGE_STYLE_ID）两张
@@ -983,7 +1083,8 @@ function teardownExtension(): void {
 
   // 6) 根级 class 与调试观测点 ☰ 的接管也要还回去：否则关掉扩展后三条横杠点了没反应（站点自己的下拉打不开）
   releaseDropButton();
-  html.classList.remove('he-reading', 'he-compact-nav', 'he-fluid', 'he-nav-merged');
+  window.clearTimeout(themeTransitionTimer);
+  html.classList.remove('he-reading', 'he-compact-nav', 'he-fluid', 'he-nav-merged', 'he-dark', 'he-theme-transition');
   document.body.classList.remove('he-sidebar-on', 'he-sticky');
   pageTags = [];
   siteNav = [];
@@ -1035,6 +1136,8 @@ function runAll(): void {
 
     injectPageCss();
     injectPageStyle();
+    configureGalleryPreview(settings.enhance.openGalleryInNewTab, DOWNLOAD_WORKER_ID, setActivePreviewFrame);
+    configureSearchSuggestions(!PREVIEW_PARENT_WORKER_ID);
     // 顶栏收拢 / 画廊宽度自适应：必须在 injectButton 之前跑，否则按钮会先按旧的断点挂进（可能隐藏的）nav 里。
     // 返回值只表示「收拢态变了」，但 siteNav 与 navMerge 都可能让面板要重绘，所以这里无条件 paint() 一次（代价可忽略，面板是 Preact diff）。
     if (applyResponsiveLayout()) injectButton();
@@ -1048,7 +1151,7 @@ function runAll(): void {
     setRefilterListener((r) => {
       stats = r.stats;
       lastAllHidden = r.allHidden;
-      if (isDesktop() ? settings.ui.sidebarOpen : drawerOpen) paint();
+      if (PREVIEW_PARENT_WORKER_ID || (isDesktop() ? settings.ui.sidebarOpen : drawerOpen)) paint();
       maybeAutoNext();
     });
 
@@ -1063,23 +1166,19 @@ function runAll(): void {
       label: tagLabelOf(t.slug, t.kind, settings.translate),
     }));
     // 无缝加载：滚到列表底部自动抓下一页并追加（取代旧的滚轮快滑翻页）
-    setSeamless(settings.enhance.seamless, settings.enhance.seamlessPages);
+    setSeamless(!PREVIEW_PARENT_WORKER_ID && settings.enhance.seamless, settings.enhance.seamlessPages);
     hookReadOnline(settings.enhance.readerOverlay);
 
     void applyTranslations(document, settings.translate).then(() => {
       // 自动翻译标签表是异步读出来的（`loadAuto()` 在首轮 runAll 之后才落地），上面算 pageTags 时它可能还是空的 → chip 会停在原始 slug 上。
       // 翻译流程跑完后再补一次文案，词库没收录的标签也能显示机翻译名。
-      pageTags = pageTags.map((t) => ({
-        ...t,
-        label: tagLabelOf(t.slug, t.kind, settings.translate),
-      }));
-      if (isDesktop() ? settings.ui.sidebarOpen : drawerOpen) paint();
+      refreshPageTagLabels();
     });
 
     // 布局自检：放在所有 DOM 改动之后，量到的才是最终几何
     checkCardLayout();
 
-    if ((isDesktop() ? settings.ui.sidebarOpen : drawerOpen)) paint();
+    if (PREVIEW_PARENT_WORKER_ID || (isDesktop() ? settings.ui.sidebarOpen : drawerOpen)) paint();
     maybeAutoNext();
   } catch (e) {
     const msg = e instanceof Error ? `${e.message} | ${(e.stack ?? '').split('\n').slice(0, 2).join(' ')}` : String(e);
@@ -1096,6 +1195,7 @@ function findNextPage(): boolean {
 }
 
 function maybeAutoNext(): void {
+  if (PREVIEW_PARENT_WORKER_ID) return;
   if (!settings.filter.enabled || !settings.filter.autoNext || !lastAllHidden) return;
   if (!findNextPage()) return;
 
@@ -1111,6 +1211,44 @@ function maybeAutoNext(): void {
 
 // ---------- 下载 ----------
 
+function downloadTitle(data: GalleryData): string {
+  // 详情主标题可能用原文，而 galleryinfo.title 是罗马字。仅取当前作品的主标题，不取相关作品或译文行。
+  const pageId = /-(\d+)\.html$/i.exec(location.pathname)?.[1];
+  const brand = Number(pageId) === data.galleryid ? document.querySelector('#gallery-brand') : null;
+  const source = brand?.querySelector(':scope > a') ?? brand;
+  if (source) {
+    const copy = source.cloneNode(true) as Element;
+    copy.querySelectorAll('.he-detail-pages, .he-pages, .he-tr-title, .he-tr-row, [hidden], script, style').forEach((node) => node.remove());
+    const title = copy.textContent?.trim();
+    if (title) return title;
+  }
+  return data.originalTitle?.trim() || data.title;
+}
+
+function downloadAuthor(data: GalleryData): { name: string; multiple: boolean } {
+  const pageId = /-(\d+)\.html$/i.exec(location.pathname)?.[1];
+  const info = Number(pageId) === data.galleryid ? document.querySelector('.gallery-info') : null;
+  const displayed = (selector: string) => Array.from(info?.querySelectorAll(selector) ?? [], (link) =>
+    link.textContent?.trim() ?? ''
+  ).filter(Boolean);
+  const headerArtists = Number(pageId) === data.galleryid
+    ? Array.from(document.querySelectorAll('#artists a[href*="/artist/"]'), (link) => link.textContent?.trim() ?? '').filter(Boolean)
+    : [];
+  const artists = headerArtists.length ? headerArtists : displayed('a[href*="/artist/"]');
+  const groups = displayed('a[href*="/group/"], a[href*="/circle/"]');
+  const unique = (names: string[]) => [...new Set(names.map((name) => name.trim()).filter(Boolean))];
+  const visibleArtists = unique(artists);
+  const listedArtists = unique(data.artists ?? []);
+  const artist = visibleArtists[0] ?? listedArtists[0];
+  if (artist) return { name: artist, multiple: Math.max(visibleArtists.length, listedArtists.length) > 1 };
+
+  const visibleGroups = unique(groups);
+  const listedGroups = unique(data.groups ?? []);
+  const candidates = visibleGroups.length ? visibleGroups : listedGroups;
+  candidates.sort((a, b) => a.localeCompare(b, 'zh-Hans', { numeric: true }));
+  return { name: candidates[0] ?? '', multiple: Math.max(visibleGroups.length, listedGroups.length) > 1 };
+}
+
 async function startDownload(): Promise<void> {
   if (!gallery) gallery = await requestGallery(2000);
   if (!gallery) return;
@@ -1118,14 +1256,23 @@ async function startDownload(): Promise<void> {
   const useAvif = settings.download.format === 'avif' && gallery.filesAvif.some((f) => f.url);
   const files = (useAvif ? gallery.filesAvif : gallery.files).filter((f) => f.url);
   if (files.length === 0) return;
+  const author = downloadAuthor(gallery);
 
   await chrome.runtime
     .sendMessage({
       type: 'hitomi-enhancer:start-download',
-      title: gallery.title,
+      workerId: DOWNLOAD_WORKER_ID,
+      title: downloadTitle(gallery),
+      author: author.name,
+      multipleAuthors: author.multiple,
+      language: gallery.language,
+      pageCount: gallery.fileCount,
       files,
       concurrency: settings.download.concurrency,
       archive: settings.download.archive,
+      volumeMB: settings.download.volumeMB,
+      galleryid: gallery.galleryid,
+      format: useAvif ? 'avif' : 'webp',
     })
     .catch(() => undefined);
 }
@@ -1133,10 +1280,15 @@ async function startDownload(): Promise<void> {
 // ---------- 消息 / 存储 ----------
 
 chrome.runtime.onMessage.addListener((msg: { type?: string }, _sender, sendResponse) => {
+  if (PREVIEW_PARENT_WORKER_ID) return false; // Tab-wide queries belong to the original page.
   if (msg?.type === 'hitomi-enhancer:query-gallery') {
     void (async () => {
-      if (isDetailPage() && !gallery) gallery = await requestGallery(2000);
-      sendResponse({ gallery, stats, isDetail: isDetailPage() });
+      if (!previewFrame && isDetailPage() && !gallery) gallery = await requestGallery(2000);
+      sendResponse({
+        gallery: previewFrame ? (previewContext?.gallery ?? null) : gallery,
+        stats: previewFrame ? (previewContext?.stats ?? { total: 0, visible: 0, types: {}, languages: {} }) : stats,
+        isDetail: !!previewFrame || isDetailPage(),
+      });
     })();
     return true;
   }
@@ -1188,19 +1340,22 @@ function menuTagTarget(linkUrl: string): string | null {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
-  if (changes.downloadProgress) {
-    progress = (changes.downloadProgress.newValue as DownloadProgress | undefined) ?? null;
-    syncDlButtonLabel();
-    syncPageProgress();
-  }
   if (changes.settings) {
     settings = normalizeSettings(changes.settings.newValue);
+    syncTheme();
     runAll();
     applySidebarLayout();
   }
+  if (changes.downloadProgress) {
+    progressRevision++;
+    progress = (changes.downloadProgress.newValue as DownloadProgress | undefined) ?? null;
+    syncDlButtonLabel();
+    syncPageProgress();
+    paint();
+  }
   // 工具栏面板（popup）里的「在页面上打开设置面板」：popup 没有权限直接操作我们的 Shadow DOM，只能写一个时间戳键，由这条监听负责真正 toggle。
   // 用时间戳而不是布尔：连点两次要都能生效，布尔第二次就变成「没变化」了。
-  if (changes['ui:openPanelAt']) {
+  if (!PREVIEW_PARENT_WORKER_ID && changes['ui:openPanelAt']) {
     const btn = document.getElementById(BTN_ID);
     if (btn) togglePanel(btn);
     else if (settings.enabled) {
@@ -1216,8 +1371,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 async function main(): Promise<void> {
   settings = await loadSettings();
+  syncTheme();
+  const revision = progressRevision;
   const cfg = await chrome.storage.local.get('downloadProgress');
-  progress = (cfg.downloadProgress as DownloadProgress | undefined) ?? null;
+  if (revision === progressRevision) {
+    progress = (cfg.downloadProgress as DownloadProgress | undefined) ?? null;
+  }
   // 上次会话残留的完成态不该在页面打开时闪一遍「已取消 / 下载完成 ✓」
   dlLastSig = progressSignature();
 
@@ -1254,10 +1413,25 @@ async function main(): Promise<void> {
 
   let scheduled = 0;
   let lastCardCount = -1;
-  const mo = new MutationObserver(() => {
-    if (scheduled) return;
-    // 关着时不要排定时器：站点在列表页一直在改 DOM，排了也不会做事，只是白白每秒被唤醒几十次。
+  let detailLinksChanged = false;
+  const mo = new MutationObserver((records) => {
     if (!settings.enabled) return;
+    // 只关注实际增加/删除的链接；翻译时改 textContent 不应再次触发全页扫描。
+    for (const record of records) {
+      const target = record.target instanceof Element ? record.target : record.target.parentElement;
+      if (record.type === 'attributes' && target?.matches('a') && target.closest('#artists, .gallery-info')) {
+        detailLinksChanged = true;
+      } else if (record.type === 'childList') {
+        const inDetail = !!target?.closest('#artists, .gallery-info');
+        const nodes = [...record.addedNodes, ...record.removedNodes];
+        if (nodes.some((node) => node instanceof Element && (inDetail
+          ? node.matches('a[href]') || !!node.querySelector('a[href]')
+          : node.matches('#artists, .gallery-info') || !!node.querySelector('#artists a[href], .gallery-info a[href]')))) {
+          detailLinksChanged = true;
+        }
+      }
+    }
+    if (scheduled) return;
     scheduled = window.setTimeout(() => {
       scheduled = 0;
       // 总开关关着时什么都不做：这里原本无条件 injectButton()，会把
@@ -1268,15 +1442,19 @@ async function main(): Promise<void> {
       // 站点会在滚动 / 交互后继续插广告位，跟着每次 DOM 变更清一遍
       applyAdblock();
       const gc = document.querySelector('.gallery-content');
-      if (!gc) return;
-      const count = gc.children.length;
-      if (count === lastCardCount) return;
-      lastCardCount = count;
-      resetPages();
+      const count = gc?.children.length ?? -1;
+      const cardsChanged = count !== lastCardCount;
+      const detailChanged = detailLinksChanged;
+      detailLinksChanged = false;
+      if (!cardsChanged && !detailChanged) return;
+      if (cardsChanged) {
+        lastCardCount = count;
+        resetPages();
+      }
       runAll();
     }, 250);
   });
-  mo.observe(document.body, { childList: true, subtree: true });
+  mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
 
   let resizeTimer = 0;
   let wasDesktop = isDesktop();
@@ -1336,7 +1514,7 @@ setCharsRefresh(() => {
   try {
     applyHighlight(document, settings.highlight);
     void applyTranslations(document, settings.translate).then(() => {
-      if (isDesktop() ? settings.ui.sidebarOpen : drawerOpen) paint();
+      if (PREVIEW_PARENT_WORKER_ID || (isDesktop() ? settings.ui.sidebarOpen : drawerOpen)) paint();
     });
   } catch (e) {
     console.warn('[hitomi-enhancer] 角色行补色失败', e);

@@ -14,6 +14,8 @@
  * 与 DNR 规则保持一致。扩展自己的 worker / sidebar 通过 id 白名单显式跳过。
  */
 
+import { GALLERY_PREVIEW_FRAME_ID } from './preview-frame';
+
 const FIRST_PARTY = /(^|\.)(hitomi\.la|gold-usergeneratedcontent\.net)$/i;
 
 /** 已知广告脚本路径（脚本加载已被 DNR 拦，这里清 DOM 残留） */
@@ -23,7 +25,7 @@ const AD_SCRIPT_PATH = /\/lv\/esnk\/|adManager\.js|ad-provider\.js|exdynsrv\.com
 const AD_MARK = /__clb|adsbyexoclick|eas6a|popunder|ad-slot|advert/i;
 
 /** 扩展自己的节点，永不清理 */
-const OWN_IDS = new Set(['hitomi-enhancer-worker', 'hitomi-enhancer-sidebar']);
+const OWN_IDS = new Set(['hitomi-enhancer-worker', 'hitomi-enhancer-sidebar', GALLERY_PREVIEW_FRAME_ID]);
 
 function isThirdParty(url: string): boolean {
   try {
@@ -37,7 +39,7 @@ function isThirdParty(url: string): boolean {
 
 function isOwn(el: Element): boolean {
   if (el.id && OWN_IDS.has(el.id)) return true;
-  return !!el.closest('#hitomi-enhancer-sidebar, #hitomi-enhancer-worker');
+  return !!el.closest(`#hitomi-enhancer-sidebar, #hitomi-enhancer-worker, #${GALLERY_PREVIEW_FRAME_ID}`);
 }
 
 /** 广告 script / iframe / ins 的直接判定 */

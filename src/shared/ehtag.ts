@@ -244,6 +244,18 @@ export function parseEhtagDatabase(raw: unknown, updatedAt: number): EhtagCache 
   return { updatedAt, count, map, ...(head ? { head } : {}) };
 }
 
+/** 定向修正已知的词库/机翻异名；只影响指定标签与译名，不覆盖其他版本的词条。 */
+export function normalizeKnownTagLabel(raw: string, ns: string | undefined, label: string): string {
+  const key = normalizeTagKey(raw);
+  const namespace = ns?.toLowerCase();
+  const value = normalizeTagKey(label);
+  const bbm = key === 'male:bbm' || (key === 'bbm' && (!namespace || namespace === 'male'));
+  const bbw = key === 'female:bbw' || (key === 'bbw' && (!namespace || namespace === 'female'));
+  if (bbm && value === '大码美男') return '胖男人';
+  if (bbw && value === '大码美女') return '胖女人';
+  return label;
+}
+
 /** 查表：有 namespace 先精确查全 slug，未命中再查裸名。词库未安装（null）时一律返回 undefined，调用方自然回落在在线机翻链路上。 */
 export function ehtagLookup(
   dict: EhtagCache | null,
@@ -253,11 +265,19 @@ export function ehtagLookup(
   if (!dict?.map) return undefined;
   const key = normalizeTagKey(raw);
   if (!key) return undefined;
-  const pick = (v: string | undefined): string | undefined =>
-    v === undefined ? undefined : v.includes('<') || v.includes('&lt;') ? stripHtml(v) : v;
+  // 词库里未汉化的词条存的是「原名占位」（value 与 key 仅大小写不同，如 parody:rewrite → "Rewrite"）。
+  // 它们不是可用译文：返回占位会让调用方误以为词库命中而跳过在线机翻，表现为「部分 tag 没有翻译」。
+  // 返回 undefined 让调用方自然回落到缓存 / 机翻。
+  const pick = (v: string | undefined): string | undefined => {
+    if (v === undefined) return undefined;
+    const s = v.includes('<') || v.includes('&lt;') ? stripHtml(v) : v;
+    const label = normalizeKnownTagLabel(key, ns, s);
+    return normalizeTagKey(label) === key ? undefined : label;
+  };
   if (ns) {
-    const hit = pick(dict.map[`${ns.toLowerCase()}:${key}`]);
-    if (hit) return hit;
+    const full = `${ns.toLowerCase()}:${key}`;
+    // 全 slug 存在但只是原名占位时**不要**回落到裸名：裸名可能被别的 namespace 占用（rewrite 的坑）。
+    if (full in dict.map) return pick(dict.map[full]);
   }
   return pick(dict.map[key]);
 }

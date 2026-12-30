@@ -1,6 +1,7 @@
 import type { PageStats, Settings } from '../shared/types';
 import { loadSettings, saveSettings } from '../shared/settings';
 import { isTitleEntry, titleEntryOf, titleTextOf } from '../shared/titlekey';
+import { titleKeywordVariants } from './translate';
 
 const CARD_SELECTOR =
   '.gallery-content > .dj, .gallery-content > .manga, .gallery-content > .acg, .gallery-content > .cg, .gallery-content > .imageset, .gallery-content > .anime';
@@ -58,25 +59,33 @@ function hitList(slug: string, list: string[]): boolean {
   return list.includes(bare);
 }
 
-/** 单条表达式匹配：支持 a & b | c */
+/** 单条表达式匹配：a & b | c；忽略空分支，避免单独的 | 意外匹配全部卡片。 */
 export function exprMatch(expr: string, candidates: string[]): boolean {
-  return expr
+  const groups = expr
     .split('|')
-    .some((group) =>
-      group
-        .split('&')
-        .map((t) => t.trim().toLowerCase())
-        .filter(Boolean)
-        .every((term) => candidates.some((c) => c === term || c.endsWith(':' + term)))
-    );
+    .map((group) => group.split('&').map((term) => term.trim()))
+    .filter((group) => group.length > 0 && group.every(Boolean))
+    .map((group) => group.map((term) => term.toLowerCase()));
+  return groups.some((group) => group.every((term) => candidates.some((c) => c === term || c.endsWith(':' + term))));
 }
 
-/** 命中屏蔽标签？与筛选开关无关，独立判定 */
-function isBlocked(info: CardInfo, blocked: string[]): boolean {
-  if (blocked.length === 0) return false;
-  // exprMatch 让屏蔽项也支持 `a & b` / `a | b`（与喜好/厌恶同一套语法）；hitList 兜住 `kind:name` 与裸名互相匹配的情况。
-  return hitList2(info.slugs, blocked) || blocked.some((e) => exprMatch(e, info.slugs));
+function currentTagSearchSlug(): string | null {
+  const match = /^\/tag\/(.+?)-all\.html$/i.exec(location.pathname);
+  if (!match) return null;
+  return decode(match[1]);
 }
+
+function isTagSearchRule(rule: string, slug: string): boolean {
+  return !isTitleEntry(rule) && !/[&|]/.test(rule) && exprMatch(rule, [slug, 'tag:' + slug]);
+}
+
+/** 命中屏蔽标签？专门搜索被屏蔽标签时保留结果，便于继续查看和拾取作者/关联标签。 */
+function isBlocked(info: CardInfo, blocked: string[], searchSlug: string | null): boolean {
+  if (blocked.length === 0) return false;
+  const active = searchSlug ? blocked.filter((rule) => !isTagSearchRule(rule, searchSlug)) : blocked;
+  return hitList2(info.slugs, active) || active.some((e) => exprMatch(e, info.slugs));
+}
+
 
 function hitList2(slugs: string[], list: string[]): boolean {
   return slugs.some((sl) => hitList(sl, list));
@@ -113,6 +122,7 @@ export function applyFilter(root: ParentNode, settings: Settings): ApplyResult {
   const cards = [...root.querySelectorAll<HTMLElement>(CARD_SELECTOR)];
   const s = settings.filter;
   const blocked = settings.highlight?.blocked ?? [];
+  const searchSlug = currentTagSearchSlug();
   lastFilterSettings = settings;
   const stats: PageStats = { total: cards.length, visible: 0, types: {}, languages: {} };
   let hidden = 0;
@@ -125,7 +135,7 @@ export function applyFilter(root: ParentNode, settings: Settings): ApplyResult {
     // 屏蔽标签不受「启用筛选」开关影响 —— 它属于高亮体系，用户加进屏蔽就该生效
     // 标题命中屏蔽词也要藏卡：用户填的关键字可能只出现在作品名里（标签里没有）
     const keep =
-      !isBlocked(info, blocked) && !titleBlocked(card, blocked) && (!s.enabled || keepCard(info, s));
+      !isBlocked(info, blocked, searchSlug) && !titleBlocked(card, blocked) && (!s.enabled || keepCard(info, s));
     // 用 class 承载「隐藏」而不是只写内联 display：手机端卡片样式里有
     // 「.gallery-content > div{display:flex !important}」，作者样式表的 !important 会盖掉内联声明，
     // 只看内联会以为筛掉了、页面其实照样显示（见 PAGE_CSS 里 .he-filtered 的注释）。
@@ -183,7 +193,8 @@ export function scheduleRefilter(): void {
 // ---------- 标签选择器（网页上点标签即收藏/屏蔽） ----------
 
 const TAG_LINK_SELECTOR =
-  '.relatedtags a, .artist-list a, .series-list a, #related-content a, .gallery-content .relatedtags a';
+  '.relatedtags a, .artist-list a, .series-list a, #related-content a, #artists a, ' +
+  '.gallery-info ul.tags a, .gallery-info ul.comma-list a, .gallery-info #groups a';
 
 // 可拾取的「作品标题」锚点（拾取模式与拖拽源都用它）。
 // 用户要求「指定画廊（高亮或屏蔽标题）也能加入/拖入收藏或厌恶栏」：之前 `markPicking()` 只给标签链接加 `.he-pick`，
@@ -326,8 +337,8 @@ const HL_CLASS = ['he-fav', 'he-dis', 'he-blk'];
  * `#language`（语言）两行 —— 那两个是导航链接，不该按喜好上色。
  */
 const TAG_SCOPE_CONTAINERS =
-  '.relatedtags, .artist-list, .series-list, #related-content, ' +
-  '.gallery-info ul.tags, .gallery-info ul.comma-list, ' +
+  '.relatedtags, .artist-list, .series-list, #related-content, #artists, ' +
+  '.gallery-info ul.tags, .gallery-info ul.comma-list, .gallery-info #groups, ' +
   // 角色行（ul#characters）也是 ul.tags，已被上一条覆盖；这里补列表页扩展插进来的角色行
   '.dj-desc .he-chars';
 
@@ -338,6 +349,101 @@ const TAG_SCOPE = TAG_SCOPE_CONTAINERS.split(', ')
 // 作品标题的锚点（用户指定：`作品/html/body/div[1]/div[5]/div[1]/h1/a`）。
 // **不含译文 span**（`.he-tr-title` 在 h1 里、不在 a 里，所以按 a 取 textContent 只会拿到原文，正合适 —— 用户填的关键字多半是原文）。
 const TITLE_SCOPE = '.gallery-content > div > h1.lillie > a, #gallery-brand > a';
+
+// ---------- 联合规则（a & b / a | b）的卡片级高亮 ----------
+//
+// 单条标签在锚点上就能判定；组合规则（例如 `female:anal & female:big breasts`）要看整张卡的标签集，
+// 所以在卡片层面判 exprMatch。命中的卡片加 `.he-card-*`（左侧色条），并把它命中到的那些标签锚点高亮，
+// 这样「标签搜索页」上一眼就能看出哪张作品/哪些标签/作者被规则覆盖，再用 Alt+点击快速屏蔽。
+
+const COMBINED_RULE_RE = /[&|]/;
+const CARD_CLASSES = ['he-card-fav', 'he-card-dis', 'he-card-blk'] as const;
+const RELATED_CLASS = 'he-search-related';
+const RELATED_LINKS = 'h1.lillie > a, a[href*="/artist/"]';
+
+function combinedRules(list: string[]): string[] {
+  return list.filter((e) => !isTitleEntry(e) && COMBINED_RULE_RE.test(e));
+}
+
+function cardRules(list: string[], searchSlug: string | null): string[] {
+  return searchSlug ? [...combinedRules(list), ...list.filter((rule) => isTagSearchRule(rule, searchSlug))] : combinedRules(list);
+}
+
+function exprTerms(expr: string): string[] {
+  return expr
+    .toLowerCase()
+    .split(/[&|]/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+function anchorCandidates(a: HTMLAnchorElement): string[] {
+  const m = SLUG_RE.exec(a.getAttribute('href') ?? '');
+  if (!m) return [];
+  const kind = m[1].toLowerCase();
+  const name = decode(m[2]);
+  return [name, kind === 'tag' && name.includes(':') ? name.slice(name.indexOf(':') + 1) : name];
+}
+
+function termHitsAnchor(term: string, cands: string[]): boolean {
+  return cands.some((c) => c === term || c.endsWith(':' + term));
+}
+
+function clearCardRules(root: ParentNode): void {
+  root.querySelectorAll<HTMLElement>(CARD_CLASSES.map((c) => '.' + c).join(', ')).forEach((card) => {
+    card.classList.remove(...CARD_CLASSES);
+  });
+  root.querySelectorAll('.' + RELATED_CLASS).forEach((link) => link.classList.remove(RELATED_CLASS));
+}
+
+function applyCardRules(root: ParentNode, s: Settings['highlight']): void {
+  clearCardRules(root);
+  const searchSlug = currentTagSearchSlug();
+  const favRules = cardRules(s.favorite ?? [], searchSlug);
+  const disRules = cardRules(s.disliked ?? [], searchSlug);
+  const blkRules = cardRules(s.blocked ?? [], searchSlug);
+  if (favRules.length === 0 && disRules.length === 0 && blkRules.length === 0) return;
+  root.querySelectorAll<HTMLElement>(CARD_SELECTOR).forEach((card) => {
+    const info = readCard(card);
+    const hitBlk = blkRules.filter((e) => exprMatch(e, info.slugs));
+    const isBlk = hitBlk.length > 0;
+    const hitDis = !isBlk ? disRules.filter((e) => exprMatch(e, info.slugs)) : [];
+    const isDis = hitDis.length > 0;
+    const hitFav = !isBlk && !isDis ? favRules.filter((e) => exprMatch(e, info.slugs)) : [];
+    const isFav = hitFav.length > 0;
+    if (!isBlk && !isDis && !isFav) return;
+    card.classList.toggle('he-card-blk', isBlk);
+    card.classList.toggle('he-card-dis', isDis);
+    card.classList.toggle('he-card-fav', isFav);
+
+    // 搜索词命中时仅标记关联标题和作者。关联标记不能代替链接本身的收藏、厌恶或屏蔽状态。
+    if (searchSlug && [...hitBlk, ...hitDis, ...hitFav].some((rule) => isTagSearchRule(rule, searchSlug))) {
+      card.querySelectorAll(RELATED_LINKS).forEach((link) => link.classList.add(RELATED_CLASS));
+    }
+    const blkTerms = hitBlk.flatMap(exprTerms);
+    const disTerms = hitDis.flatMap(exprTerms);
+    const favTerms = hitFav.flatMap(exprTerms);
+    card.querySelectorAll<HTMLAnchorElement>(TAG_SCOPE).forEach((a) => {
+      const cands = anchorCandidates(a);
+      if (cands.length === 0) return;
+      const onBlk = blkTerms.some((t) => termHitsAnchor(t, cands));
+      const onDis = !onBlk && disTerms.some((t) => termHitsAnchor(t, cands));
+      const onFav = !onBlk && !onDis && favTerms.some((t) => termHitsAnchor(t, cands));
+      if (onBlk) {
+        a.classList.add('he-blk');
+        a.classList.remove('he-dis', 'he-fav');
+      } else if (onDis) {
+        if (!a.classList.contains('he-blk')) {
+          a.classList.add('he-dis');
+          a.classList.remove('he-fav');
+        }
+      } else if (onFav) {
+        if (!a.classList.contains('he-blk') && !a.classList.contains('he-dis')) a.classList.add('he-fav');
+      }
+      if ((onBlk || onDis || onFav) && !a.title) a.title = a.textContent?.trim() || '';
+    });
+  });
+}
 
 export function applyHighlight(root: ParentNode, s: Settings['highlight']): void {
   pickSettings = s;
@@ -350,6 +456,7 @@ export function applyHighlight(root: ParentNode, s: Settings['highlight']): void
   if (s.favorite.length === 0 && s.disliked.length === 0 && blocked.length === 0) {
     nodes.forEach((a) => a.classList.remove(...HL_CLASS));
     root.querySelectorAll<HTMLElement>(TITLE_SCOPE).forEach((a) => a.classList.remove(...HL_CLASS));
+    clearCardRules(root);
     return;
   }
 
@@ -377,6 +484,7 @@ export function applyHighlight(root: ParentNode, s: Settings['highlight']): void
   });
 
   applyTitleHighlight(root, s);
+  applyCardRules(root, s);
 }
 
 // 作品标题也参与高亮 / 屏蔽（用户要求把 `.visual-title > h1 > a` 纳入可高亮范围）。
@@ -393,28 +501,61 @@ function titleMatchList(list: string[]): string[] {
   return list.map(titleTextOf);
 }
 
+// ---------- 标题关键词（含词库对齐） ----------
+
+/** 标题参与匹配的文本：原文 + 已渲染译文（小写）。译文行统一在标题元素之后（.he-tr-row）。 */
+function titleMatchText(a: HTMLElement): string {
+  const orig = titlePlain(a);
+  let tr = '';
+  const host = a.closest<HTMLElement>('h1.lillie, #gallery-brand');
+  if (host) {
+    const row = host.nextElementSibling;
+    if (row?.classList.contains('he-tr-row')) tr = row.textContent ?? '';
+    else tr = host.querySelector('.he-tr-title')?.textContent ?? '';
+  }
+  return `${orig}\n${tr}`.toLowerCase();
+}
+
+/** 显式 `title:` 条目：字面关键词（再由词库扩展出中英对齐变体） */
+function explicitTitleKeywords(list: string[]): string[] {
+  return list
+    .filter(isTitleEntry)
+    .map(titleTextOf)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/** 兼容旧数据的裸条目：不含表达式符号且不以 title: 开头 —— 标题里包含该串即命中（老语义保留）。 */
+function legacyTitleKeywords(list: string[]): string[] {
+  return list
+    .filter((e) => !isTitleEntry(e) && !/[&|]/.test(e))
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function titleHit(list: string[], text: string): boolean {
+  if (!list.length || !text) return false;
+  for (const kw of explicitTitleKeywords(list)) {
+    if (text.includes(kw)) return true;
+    for (const v of titleKeywordVariants(kw)) {
+      if (v && text.includes(v)) return true;
+    }
+  }
+  return legacyTitleKeywords(list).some((k) => text.includes(k));
+}
+
 function applyTitleHighlight(root: ParentNode, s: Settings['highlight']): void {
   const titles = root.querySelectorAll<HTMLElement>(TITLE_SCOPE);
   if (titles.length === 0) return;
-  const fav = titleMatchList(s.favorite ?? []);
-  const dis = titleMatchList(s.disliked ?? []);
-  const blk = titleMatchList(s.blocked ?? []);
+  const fav = s.favorite ?? [];
+  const dis = s.disliked ?? [];
+  const blk = s.blocked ?? [];
   titles.forEach((a) => {
-    // 取原文：译文 span 与页数徽章都在 a 里/外混着，用 clone 剔掉更稳
-    const text = titlePlain(a).toLowerCase();
-    if (!text) return;
-    const hit = (list: string[]): boolean =>
-      list.some((e) => {
-        // 表达式（`a & b`）在标题上没有意义：拆成单词逐个包含判断，等价于「全都要出现」
-        const parts = e
-          .toLowerCase()
-          .split('|')
-          .map((g) => g.split('&').map((t) => t.trim()).filter(Boolean));
-        return parts.some((group) => group.length > 0 && group.every((t) => text.includes(t)));
-      });
-    const isBlk = hit(blk);
-    const isDis = !isBlk && hit(dis);
-    const isFav = !isBlk && !isDis && hit(fav);
+    const text = titleMatchText(a);
+    if (!text.trim()) return;
+    const isBlk = titleHit(blk, text);
+    const isDis = !isBlk && titleHit(dis, text);
+    const isFav = !isBlk && !isDis && titleHit(fav, text);
     a.classList.toggle('he-blk', isBlk);
     a.classList.toggle('he-dis', isDis);
     a.classList.toggle('he-fav', isFav);
@@ -430,23 +571,17 @@ function titlePlain(a: Element): string {
 
 /** 标题里命中屏蔽词 → 整张卡隐藏（由 applyFilter 调用） */
 export function titleBlocked(card: HTMLElement, blocked: string[]): boolean {
-  const list = titleMatchList(blocked);
-  if (list.length === 0) return false;
+  if (blocked.length === 0) return false;
   const a = card.querySelector<HTMLElement>(TITLE_SCOPE);
-  const text = a ? titlePlain(a).toLowerCase() : '';
-  if (!text) return false;
-  return list.some((e) =>
-    e
-      .toLowerCase()
-      .split('|')
-      .map((g) => g.split('&').map((t) => t.trim()).filter(Boolean))
-      .some((group) => group.length > 0 && group.every((t) => text.includes(t)))
-  );
+  if (!a) return false;
+  const text = titleMatchText(a);
+  if (!text.trim()) return false;
+  return titleHit(blocked, text);
 }
 
 /** 扫出当前页面出现的所有标签，供面板「页面标签栏」渲染。面板不碰 DOM，只吃这份数据，所以这里统一把 `kind` 与出现次数算好。 */
-export function collectPageTags(root: ParentNode = document): Array<{ slug: string; kind: string; count: number }> {
-  const out = new Map<string, { slug: string; kind: string; count: number }>();
+export function collectPageTags(root: ParentNode = document): Array<{ slug: string; kind: string; count: number; currentCredit?: boolean }> {
+  const out = new Map<string, { slug: string; kind: string; count: number; currentCredit?: boolean }>();
   root.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((a) => {
     const m = SLUG_RE.exec(a.getAttribute('href') ?? '');
     if (!m) return;
@@ -455,9 +590,12 @@ export function collectPageTags(root: ParentNode = document): Array<{ slug: stri
     if (!name) return;
     // 只收真正展示标签的容器，避免把顶栏导航 / 分页链接也算进来。与 applyHighlight 共用 TAG_SCOPE：否则会出现「页面上色了、面板里没有」的错位。
     if (!a.closest(TAG_SCOPE_CONTAINERS)) return;
+    const currentCredit = !!a.closest('#artists, .gallery-info #groups') && ['artist', 'group', 'circle'].includes(kind);
     const cur = out.get(name);
-    if (cur) cur.count += 1;
-    else out.set(name, { slug: name, kind, count: 1 });
+    if (cur) {
+      cur.count += 1;
+      if (currentCredit) { cur.currentCredit = true; cur.kind = kind; }
+    } else out.set(name, { slug: name, kind, count: 1, ...(currentCredit ? { currentCredit: true } : {}) });
   });
   return [...out.values()].sort((x, y) => y.count - x.count || x.slug.localeCompare(y.slug));
 }
@@ -465,6 +603,12 @@ export function collectPageTags(root: ParentNode = document): Array<{ slug: stri
 export const PAGE_CSS = `
 /* 高亮/屏蔽配色与站点保持同一基调：站点的按钮是 #53617b / #29313e 这类低饱和深色，
    所以这里不用 GitHub 那种亮绿亮红（#3fb950 / #f85149 太刺眼），改成同明度的墨绿与暗红。 */
+/* 组合标签规则命中整张卡片时，用左侧色条提示，不改变站点卡片布局。 */
+.gallery-content > .he-card-fav{box-shadow:inset 3px 0 #4a7c59}
+.gallery-content > .he-card-dis{box-shadow:inset 3px 0 #8f3a3a}
+.gallery-content > .he-card-blk{box-shadow:inset 3px 0 #5b6472}
+/* 关联标题/作者只加内嵌中性色边框；直接命中的链接保留自身配色。 */
+.he-search-related:not(.he-fav,.he-dis,.he-blk){outline:1px dashed #9aa4b2;outline-offset:-1px}
 .he-fav{background-color:#4a7c59 !important;color:#fff !important}
 .he-fav:hover{background-color:#3d6849 !important}
 .he-dis{background-color:#8f3a3a !important;color:#fff !important}
@@ -472,14 +616,21 @@ export const PAGE_CSS = `
 /* 屏蔽：比厌恶更沉，深灰底 + 删除线，一眼能区分「只是不喜欢」和「直接不看」 */
 .he-blk{background-color:#5b6472 !important;color:#dfe4ea !important;text-decoration:line-through !important}
 .he-blk:hover{background-color:#4a5260 !important}
-/* 标题高亮：标题是细长一行，整块铺色太重，改成「左侧色条 + 轻微底色」。
-   用 box-shadow 画内嵌色条而不是 border-left —— 后者会把文字往右挤，标题会跟缩略图错位。 */
+/* 标题链接可能跨行：内嵌阴影会露出绿条，背景色也会在每行形成不连续色块。
+   保留作品类型色带与原文字色；仅用文字线型区分状态，不影响标签和作者的上色。 */
+.gallery-content h1.lillie > a:is(.he-fav,.he-dis,.he-blk,.he-search-related),
+#gallery-brand > a:is(.he-fav,.he-dis,.he-blk,.he-search-related){background-color:transparent !important;box-shadow:none !important;color:inherit !important;text-underline-offset:.12em;text-decoration-thickness:1px !important}
 .gallery-content h1.lillie > a.he-fav,
-#gallery-brand > a.he-fav{box-shadow:inset 3px 0 0 #4a7c59;background-color:rgba(74,124,89,.22) !important;color:#fff !important}
+#gallery-brand > a.he-fav{text-decoration:underline solid currentColor !important}
 .gallery-content h1.lillie > a.he-dis,
-#gallery-brand > a.he-dis{box-shadow:inset 3px 0 0 #8f3a3a;background-color:rgba(143,58,58,.22) !important;color:#fff !important}
+#gallery-brand > a.he-dis{text-decoration:underline dashed currentColor !important}
 .gallery-content h1.lillie > a.he-blk,
-#gallery-brand > a.he-blk{box-shadow:inset 3px 0 0 #5b6472;background-color:rgba(91,100,114,.28) !important;color:#dfe4ea !important;text-decoration:line-through !important}
+#gallery-brand > a.he-blk{text-decoration:line-through solid currentColor !important}
+/* 搜索关联标题改用点状下划线，焦点状态仍保留浏览器/夜间模式的可见轮廓。 */
+.gallery-content h1.lillie > a.he-search-related:not(.he-fav,.he-dis,.he-blk),
+#gallery-brand > a.he-search-related:not(.he-fav,.he-dis,.he-blk){text-decoration:underline dotted currentColor !important}
+.gallery-content h1.lillie > a.he-search-related:not(.he-fav,.he-dis,.he-blk):not(:focus-visible),
+#gallery-brand > a.he-search-related:not(.he-fav,.he-dis,.he-blk):not(:focus-visible){outline:none}
 /* 标签拾取模式：标签变成可点状态，墨绿=收藏、暗红=厌恶、深灰=屏蔽 */
 .he-pick{cursor:crosshair;outline:1px dashed #9aa4b2;outline-offset:2px;border-radius:3px}
 .he-pick-fav{outline-color:#4a7c59}
@@ -497,12 +648,13 @@ export const PAGE_CSS = `
    这里直接把显示类型钉成 block，不依赖站点 h1 的 display。 */
 #gallery-brand{display:block !important}
 #gallery-brand > a,#gallery-brand > .he-detail-pages{display:inline}
-#gallery-brand > .he-tr-title{display:block !important;margin:2px 0 0}
 /* 列表卡的译文改成**独立行**，不再塞进 h1.lillie 内部（v0.9.0）。
    为什么：h1 是站点的「色带」（padding-left:300px，桌面 300 / 手机 10），译文挂进去会把
    色带撑高 —— 实测手机端 h1 从 32px 涨到 73~143px，而封面 .dj-img-cont 是绝对定位在
    top:60px 的，色带一涨就压住封面。译文搬出来后 h1 回到只承载原文，高度由原文自己决定。 */
-.gallery-content > div > .he-tr-row{margin:2px 0 0;padding:0 4px 0 300px;font-size:13px;line-height:1.5;font-weight:400;color:#486581;word-break:break-word;text-transform:none;letter-spacing:0}
+.he-tr-row{margin:2px 0 0;padding:3px 8px;background:rgba(48,66,95,.10);border-radius:3px;color:#30425f;word-break:break-word}
+#gallery-brand + .he-tr-row{display:block;max-width:100%}
+.gallery-content > div > .he-tr-row{padding:3px 4px 3px 300px;font-size:13px;line-height:1.5;font-weight:400;color:#30425f;text-transform:none;letter-spacing:0}
 /* 列表卡标题同理：h1.lillie 里只有页数徽章与原文，一旦被 flex 化也会竖排 */
 .gallery-content h1.lillie{display:block !important}
 .he-jump{width:62px;margin-left:8px;padding:2px 6px;border:1px solid #d0d7de;border-radius:5px;font-size:12px}
@@ -523,8 +675,8 @@ export const PAGE_CSS = `
 @media (max-width:768px){
   .gallery-content > div{display:flex !important;flex-direction:column !important}
   .gallery-content > div > h1.lillie{order:1 !important}
-  .gallery-content > div > .artist-list{order:2 !important}
-  .gallery-content > div > .he-tr-row{order:3 !important;padding:0 10px 0 10px !important}
+  .gallery-content > div > .he-tr-row{order:2 !important;padding:3px 10px !important}
+  .gallery-content > div > .artist-list{order:3 !important}
   .gallery-content > div > a.lillie{order:4 !important;display:block !important;width:auto !important;height:auto !important}
   .gallery-content > div > .dj-content{order:5 !important;padding-top:0 !important}
   .gallery-content > div > a.lillie > .dj-img-cont{position:relative !important;top:auto !important;left:-15px !important;margin:2px 0 4px !important;float:none !important;display:block !important;width:300px !important;height:220px !important}
@@ -612,6 +764,7 @@ export function clearHighlight(root: ParentNode = document): void {
   root.querySelectorAll<HTMLElement>('.he-fav, .he-dis, .he-blk, .he-pick, .he-pick-flash').forEach((el) => {
     el.classList.remove(...HL_CLASS, ...PICK_CLASS);
   });
+  clearCardRules(root);
   pickSettings = null;
   delete document.documentElement.dataset.hePicking;
 }

@@ -61,6 +61,7 @@ export function buildPrompt(text: string, to: string, from?: string): string {
 export interface IndexOptions {
   to: string;
   from?: string;
+  purpose?: 'tag';
   model?: IndexModel;
   maxTokens?: number;
   /** 外部取消（AbortController.signal）；超时也走它 */
@@ -73,9 +74,11 @@ export async function translateIndex(text: string, opts: IndexOptions): Promise<
   const doFetch = opts.fetchImpl ?? fetch;
   const body = {
     model: opts.model ?? INDEX_DEFAULT_MODEL,
-    messages: [{ role: 'user', content: buildPrompt(text, opts.to, opts.from) }],
+    messages: [{ role: 'user', content: opts.purpose === 'tag'
+      ? `把下方 JSON 字符串中的标签翻译为${targetNameOf(opts.to)}。只输出一个简短的词或短语，不加引号，不写完整句子、释义或说明。无法翻译时原样返回。\n\n${JSON.stringify(text)}`
+      : buildPrompt(text, opts.to, opts.from) }],
     temperature: 0,
-    max_tokens: opts.maxTokens ?? 512,
+    max_tokens: opts.maxTokens ?? (opts.purpose === 'tag' ? 64 : 512),
     stream: false,
     // 必须显式关掉思考：开了之后 CoT 会顶掉译文（见文件头第 1 条）
     chat_template_kwargs: { enable_thinking: false },
@@ -129,8 +132,9 @@ export async function translateIndexBatch(
   }
 
   const tgt = targetNameOf(opts.to);
+  const tagInstruction = opts.purpose === 'tag' ? '每项都是标签，只翻译成一个简短的词或短语，不写句子、释义或说明；无法翻译的项原样返回。' : '';
   const prompt =
-    `请把下面 JSON 数组里的每个字符串翻译成${tgt}，保持数组长度与顺序不变，` +
+    `请把下面 JSON 数组里的每个字符串翻译成${tgt}，保持数组长度与顺序不变，${tagInstruction}` +
     `只输出 JSON 数组，不要有任何额外说明。\n\n${JSON.stringify(uniq)}`;
 
   try {

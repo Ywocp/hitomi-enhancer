@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { normalizeSettings } from '../shared/settings';
+import { isClockTime, isDarkTheme, type ThemeMode } from '../shared/theme';
 import { isTitleEntry, titleTextOf } from '../shared/titlekey';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import {
   ADBLOCK_SUBS_KEY,
   CHANNEL,
+  DL_DEBUG_KEY,
   DL_HISTORY_KEY,
   DL_JOB_PREFIX,
   EHTAG_KEY,
@@ -21,10 +23,32 @@ import {
 
 type TabId = 'filter' | 'highlight' | 'enhance' | 'translate' | 'download' | 'config';
 
+/** Export only known settings, never unrelated storage or unknown injected properties. */
+function exportableSettings(settings: Settings): Settings {
+  const pick = (shape: unknown, value: unknown): unknown => {
+    if (Array.isArray(shape)) return Array.isArray(value) ? value : shape;
+    if (shape && typeof shape === 'object') {
+      const input = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+      return Object.fromEntries(Object.entries(shape).map(([key, fallback]) => [key, pick(fallback, input[key])]));
+    }
+    return value === undefined ? shape : value;
+  };
+  const output = pick(DEFAULT_SETTINGS, settings) as Settings;
+  output.filter.pagesByType = Object.fromEntries(GALLERY_TYPES.flatMap(({ key }) => {
+    const range = settings.filter.pagesByType[key];
+    return range ? [[key, { min: range.min, max: range.max }] as const] : [];
+  }));
+  return output;
+}
+
 export interface AppProps {
   settings: Settings;
   stats: PageStats;
   gallery: GalleryData | null;
+  /** 详情仍在读取或无法嵌入时，与真正的列表页区分开。 */
+  isDetail: boolean;
+  /** 页面或弹窗切换后，清理只属于上一页面的临时操作。 */
+  pageContextRevision: number;
   /** 当前页面上出现的所有标签（已带译名），高亮页的「页面标签」栏数据源 */
   pageTags: PageTag[];
   // 顶栏导航项（tags / artists / series / characters / languages…）。
@@ -49,6 +73,7 @@ export interface AppProps {
   onReplace: (s: Settings) => void;
   onDownload: () => void;
   onCancel: () => void;
+  downloadWorkerId: string;
   onClose?: () => void;
 }
 
@@ -81,6 +106,11 @@ type HlList = (typeof HL_LISTS)[number]['key'];
 // 模块变量对所有浏览器一致。
 let dragTag: { from: 'page' | HlList; slug: string } | null = null;
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <label class="sw">
@@ -246,6 +276,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   const [dictInfo, setDictInfo] = useState('读取中…');
   const [hist, setHist] = useState<DownloadJobRecord[]>([]);
   const [job, setJob] = useState<DownloadJobRecord | null>(null);
+  const [debugMsg, setDebugMsg] = useState('');
   const [retryMsg, setRetryMsg] = useState('');
   const [subsBusy, setSubsBusy] = useState(false);
   const [subsMsg, setSubsMsg] = useState('');
@@ -279,37 +310,79 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
     })();
   }, []);
 
-  // 进度变化时刷新任务历史（worker 每次落盘都会更新 dl:history）
+  const galleryId = props.gallery?.galleryid;
+  // 下载进度和任务记录分别落盘；按记录键监听，避免读到完成前的旧历史。
   useEffect(() => {
-    void (async () => {
-      try {
-        const keys = [DL_HISTORY_KEY];
-        if (props.gallery) keys.push(`${DL_JOB_PREFIX}${props.gallery.galleryid}`);
-        const cfg = await chrome.storage.local.get(keys);
-        const list = cfg[DL_HISTORY_KEY] as DownloadJobRecord[] | undefined;
+    const currentKey = galleryId ? DL_JOB_PREFIX + galleryId : null;
+    let mounted = true;
+    let historyChanged = false;
+    let jobChanged = false;
+    setJob(null);
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area !== 'local') return;
+      if (changes[DL_HISTORY_KEY]) {
+        historyChanged = true;
+        const list = changes[DL_HISTORY_KEY].newValue;
         setHist(Array.isArray(list) ? list : []);
-        const cur = props.gallery
-          ? (cfg[`${DL_JOB_PREFIX}${props.gallery.galleryid}`] as DownloadJobRecord | undefined)
-          : undefined;
-        setJob(cur ?? null);
-      } catch {
-        setHist([]);
-        setJob(null);
       }
-    })();
-  }, [props.progress, props.gallery]);
+      if (currentKey && changes[currentKey]) {
+        jobChanged = true;
+        setJob((changes[currentKey].newValue as DownloadJobRecord | undefined) ?? null);
+      }
+    };
+    chrome.storage.onChanged.addListener(onChanged);
+    void chrome.storage.local.get(currentKey ? [DL_HISTORY_KEY, currentKey] : [DL_HISTORY_KEY]).then((cfg) => {
+      if (!mounted) return;
+      const list = cfg[DL_HISTORY_KEY];
+      if (!historyChanged) setHist(Array.isArray(list) ? list : []);
+      if (!jobChanged && currentKey) setJob((cfg[currentKey] as DownloadJobRecord | undefined) ?? null);
+    }).catch(() => undefined);
+    return () => {
+      mounted = false;
+      chrome.storage.onChanged.removeListener(onChanged);
+    };
+  }, [galleryId]);
 
   async function retryFailed(): Promise<void> {
     if (!props.gallery) return;
     setRetryMsg('');
     try {
-      await chrome.runtime.sendMessage({
+      const response = await chrome.runtime.sendMessage({
         type: `${CHANNEL}:retry-failed`,
+        workerId: props.downloadWorkerId,
         galleryid: props.gallery.galleryid,
-      });
-      setRetryMsg('已提交失败页重试，进度见上方。');
+      }) as { ok?: boolean; error?: string } | undefined;
+      setRetryMsg(response?.ok ? '已提交失败页重试，进度见上方。' : (response?.error ?? '下载器未响应。'));
     } catch (e) {
       setRetryMsg(`重试失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  async function exportDownloadDebug(): Promise<void> {
+    setDebugMsg('');
+    try {
+      const keys = [DL_DEBUG_KEY, DL_HISTORY_KEY];
+      if (props.gallery) keys.push(`${DL_JOB_PREFIX}${props.gallery.galleryid}`);
+      await chrome.runtime.sendMessage({ type: `${CHANNEL}:download-debug-flush`, workerId: props.downloadWorkerId }).catch(() => undefined);
+      const stored = await chrome.storage.local.get(keys);
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        note: '不包含图片内容和原始图片 URL；用于排查长任务进度、重试和并发变化。',
+        currentProgress: props.progress,
+        debug: stored[DL_DEBUG_KEY] ?? null,
+        currentJob: props.gallery ? stored[`${DL_JOB_PREFIX}${props.gallery.galleryid}`] ?? null : null,
+        recentHistory: stored[DL_HISTORY_KEY] ?? [],
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `hitomi-download-debug-${Date.now()}.json`;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setDebugMsg('已导出诊断 JSON。');
+    } catch (e) {
+      setDebugMsg(`导出失败：${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -367,7 +440,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
       app: 'hitomi-enhancer',
       version: 1,
       exportedAt: new Date().toISOString(),
-      settings: props.settings,
+      settings: exportableSettings(props.settings),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -385,18 +458,34 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
     input.value = '';
     if (!file) return;
     try {
-      const raw = JSON.parse(await file.text()) as { settings?: unknown };
-      const next = normalizeSettings(raw.settings ?? raw);
+      const raw = JSON.parse(await file.text()) as unknown;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('配置必须是对象');
+      const wrapper = raw as Record<string, unknown>;
+      if (Object.hasOwn(wrapper, 'app') && wrapper.app !== 'hitomi-enhancer') throw new Error('不是本扩展的配置');
+      const candidate = Object.hasOwn(wrapper, 'app') || Object.hasOwn(wrapper, 'settings') ? wrapper.settings : raw;
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) throw new Error('缺少设置内容');
+      const config = candidate as Record<string, unknown>;
+      const sections = ['filter', 'highlight', 'enhance', 'download', 'translate', 'adblock', 'reader', 'ui', 'toolbar', 'bridge'];
+      const roots = [...sections, 'enabled', 'preferFormat', 'concurrency'];
+      const present = roots.filter((key) => Object.hasOwn(config, key));
+      if (!present.length || (Object.hasOwn(config, 'enabled') && typeof config.enabled !== 'boolean')) throw new Error('没有有效设置');
+      if (sections.some((key) => Object.hasOwn(config, key) && (!config[key] || typeof config[key] !== 'object' || Array.isArray(config[key])))) {
+        throw new Error('设置格式无效');
+      }
+      const safe = Object.fromEntries(present.map((key) => [key, config[key]]));
+      const next = exportableSettings(normalizeSettings(safe));
       props.onReplace(next);
       setCfgMsg('配置已导入并生效。');
     } catch {
-      setCfgMsg('导入失败：文件不是有效的配置 JSON。');
+      setCfgMsg('导入失败：文件无有效设置，当前配置未更改。');
     }
   }
 
   const s = props.settings;
   const { stats, gallery, progress } = props;
-  const pct = progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
+  const pct = progress && progress.total > 0 ? Math.round((Math.min(progress.total, progress.settled ?? progress.done + progress.failed) / progress.total) * 100) : 0;
+  const elapsedSec = progress?.startedAt ? Math.max(1, (Date.now() - progress.startedAt) / 1000) : 0;
+  const speedMBps = progress && elapsedSec ? (progress.bytesFetched ?? 0) / elapsedSec / (1024 * 1024) : 0;
 
   const patchFilter = (k: keyof Settings['filter'], v: unknown) =>
     props.onPatch((prev) => ({ ...prev, filter: { ...prev.filter, [k]: v } }));
@@ -447,6 +536,16 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
   /** 「清空」的二次确认（就地展开，不用 window.confirm —— 见 panel.css 里 .resetwarn 那段说明） */
   const [clearAsk, setClearAsk] = useState<HlList | null>(null);
   const [dropZone, setDropZone] = useState<HlList | 'page' | null>(null);
+
+  // 预览打开、切换、重载或关闭时，旧页面的标签选择不能继续作用于新页面。
+  // 保留当前面板标签页和全局设置，只关闭页面相关的临时选择。
+  useLayoutEffect(() => {
+    setPickTag(null);
+    setAddTarget(null);
+    setAddQuery('');
+    setDropZone(null);
+    if (dragTag?.from === 'page') dragTag = null;
+  }, [props.pageContextRevision]);
 
   /** 页面标签栏的数据源：只含本页出现的标签（三栏 chip 不用它，见 props.labelTag） */
   const allPageTags = props.pageTags;
@@ -508,10 +607,11 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
     else acc.push({ kind: t.kind, tags: [t] });
     return acc;
   }, []);
-  // 页面标签栏默认只铺 `tag` 这一类。
-  // 列表页一张卡片上除了标签还有画师/系列/角色/类型/语言，全铺出来会淹掉真正要挑的标签，而且画师名往往又长又重复。
-  const defaultGroups = pageGroups.filter((g) => g.kind === 'tag');
-  const pageCollapsed = pageGroups.length > defaultGroups.length;
+  // 详情页默认展示当前作品的画师/社团；相关作品的作者仍收进「展开全部」。
+  const defaultGroups = pageGroups
+    .map((g) => ({ ...g, tags: g.kind === 'tag' ? g.tags : g.tags.filter((t) => t.currentCredit) }))
+    .filter((g) => g.tags.length > 0);
+  const pageCollapsed = pageGroups.some((g) => g.kind !== 'tag' && g.tags.some((t) => !t.currentCredit));
 
   /** 判断这次拖动是不是从网页上拖来的（原生 `<a>` 拖动只带 URL，不带我们的模块变量） */
   const isExternalDrag = (e: DragEvent): boolean =>
@@ -1018,6 +1118,42 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
 
       {tab === 'enhance' ? (
         <div class="bd">
+          <div class="sec">外观<em>当前：{isDarkTheme(s.ui.theme) ? '夜间' : '浅色'}</em></div>
+          <div class="seg" role="group" aria-label="外观模式">
+            {([['light', '浅色'], ['dark', '夜间'], ['auto', '定时']] as [ThemeMode, string][]).map(([mode, label]) => (
+              <button
+                key={mode}
+                class={s.ui.theme.mode === mode ? 'on' : ''}
+                aria-pressed={s.ui.theme.mode === mode}
+                onClick={() => props.onPatch((p) => ({ ...p, ui: { ...p.ui, theme: { ...p.ui.theme, mode } } }))}
+              >{label}</button>
+            ))}
+          </div>
+          {s.ui.theme.mode === 'auto' ? (
+            <>
+              <div class="row between">
+                <label class="lbl" for="he-night-start">夜间开始</label>
+                <input id="he-night-start" class="time-field" type="time" step="60" value={s.ui.theme.start}
+                  onChange={(e) => {
+                    const input = e.currentTarget as HTMLInputElement;
+                    if (!isClockTime(input.value)) { input.value = s.ui.theme.start; return; }
+                    const start = input.value;
+                    props.onPatch((p) => ({ ...p, ui: { ...p.ui, theme: { ...p.ui.theme, start } } }));
+                  }} />
+              </div>
+              <div class="row between">
+                <label class="lbl" for="he-night-end">夜间结束</label>
+                <input id="he-night-end" class="time-field" type="time" step="60" value={s.ui.theme.end}
+                  onChange={(e) => {
+                    const input = e.currentTarget as HTMLInputElement;
+                    if (!isClockTime(input.value)) { input.value = s.ui.theme.end; return; }
+                    const end = input.value;
+                    props.onPatch((p) => ({ ...p, ui: { ...p.ui, theme: { ...p.ui.theme, end } } }));
+                  }} />
+              </div>
+              <div class="hint">按本机时间自动切换，支持跨午夜；开始与结束相同时保持浅色。</div>
+            </>
+          ) : null}
           <div class="row between">
             <span class="lbl">展开被省略的标签</span>
             <Toggle checked={s.enhance.expandTags} onChange={(v) => patchEnhance('expandTags', v)} />
@@ -1031,13 +1167,13 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
           <div class="hint hint-desc">滚动到可见才请求，每页最多额外 25 个。</div>
 
           <div class="row between">
-            <span class="lbl">列表点画廊在新标签页打开</span>
+            <span class="lbl">列表点画廊以弹窗打开</span>
             <Toggle
               checked={s.enhance.openGalleryInNewTab}
               onChange={(v) => patchEnhance('openGalleryInNewTab', v)}
             />
           </div>
-          <div class="hint hint-desc">封面与标题都算，新开标签页打开。</div>
+          <div class="hint hint-desc">封面与标题都可打开详情弹窗；弹窗左上角可在新标签页打开，相关画廊在新窗口打开。</div>
 
           <div class="row between">
             <span class="lbl">非搜索页显示选页器</span>
@@ -1296,7 +1432,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
         <div class="bd">
           <div class="row between">
             <span class="lbl">当前作品</span>
-            <span class="meta">{gallery ? `${gallery.fileCount} 页` : '非详情页'}</span>
+            <span class="meta">{gallery ? `站点标注 ${gallery.fileCount} 页` : props.isDetail ? '详情加载中或不可用' : '非详情页'}</span>
           </div>
 
           <div class="row between">
@@ -1318,8 +1454,8 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               onChange={(v) => props.onPatch((p) => ({ ...p, download: { ...p.download, archive: v ? 'zip' : 'none' } }))}
             />
           </div>
-          <div class="hint hint-desc">打包成单个 <code>作品名.zip</code>；内存占用≈作品体积。</div>
-          <div class="hint hint-desc">逐张落盘到 <code>下载/hitomi/&lt;作品名&gt;/</code>，重名覆盖。</div>
+          <div class="hint hint-desc">打包成 <code>[作者]标题[语言][页数].zip</code>；多人用 <code>[第一作者+]</code>，没有画师时按社团名取首位，缺失项用 <code>NA</code>。</div>
+          <div class="hint hint-desc">逐张落盘到 <code>下载/hitomi/&lt;漫画标题&gt; [&lt;作品ID&gt;]/</code>。</div>
 
           <div class="row between">
             <span class="lbl">并发线程</span>
@@ -1330,7 +1466,7 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               onChange={(v) => props.onPatch((p) => ({ ...p, download: { ...p.download, concurrency: v } }))}
             />
           </div>
-          <div class="hint hint-desc">从 4 张爬坡，遇 503 自动退避。</div>
+          <div class="hint hint-desc">直接按设定并发启动；遇 503/网络超时会降并发、错峰重试，恢复后逐步加回。</div>
 
           <div class="row between">
             <span class="lbl">分卷体积（MB）</span>
@@ -1352,7 +1488,12 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               </button>
             )}
           </div>
-
+          {progress && gallery && progress.galleryid === gallery.galleryid && progress.total !== gallery.fileCount ? (
+            <div class="hint">本次入队 {progress.total} 页（仅计有效、去重后的图片链接）。</div>
+          ) : null}
+          {progress?.active && gallery && progress.galleryid && progress.galleryid !== gallery.galleryid ? (
+            <div class="hint">以下进度属于另一部正在下载的作品（ID：{progress.galleryid}）。</div>
+          ) : null}
           {progress && (progress.active || progress.done + progress.failed > 0) ? (
             <>
               <div class="bar">
@@ -1360,17 +1501,24 @@ export function App(props: AppProps) {  const [tab, setTab] = useState<TabId>('f
               </div>
               <div class="row between">
                 <span class="meta">
-                  {progress.phase === 'zipping'
+                  {progress.phase === 'awaiting-save'
+                    ? '等待浏览器保存 ZIP…'
+                    : progress.phase === 'zipping'
                     ? '打包中…'
+                    : progress.archiveSaveFailed
+                    ? 'ZIP 未保存'
                     : `完成 ${progress.done} · 失败 ${progress.failed} · 共 ${progress.total}`}
                   {progress.cancelled ? ' · 已取消' : ''}
                 </span>
                 <span class="meta">{pct}%</span>
               </div>
-              {progress.effectiveConcurrency ? (
-                <div class="meta">当前并发 {progress.effectiveConcurrency}</div>
-              ) : null}
+              <div class="meta">当前并发 {progress.effectiveConcurrency ?? 0} · 已收 {formatBytes(progress.bytesFetched ?? 0)} · 平均 {speedMBps.toFixed(2)} MB/s · 请求 {progress.attemptsTotal ?? 0} 次</div>
+              {progress.phase === 'awaiting-save' ? <div class="hint">请在浏览器下载面板确认保存，或在此取消。</div> : null}
               {progress.lastError ? <div class="hint err">{progress.lastError}</div> : null}
+              <div class="row" style={{ paddingTop: '4px' }}>
+                <button class="btn" onClick={() => void exportDownloadDebug()}>导出下载诊断日志</button>
+              </div>
+              {debugMsg ? <div class="hint">{debugMsg}</div> : null}
             </>
           ) : null}
 

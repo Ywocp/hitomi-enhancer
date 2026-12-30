@@ -1,0 +1,91 @@
+/* Page-only night palette. Avoid global inversion: covers and comic images stay unchanged. */
+html.he-dark {
+  color-scheme: dark;
+  --he-night-page: #222426;
+  --he-night-surface: #181a1b;
+  --he-night-card: #1b1d1e;
+  --he-night-border: #4d5356;
+  --he-night-text: #e8e6e3;
+  --he-night-muted: #a8a095;
+  --he-night-link: #d8dee8;
+}
+html.he-dark body { background: var(--he-night-page) !important; color: var(--he-night-text); }
+html.he-dark :is(.container, .content, .top-content, .bottom-content, .gallery-content, #loader-content) {
+  background-color: var(--he-night-surface) !important;
+  border-color: var(--he-night-border) !important;
+  box-shadow: none !important;
+}
+/* Dark Reader default colors sampled from the site's CSS; retain background images. */
+html.he-dark :is(.navbar, .donate) { background-color: #26354c !important; }
+html.he-dark .list-title { background-color: #53536d !important; border-color: #52606e !important; }
+html.he-dark .list-title :is(h3, h3 a) { color: #e8e6e3 !important; text-shadow: none; }
+/* Values are computed from the site's six type colors by Dark Reader 4.9.135
+   (Dynamic, default brightness/contrast). Per-type hues and borders remain distinct. */
+html.he-dark :is(.gallery-content > .dj, .gallery.dj-gallery) { --he-dr-title: #5f3030; --he-dr-artist: #520000; --he-dr-fg: #ca9696; --he-dr-border: #633131; }
+html.he-dark :is(.gallery-content > .cg, .gallery.cg-gallery) { --he-dr-title: #30305f; --he-dr-artist: #262a2b; --he-dr-fg: #a0b1cf; --he-dr-border: #313163; }
+html.he-dark :is(.gallery-content > .acg, .gallery.acg-gallery) { --he-dr-title: #305f5f; --he-dr-artist: #005252; --he-dr-fg: #96caca; --he-dr-border: #316363; }
+html.he-dark :is(.gallery-content > .manga, .gallery.manga-gallery) { --he-dr-title: #5f305f; --he-dr-artist: #520052; --he-dr-fg: #ca96ca; --he-dr-border: #633163; }
+html.he-dark :is(.gallery-content > .anime, .gallery.anime-gallery) { --he-dr-title: #3c5f30; --he-dr-artist: #145200; --he-dr-fg: #96ca96; --he-dr-border: #316331; }
+html.he-dark :is(.gallery-content > .imageset, .gallery.imageset-gallery) { --he-dr-title: #52585c; --he-dr-artist: #35393b; --he-dr-fg: #a69e92; --he-dr-border: #4d5356; }
+/* Improve image-set author contrast without changing other gallery text. */
+html.he-dark :is(.gallery-content > .imageset .artist-list, .gallery.imageset-gallery > #artists) { --he-dr-fg: #aaa296; }
+html.he-dark .gallery-content > :is(.dj, .cg, .acg, .manga, .anime, .imageset) {
+  background-color: var(--he-night-card) !important;
+  color: var(--he-dr-fg, var(--he-night-text)) !important;
+  border-color: var(--he-dr-border, var(--he-night-border)) !important;
+}
+html.he-dark :is(.gallery, .gallery-info, .dj-content) { color: var(--he-dr-fg, var(--he-night-text)); }
+html.he-dark :is(.gallery h1, .gallery-content h1.lillie) {
+  background-color: var(--he-dr-title, #39414c) !important;
+  color: #e8e6e3 !important;
+  text-shadow: none !important;
+}
+/* Unknown types use a readable fallback until the site's asynchronous type arrives. */
+html.he-dark :is(.gallery h2, .artist-list) {
+  background-color: var(--he-dr-artist, #34383f) !important;
+  color: var(--he-dr-fg, #e4e5e8) !important;
+}
+html.he-dark :is(.gallery td:first-child, .dj-content td:first-child) { color: var(--he-night-muted) !important; }
+html.he-dark :is(.gallery-info, .dj-content, .artist-list, #artists) a:not(.he-fav):not(.he-dis):not(.he-blk) { color: var(--he-dr-fg, var(--he-night-link)); }
+html.he-dark :is(.gallery-info, .dj-content, .artist-list, #artists) a:not(.he-fav):not(.he-dis):not(.he-blk):hover { color: #e8e6e3; }
+html.he-dark :is(.dj-date, .cg-date, .acg-date, .manga-date, .anime-date, .imageset-date, span.date) { color: var(--he-night-muted); }
+/* Only unclassified tags get neutral colors; favorite/disliked/blocked keep their meaning. */
+html.he-dark :is(.tags, .relatedtags) a:not(.he-fav):not(.he-dis):not(.he-blk) { background-color: #52585c !important; color: #e8e6e3 !important; }
+html.he-dark :is(.tags, .relatedtags) a:not(.he-fav):not(.he-dis):not(.he-blk):hover { background-color: #596579 !important; }
+html.he-dark .he-tr-row { background: #303238 !important; color: #d5e1ec !important; }
+html.he-dark :is(.thumbnail-list, .thumbnail-container, .video_backdrop, ul.simplePagerNav, .page-container, #nozomi-link, .he-more) {
+  background-color: #292c31 !important;
+  border-color: var(--he-night-border) !important;
+  color: var(--he-night-text) !important;
+}
+html.he-dark :is(.page-container li, .search-message, .he-more-meta) { color: var(--he-night-muted) !important; }
+html.he-dark :is(.page-container a, ul.simplePagerNav li a, #nozomi-link a) { color: #d8e1ed !important; }
+html.he-dark :is(.page-container a, ul.simplePagerNav li a, #nozomi-link a):hover { background-color: #414a59; color: #fff !important; }
+html.he-dark :is(#orderbydropdown, #query-input, #search-button, .he-jump) {
+  background: #303840 !important;
+  border-color: #687789 !important;
+  color: #edf2f8 !important;
+}
+/* Compact navigation keeps one continuous search capsule, rather than separate blocks. */
+html.he-dark.he-compact-nav .navbar .header-table { background: #29313d; }
+html.he-dark.he-compact-nav .navbar .header-table :is(#query-input, #search-button) { background: transparent !important; color: #eef3f9 !important; }
+html.he-dark .navbar .drop-button { background-color: #29313d; }
+html.he-dark .navbar .drop-button .icon-bar { background-color: #f5f5f5 !important; }
+html.he-dark #query-input::placeholder { color: #b9c4d2; }
+html.he-dark #search-suggestions li, html.he-dark #search-suggestions li a { background-color: #303840 !important; color: #e8e6e3 !important; }
+html.he-dark #search-suggestions li.selected, html.he-dark #search-suggestions li.selected > a,
+html.he-dark #search-suggestions li a:hover { background-color: #334458 !important; color: #f7f9fc !important; }
+html.he-dark #search-suggestions :is(.search-ns, .search-suggestion_total) { color: #c1cedc !important; }
+html.he-dark #search-suggestions strong { color: #e8f0fc !important; }
+html.he-dark :is(a, button, input, select, textarea):focus-visible { outline: 2px solid #a8c8ef; outline-offset: 2px; }
+html.he-dark #hitomi-enhancer-sidebar { background: #151c27 !important; }
+/* Animate only an explicit theme change, never initial load, page images or motion-reduced mode. */
+@media (prefers-reduced-motion: no-preference) {
+  html.he-theme-transition :is(body, .container, .content, .top-content, .bottom-content, .gallery-content, #loader-content,
+    .navbar, .donate, .list-title, .gallery, .gallery-info, .dj-content, .artist-list, #artists, .he-tr-row,
+    .gallery h1, .gallery h2, .gallery-content h1.lillie, .gallery-content > .dj, .gallery-content > .cg,
+    .gallery-content > .acg, .gallery-content > .manga, .gallery-content > .anime, .gallery-content > .imageset,
+    .artist-list a, #artists a, .gallery-info a, .dj-content a, .tags a, .relatedtags a) {
+    transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
+  }
+}

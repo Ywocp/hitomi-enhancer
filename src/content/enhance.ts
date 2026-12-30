@@ -97,33 +97,6 @@ export function applyTagFold(root: ParentNode, on: boolean): void {
   });
 }
 
-/**
- * 列表页「点画廊」在新标签页打开（封面 + 标题）。
- *
- * 选择器必须写成两处精确匹配，不能用 `a[href$=".html"]`：
- *  - 封面是 `.gallery-content > div > a.lillie`（class 在 <a> 自己身上）；
- *  - 标题的 <a> **class 是空串**，`lillie` 挂在父级 `h1` 上 ——
- *    这就是旧 `applyPreviewNewTab`（`.gallery-content a.lillie`）一直没能改到标题的原因。
- *  - 而卡片里的标签链接形如 `/tag/male%3Aanal-all.html`、`/type/doujinshi-all.html`
- *    同样以 .html 结尾，一把抓会把它们也改成新标签打开。
- *
- * 无缝加载追加的卡片不用单独接线：追加会触发 MutationObserver → runAll() → applyEnhance()。
- */
-const GALLERY_LINK = '.gallery-content > div > a.lillie, .gallery-content > div > h1.lillie > a';
-
-export function applyOpenGalleryInNewTab(root: ParentNode, on: boolean): void {
-  root.querySelectorAll<HTMLAnchorElement>(GALLERY_LINK).forEach((a) => {
-    if (on) {
-      a.target = '_blank';
-      // noopener：新标签拿不到 window.opener，避免站点脚本把它导航走
-      a.rel = 'noopener';
-    } else {
-      a.removeAttribute('target');
-      a.removeAttribute('rel');
-    }
-  });
-}
-
 /** 非搜索页在分页条插入跳页输入框 */
 export function applyPageJump(root: ParentNode, on: boolean): void {
   const existing = root.querySelector('.he-jump');
@@ -180,11 +153,23 @@ function setBadge(card: HTMLElement, pages: number): void {
 
 const pageCache = new Map<number, number>();
 const requested = new Set<number>();
-/** 要不要顺带补「角色」行（跟 showPages 走：同一份请求、同一套懒加载，不新增设置项） */
+const retryCounts = new Map<number, number>();
+const PAGE_BATCH_SIZE = 6;
+/** 要不要顺带补「角色」行（跟 showPages 走：同一套请求，不新增设置项） */
 let wantChars = false;
 let observer: IntersectionObserver | null = null;
 let queue: { id: number; card: HTMLElement }[] = [];
 let flushing = false;
+
+function retryMissingPage(id: number, card: HTMLElement): void {
+  requested.delete(id);
+  const attempts = retryCounts.get(id) ?? 0;
+  if (attempts >= 2) return;
+  retryCounts.set(id, attempts + 1);
+  window.setTimeout(() => {
+    if (card.isConnected && !pageCache.has(id)) enqueue(card);
+  }, 900 * (attempts + 1));
+}
 
 /** 站点在列表页不渲染角色行，这里按 galleries/<id>.js 里的 characters 补一行 */
 interface CharRow {
@@ -239,7 +224,8 @@ export function takeCharsDirty(): boolean {
 async function flush(): Promise<void> {
   if (flushing || queue.length === 0) return;
   flushing = true;
-  const batch = queue.splice(0, 30);
+  // Background 每批并发 6 个；按同一窗口分批，让可用卡片先在一个往返后重筛，再继续填充长列表。
+  const batch = queue.splice(0, PAGE_BATCH_SIZE);
   const ids = [...new Set(batch.map((b) => b.id))];
 
   try {
@@ -255,16 +241,20 @@ async function flush(): Promise<void> {
       const n = pages[String(id)];
       if (n && n > 0) {
         pageCache.set(id, n);
+        retryCounts.delete(id);
         setBadge(card, n);
         if (firstBadgeAt > 0 && !document.documentElement.dataset.hePagesMs) {
           document.documentElement.dataset.hePagesMs = String(Math.round(performance.now() - firstBadgeAt));
         }
+      } else {
+        retryMissingPage(id, card);
       }
       const cs = chars[String(id)];
       if (cs && cs.length > 0) injectCharRow(card, cs);
     }
   } catch {
-    // 网络失败不重试，保留未标注状态
+    // 网络失败时释放请求标记并做有限重试，避免新页上的卡片永久停留在「页数未知」。
+    for (const { id, card } of batch) retryMissingPage(id, card);
   } finally {
     flushing = false;
     if (queue.length > 0) void flush();
@@ -285,10 +275,11 @@ function enqueue(card: HTMLElement): void {
   void flush();
 }
 
-/** 列表被替换（翻页/筛选）时重建观察器 */
+/** 列表被替换（翻页/筛选）时重建观察器。清队列时释放尚未发出的 id，确保重绘后的卡片能重新入队。 */
 export function resetPages(): void {
   observer?.disconnect();
   observer = null;
+  for (const { id } of queue) if (!pageCache.has(id)) requested.delete(id);
   queue = [];
 }
 
@@ -440,7 +431,6 @@ export function applyDetailPages(root: ParentNode, gallery: GalleryData | null):
 export function applyEnhance(root: ParentNode, s: Settings['enhance'], needPages = false): void {
   // 关掉开关也要调一次：上一轮自动摊开的标签得收回去
   applyTagFold(root, s.expandTags);
-  applyOpenGalleryInNewTab(root, s.openGalleryInNewTab);
   applyPageJump(root, s.pageJump);
   observePages(root, s.showPages, needPages);
 }

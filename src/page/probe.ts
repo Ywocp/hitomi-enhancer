@@ -13,16 +13,19 @@ interface RawFile {
 
 interface PageWindow {
   galleryinfo?: {
-    galleryid?: number;
+    id?: string | number;
+    galleryid?: string | number;
     title?: string;
+    japanese_title?: string;
     artists?: { artist: string }[];
+    groups?: { group: string }[];
     files?: RawFile[];
     /** 站点给的语言 tag（英文小写名）。图片翻译按它选 from，比让服务端猜更准 */
     language?: string;
     language_url?: string;
     language_localname?: string;
   };
-  galleryid?: number;
+  galleryid?: string | number;
   url_from_url_from_hash?: (
     galleryid: number,
     image: RawFile,
@@ -34,12 +37,21 @@ interface PageWindow {
 
 const w = window as unknown as PageWindow;
 
+function galleryId(): number {
+  const pathId = /-(\d+)\.html$/i.exec(location.pathname)?.[1];
+  for (const raw of [w.galleryinfo?.galleryid, w.galleryinfo?.id, w.galleryid, pathId]) {
+    const id = Number(raw);
+    if (Number.isSafeInteger(id) && id > 0) return id;
+  }
+  return 0;
+}
+
 function build(dir: 'webp' | 'avif'): DownloadFile[] {
   const gi = w.galleryinfo;
   const fn = w.url_from_url_from_hash;
   if (!gi?.files?.length || typeof fn !== 'function') return [];
 
-  const gid = gi.galleryid ?? w.galleryid ?? 0;
+  const gid = galleryId();
   return gi.files.map((f) => {
     let url = '';
     try {
@@ -87,9 +99,11 @@ function emit(): void {
     {
       channel: CHANNEL,
       type: 'hitomi-enhancer:gallery',
-      galleryid: gi.galleryid ?? w.galleryid ?? 0,
+      galleryid: galleryId(),
       title: gi.title || document.title,
+      originalTitle: gi.japanese_title,
       artists: (gi.artists ?? []).map((a) => a.artist),
+      groups: (gi.groups ?? []).map((g) => g.group),
       // 语言 tag 原样透传（不做映射：映射表在 shared/langmap.ts，只有一个来源）
       language: String(gi.language ?? '').trim().toLowerCase(),
       fileCount: gi.files?.length ?? 0,

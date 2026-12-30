@@ -272,3 +272,11 @@ body {
   color: var(--he-warn);
   font-size: 11.5px;
 }
+
+/* Extension popup follows the same schedule as the page. */
+:root.he-dark { color-scheme:dark; --he-text:#e3eaf3; --he-sub:#abb9cb; --he-border:#4b5b70; --he-bg:#151c27; --he-soft:#202b39; --he-ok:#8bc9a5; --he-ok-bg:#254437; --he-warn:#ffb2b2; --he-warn-bg:#4a292e; }
+:root.he-dark .master:hover { background:#2c3a4b; }
+:root.he-dark .sw { background:#586779; }
+:root.he-dark .sw.on { background:#719bc7; }
+:root.he-dark .seg button, :root.he-dark .btn:not(.primary) { background:#253243; color:#d7e1ef; }
+:root.he-dark .seg button.on { background:#58769b; color:#fff; }

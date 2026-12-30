@@ -1,0 +1,50 @@
+/* Preserve the original site's navbar, card geometry, borders and colors.
+   Only provide an independent, solid-color surface for translated titles. */
+/* One flat intermediate color per work type; no gradient or change to site geometry. */
+:is(.gallery-content > .dj, .gallery.dj-gallery) { --he-title-bridge: #e6b3b3; }
+:is(.gallery-content > .cg, .gallery.cg-gallery) { --he-title-bridge: #b3b3e6; }
+:is(.gallery-content > .acg, .gallery.acg-gallery) { --he-title-bridge: #b3e6e6; }
+:is(.gallery-content > .manga, .gallery.manga-gallery) { --he-title-bridge: #e6b3e6; }
+:is(.gallery-content > .anime, .gallery.anime-gallery) { --he-title-bridge: #b3e6b3; }
+:is(.gallery-content > .imageset, .gallery.imageset-gallery) { --he-title-bridge: #b3b3b3; }
+html.he-dark :is(.gallery-content > .dj, .gallery.dj-gallery) { --he-title-bridge: #591818; }
+html.he-dark :is(.gallery-content > .cg, .gallery.cg-gallery) { --he-title-bridge: #2b2d45; }
+html.he-dark :is(.gallery-content > .acg, .gallery.acg-gallery) { --he-title-bridge: #185959; }
+html.he-dark :is(.gallery-content > .manga, .gallery.manga-gallery) { --he-title-bridge: #591859; }
+html.he-dark :is(.gallery-content > .anime, .gallery.anime-gallery) { --he-title-bridge: #285918; }
+html.he-dark :is(.gallery-content > .imageset, .gallery.imageset-gallery) { --he-title-bridge: #44494c; }
+.content > .gallery > #gallery-brand + .he-tr-row,
+.gallery-content > :is(.dj, .cg, .acg, .manga, .anime, .imageset) > h1.lillie + .he-tr-row {
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 0;
+  background: var(--he-title-bridge, #d0d7de) !important;
+  color: #333 !important;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+html.he-dark .content > .gallery > #gallery-brand + .he-tr-row,
+html.he-dark .gallery-content > :is(.dj, .cg, .acg, .manga, .anime, .imageset) > h1.lillie + .he-tr-row {
+  background: var(--he-title-bridge, #35393b) !important;
+  color: #e8e6e3 !important;
+}
+@media (min-width: 769px) {
+  .gallery-content > :is(.dj, .cg, .acg, .manga, .anime, .imageset) > h1.lillie + .he-tr-row { padding-left: 300px; }
+}
+@media (max-width: 768px) {
+  .gallery-content > :is(.dj, .cg, .acg, .manga, .anime, .imageset) > h1.lillie + .he-tr-row { padding: 4px 10px !important; }
+
+  /* Keep the native detail table inside the viewport; do not clip its tag links. */
+  .gallery .gallery-info { box-sizing: border-box; min-width: 0; max-width: 100%; }
+  .gallery .gallery-info > table, .gallery table.tags { width: 100%; max-width: 100%; table-layout: fixed; }
+  .gallery .gallery-info > table tr > :first-child:not(:last-child) { width: 7em; max-width: 35%; }
+  .gallery .gallery-info > table :is(td, th), .gallery table.tags :is(td, th) { overflow-wrap: anywhere; }
+  .gallery :is(.gallery-info .tags, table.tags) { max-width: 100%; box-sizing: border-box; }
+  .gallery :is(.gallery-info .tags, table.tags) :is(li, a) {
+    max-width: 100%; box-sizing: border-box; white-space: normal; overflow-wrap: anywhere;
+  }
+}

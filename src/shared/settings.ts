@@ -1,4 +1,5 @@
 import { DEFAULT_AD_SUBSCRIPTIONS, DEFAULT_SETTINGS, GALLERY_TYPES, type Settings } from './types';
+import { normalizeTheme } from './theme';
 
 export function clamp(n: number, min: number, max: number): number {
   return Math.min(Math.max(n, min), max);
@@ -106,6 +107,7 @@ export function normalizeSettings(raw: unknown): Settings {
     merged.adblock.subscriptions = [...DEFAULT_AD_SUBSCRIPTIONS];
   }
   merged.adblock.subsUpdatedAt = Math.max(0, Number(merged.adblock.subsUpdatedAt) || 0);
+  merged.ui.theme = normalizeTheme(merged.ui.theme);
   merged.ui.navMerge = merged.ui.navMerge !== false;
   merged.ui.showHints = merged.ui.showHints !== false;
   // 三个枚举走白名单：导入的 JSON 可能带任意字符串，落到 content 侧会变成静默失效

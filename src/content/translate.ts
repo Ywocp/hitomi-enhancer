@@ -1,5 +1,5 @@
 import { AUTO_TAG_KEY, EHTAG_KEY, type EhtagCache, type Settings } from '../shared/types';
-import { ehtagLookup, namespaceFromHref, sanitizeText } from '../shared/ehtag';
+import { ehtagLookup, namespaceFromHref, normalizeKnownTagLabel, normalizeTagKey, sanitizeText } from '../shared/ehtag';
 import { kindOfTag, tagUrl } from '../shared/tagurl';
 
 /** 站点 UI 文案（内置，不走网络） */
@@ -40,24 +40,62 @@ const CACHE_STORAGE_KEY = 'translateCache';
 
 let cache: Record<string, string> = {};
 let cacheLoaded = false;
+let cacheRevision = 0;
 let saveTimer = 0;
+const cachePending = new Map<string, string | null>();
+const writeChains = new Map<string, Promise<void>>();
+
+function cachedRecord(value: unknown, pending: Map<string, string | null>): Record<string, string> {
+  const next: Record<string, string> = Object.create(null) as Record<string, string>;
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const [key, text] of Object.entries(value)) if (typeof text === 'string') next[key] = text;
+  }
+  for (const [key, text] of pending) {
+    if (text === null) delete next[key];
+    else next[key] = text;
+  }
+  return next;
+}
+
+// Keep pending local changes when another tab/sync updates storage; do not replace the whole table with a stale snapshot.
+function persistPending(key: string, pending: Map<string, string | null>): void {
+  const previous = writeChains.get(key) ?? Promise.resolve();
+  const next = previous.then(async () => {
+    if (!pending.size) return;
+    const snapshot = new Map(pending);
+    try {
+      const cfg = await chrome.storage.local.get(key);
+      await chrome.storage.local.set({ [key]: cachedRecord(cfg[key], snapshot) });
+      for (const [name, value] of snapshot) {
+        if (pending.has(name) && pending.get(name) === value) pending.delete(name);
+      }
+    } catch (error) {
+      document.documentElement.dataset.heCacheError = key;
+      console.warn('[hitomi-enhancer] 翻译缓存写入失败，将在下次更改时重试', error);
+    }
+  });
+  writeChains.set(key, next);
+}
 
 async function loadCache(): Promise<void> {
   if (cacheLoaded) return;
+  const revision = cacheRevision;
   try {
     const cfg = await chrome.storage.local.get(CACHE_STORAGE_KEY);
-    cache = (cfg[CACHE_STORAGE_KEY] as Record<string, string> | undefined) ?? {};
-  } catch {
-    cache = {};
+    if (revision === cacheRevision) {
+      cache = cachedRecord(cfg[CACHE_STORAGE_KEY], cachePending);
+      cacheLoaded = true;
+      if (document.documentElement.dataset.heCacheError === CACHE_STORAGE_KEY) delete document.documentElement.dataset.heCacheError;
+    }
+  } catch (error) {
+    document.documentElement.dataset.heCacheError = CACHE_STORAGE_KEY;
+    console.warn('[hitomi-enhancer] 读取翻译缓存失败，将在下次重试', error);
   }
-  cacheLoaded = true;
 }
 
 function persistCache(): void {
   window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => {
-    void chrome.storage.local.set({ [CACHE_STORAGE_KEY]: cache }).catch(() => undefined);
-  }, 1500);
+  saveTimer = window.setTimeout(() => persistPending(CACHE_STORAGE_KEY, cachePending), 1500);
 }
 
 // ---------- 自动翻译的标签译文（与词库分开） ----------
@@ -73,26 +111,31 @@ function persistCache(): void {
  */
 let autoTags: Record<string, string> = {};
 let autoLoaded = false;
+let autoRevision = 0;
 let autoSaveTimer = 0;
+const autoPending = new Map<string, string | null>();
 
 const autoKey = (slug: string, target: string): string => `${target}|${slug.toLowerCase()}`;
 
 async function loadAuto(): Promise<void> {
   if (autoLoaded) return;
+  const revision = autoRevision;
   try {
     const cfg = await chrome.storage.local.get(AUTO_TAG_KEY);
-    autoTags = (cfg[AUTO_TAG_KEY] as Record<string, string> | undefined) ?? {};
-  } catch {
-    autoTags = {};
+    if (revision === autoRevision) {
+      autoTags = cachedRecord(cfg[AUTO_TAG_KEY], autoPending);
+      autoLoaded = true;
+      if (document.documentElement.dataset.heCacheError === AUTO_TAG_KEY) delete document.documentElement.dataset.heCacheError;
+    }
+  } catch (error) {
+    document.documentElement.dataset.heCacheError = AUTO_TAG_KEY;
+    console.warn('[hitomi-enhancer] 读取标签缓存失败，将在下次重试', error);
   }
-  autoLoaded = true;
 }
 
 function persistAuto(): void {
   window.clearTimeout(autoSaveTimer);
-  autoSaveTimer = window.setTimeout(() => {
-    void chrome.storage.local.set({ [AUTO_TAG_KEY]: autoTags }).catch(() => undefined);
-  }, 1200);
+  autoSaveTimer = window.setTimeout(() => persistPending(AUTO_TAG_KEY, autoPending), 1200);
 }
 
 // 词库更新后，剪掉已经被词库覆盖的机翻条目。
@@ -109,6 +152,8 @@ function pruneAutoByDict(next: EhtagCache | null): void {
     if (target !== 'zh-Hans') continue;
     if (ehtagLookup(next, slug)) {
       delete autoTags[key];
+      autoPending.set(key, null);
+      autoRevision++;
       dropped += 1;
     }
   }
@@ -123,18 +168,49 @@ function pruneAutoByDict(next: EhtagCache | null): void {
 /** 词库常驻内存：第一次从 chrome.storage.local 异步读一遍，之后只读内存。模块加载时就发起读请求（不 await），首屏渲染不等它 */
 let dict: EhtagCache | null = null;
 let dictReady: Promise<void> | null = null;
+let dictRevision = 0;
 /** 最近一次翻译用的配置，词库热更新后据此重跑一轮 */
 let lastSettings: Settings['translate'] | null = null;
+let tagRevision = 0;
+
+// 标签必须是短译名。拒答和解说即使是非空字符串，也不能作为标签使用。
+const TAG_REFUSAL = /(?:无法|不能|不便)(?:为你|为您|继续)?(?:提供|协助|翻译|回答|处理)|(?:抱歉|对不起)[，,！!。 ]|敏感(?:内容|主题)|请遵守|\b(?:i (?:can(?:not|'t)|am unable to)|sorry[,!]|as an ai)\b/iu;
+
+function shortTagLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const text = sanitizeText(raw).trim();
+  if (!text || Array.from(text).length > 36 || /[\r\n。！？!?；;]/u.test(text) || TAG_REFUSAL.test(text)) return '';
+  return text;
+}
+
+function tagSource(href: string, original: string): { text: string; ns?: string } {
+  const match = /\/(tag|artist|series|character|group|circle)\/([^/?#]+?)-all\.html(?:[?#]|$)/i.exec(href);
+  const ns = namespaceFromHref(href);
+  if (!match) return { text: original, ns };
+  try {
+    const slug = decodeURIComponent(match[2]);
+    const text = match[1].toLowerCase() === 'tag' && ns ? slug.slice(ns.length + 1) : slug;
+    return { text: normalizeTagKey(text) || original, ns: ns === 'circle' ? 'group' : ns };
+  } catch {
+    return { text: original, ns };
+  }
+}
 
 function loadDict(): Promise<void> {
   if (!dictReady) {
+    const revision = dictRevision;
     dictReady = (async () => {
       try {
         const cfg = await chrome.storage.local.get(EHTAG_KEY);
-        dict = (cfg[EHTAG_KEY] as EhtagCache | undefined) ?? null;
-      } catch {
-        // 存储不可用（极端隔离环境）→ 当作没装词库
-        dict = null;
+        if (revision === dictRevision) {
+          dict = (cfg[EHTAG_KEY] as EhtagCache | undefined) ?? null;
+          if (document.documentElement.dataset.heCacheError === EHTAG_KEY) delete document.documentElement.dataset.heCacheError;
+        }
+      } catch (error) {
+        // 失败不能永久缓存空值；下次翻译时重新读取。
+        if (revision === dictRevision) dictReady = null;
+        document.documentElement.dataset.heCacheError = EHTAG_KEY;
+        console.warn('[hitomi-enhancer] 读取词库失败，将在下次重试', error);
       }
     })();
   }
@@ -151,17 +227,22 @@ function dictFor(s: Settings['translate']): EhtagCache | null {
 // 面板「页面标签栏」用的纯查表：给一个标签 slug（裸名）返回展示文本。
 // 顺序与页面上完全一致（词库优先、机翻次之）：面板 chip 的文案必须和页面上那个标签的文案一样，否则用户点 chip 会觉得点错了东西。
 export function tagLabelOf(slug: string, kind: string, s: Settings['translate']): string {
+  const key = normalizeTagKey(slug);
+  const qualified = kind === 'tag' ? /^(male|female|mixed|other):(.+)$/.exec(key) : null;
+  const text = qualified?.[2] ?? key;
+  const ns = qualified?.[1] ?? (kind === 'series' ? 'parody' : kind === 'tag' ? undefined : kind);
   const local = dictFor(s);
-  if (local) {
-    // kind 与词库 namespace 不总是一致（series → parody），交给 ehtag 内部按 href 语义处理
-    const ns = kind === 'series' ? 'parody' : kind;
-    const hit = ehtagLookup(local, slug, ns);
-    if (hit) return hit;
+  const hit = ehtagLookup(local, text, ns);
+  if (hit) return hit;
+  if (s.offlineDict && s.target === 'zh-Hans') {
+    const bundledKey = dictionaryKey(text, ns);
+    const found = bundledLabels.get(bundledKey);
+    if (found) return normalizeKnownTagLabel(text, ns, found);
+    if (!bundledLabels.has(bundledKey)) return slug;
   }
-  // 词库没收录 → 用页面侧已经机翻并缓存下来的同一份译文（有性别符号也不影响，slug 里没有）
-  // sanitizeText：机翻缓存是存进 chrome.storage 又经云同步下发的，老版本存进去的
-  // "<p>女性</p>" 这类脏值会一直留着 —— 出口统一剥一次，别让面板 chip 再显示标签。
-  return sanitizeText(autoTags[autoKey(slug, s.target)]) || slug;
+  const cached = shortTagLabel(autoTags[autoKey(text, s.target)]) || shortTagLabel(cache[cacheKey(text, s.target)]);
+  if (!cached) return slug;
+  return s.target === 'zh-Hans' ? normalizeKnownTagLabel(text, ns, cached) : cached;
 }
 
 // 面板三栏 chip 的跳转目标：slug → 该标签在 hitomi 上的画廊列表路径。
@@ -176,6 +257,62 @@ export function tagPathOf(slug: string, s: Settings['translate']): string {
 export function tagKindOf(slug: string, s: Settings['translate']): string {
   if (!s.offlineDict) return kindOfTag(slug, null);
   return kindOfTag(slug, dict?.map ?? null);
+}
+
+// ---------- 标题关键词 × 词库对齐 ----------
+//
+// 标题关键词屏蔽要同时覆盖中文与英文：用户填「巨乳」时也要命中英文标题里的 "Big Breasts"，
+// 反之填英文也要命中已翻译标题里的中文词。映射完全来自当前离线词库（只读内存，不发请求）。
+
+let revDictRef: EhtagCache | null = null;
+let revIndex: Map<string, Set<string>> | null = null;
+
+function reverseDict(d: EhtagCache): Map<string, Set<string>> {
+  if (revIndex && revDictRef === d) return revIndex;
+  const idx = new Map<string, Set<string>>();
+  for (const [key, rawVal] of Object.entries(d.map ?? {})) {
+    const val = sanitizeText(rawVal).trim().toLowerCase();
+    if (!val) continue;
+    // 只取裸名：标题里写的是 `big breasts`，不会写 `female:big breasts`
+    const bare = (key.includes(':') ? key.slice(key.indexOf(':') + 1) : key).trim().toLowerCase();
+    if (!bare || bare === val) continue;
+    let set = idx.get(val);
+    if (!set) {
+      set = new Set<string>();
+      idx.set(val, set);
+    }
+    if (set.size < 24) set.add(bare);
+  }
+  revDictRef = d;
+  revIndex = idx;
+  return idx;
+}
+
+const KEYWORD_NS = ['female', 'male', 'mixed', 'other', 'language', 'type', 'parody', 'character', 'artist', 'group', 'cosplayer', 'location'];
+
+/**
+ * 一个标题关键词的所有可匹配形态（全部小写）：原文、词库直译、以及词库反查出来的英文裸名。
+ * 只做精确词条对齐，不做模糊扩散，避免「一个中文词命中几十个无关英文」。
+ */
+export function titleKeywordVariants(keyword: string): string[] {
+  const k = normalizeTagKey(keyword ?? '');
+  if (!k) return [];
+  const out = new Set<string>([k]);
+  const d = dict;
+  if (d?.map) {
+    const add = (v: string | undefined): void => {
+      if (!v) return;
+      const s = normalizeTagKey(sanitizeText(v));
+      if (s && out.size < 24) out.add(s);
+    };
+    add(d.map[k]);
+    if (!k.includes(':')) {
+      for (const ns of KEYWORD_NS) add(d.map[`${ns}:${k}`]);
+    }
+    const rev = reverseDict(d).get(k);
+    if (rev) for (const en of rev) if (out.size < 24) out.add(en);
+  }
+  return [...out].filter(Boolean);
 }
 
 async function fetchTranslations(texts: string[], s: Settings['translate']): Promise<void> {
@@ -198,8 +335,13 @@ async function fetchTranslations(texts: string[], s: Settings['translate']): Pro
 
     if (res?.ok && res.map) {
       const got = Object.entries(res.map).filter(([, v]) => v);
-      for (const [k, v] of got) cache[cacheKey(k, s.target)] = v;
-      persistCache();
+      for (const [k, v] of got) {
+        const key = cacheKey(k, s.target);
+        cache[key] = v;
+        cachePending.set(key, v);
+        cacheRevision++;
+      }
+      if (got.length) persistCache();
       // 一条都没回来 = 在线机翻在本机不可用（Bing 空 body / Google 连不通）。打标记给面板与回归脚本看，避免把「网络不可达」误判成「译文渲染坏了」。
       if (got.length === 0 && missing.length > 0) el.dataset.heMt = 'off';
       else delete el.dataset.heMt;
@@ -249,25 +391,75 @@ export function translateUi(on: boolean): void {
 // 以前这里写死 `/tag/`，于是 `/character/…`、`/artist/…`、`/group/…`、
 // `/series/…` 一条都进不来 —— 实测详情页「角色」行（`ul#characters`）里的 `/character/reimu%20hakurei-all.html` 从来没被翻译过，就是这么漏的。
 const TAG_SELECTOR =
-  '.relatedtags a, .artist-list a, .series-list a, #tags a, ' +
+  '.relatedtags a, .artist-list a, .series-list a, #tags a, #artists a[href*="/artist/"], ' +
   '.gallery-info a[href*="/tag/"], .gallery-info a[href*="/character/"], ' +
   '.gallery-info a[href*="/artist/"], .gallery-info a[href*="/group/"], ' +
   '.gallery-info a[href*="/series/"], .gallery-info a[href*="/circle/"], ' +
   '.dj-desc .he-chars a';
 
-// 面板点「更新词库」后 background 会写 `ehtag:dict`，这里同步内存副本，并把页面上已翻译标签的标记清掉重跑一轮 —— 不用刷新页面就能看到新词库。
-// 在线结果缓存（translateCache）不动，未命中词库的标签行为不变。
+let onTagRefresh: (() => void) | null = null;
+export function setTagRefreshListener(listener: () => void): void { onTagRefresh = listener; }
+
+function differences(before: Record<string, string>, after: Record<string, string>): Set<string> {
+  return new Set([...new Set([...Object.keys(before), ...Object.keys(after)])].filter((key) => before[key] !== after[key]));
+}
+
+// 词库和自动翻译由不同上下文写入：读取完成前和其他标签页更新时都要同步。
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'local' || !changes[EHTAG_KEY]) return;
-  dict = (changes[EHTAG_KEY].newValue as EhtagCache | undefined) ?? null;
-  dictReady = Promise.resolve();
-  // 词库变新了：先剪掉被它覆盖的机翻条目，再重跑翻译
-  pruneAutoByDict(dict);
-  for (const a of document.querySelectorAll<HTMLAnchorElement>(TAG_SELECTOR)) {
-    delete a.dataset.heTr;
-    delete a.dataset.hePending;
+  // Download progress also uses storage.local and can update several times a second.
+  if (area !== 'local' || (!changes[AUTO_TAG_KEY] && !changes[CACHE_STORAGE_KEY] && !changes[EHTAG_KEY])) return;
+  let autoChanged = new Set<string>();
+  let cacheChanged = new Set<string>();
+  if (changes[AUTO_TAG_KEY]) {
+    const next = cachedRecord(changes[AUTO_TAG_KEY].newValue, autoPending);
+    autoChanged = differences(autoTags, next);
+    autoTags = next;
+    autoRevision++;
+    autoLoaded = true;
   }
-  if (lastSettings?.tags) void translateTags(document, lastSettings);
+  if (changes[CACHE_STORAGE_KEY]) {
+    const next = cachedRecord(changes[CACHE_STORAGE_KEY].newValue, cachePending);
+    cacheChanged = differences(cache, next);
+    cache = next;
+    cacheRevision++;
+    cacheLoaded = true;
+  }
+  const nodes = [...document.querySelectorAll<HTMLAnchorElement>(TAG_SELECTOR)];
+  const dictChanged = !!changes[EHTAG_KEY];
+  if (dictChanged) {
+    tagRevision++;
+    dictRevision++;
+    dict = (changes[EHTAG_KEY].newValue as EhtagCache | undefined) ?? null;
+    dictReady = Promise.resolve();
+    pruneAutoByDict(dict);
+    for (const a of nodes) {
+      delete a.dataset.heTr;
+      delete a.dataset.hePending;
+    }
+  } else if (lastSettings?.tags && (autoChanged.size || cacheChanged.size)) {
+    const target = lastSettings.target;
+    const affected = nodes.filter((a) => {
+      const raw = a.dataset.heOrig ?? (a.textContent ?? '').trim();
+      const clean = raw.replace(/[♂♀]/g, '').trim();
+      const { text } = tagSource(a.getAttribute('href') ?? '', clean);
+      // A sync may supply the first translation for an unmarked, previously untranslated tag.
+      return a.dataset.heTr !== 'dict' &&
+        (autoChanged.has(autoKey(text, target)) || cacheChanged.has(cacheKey(text, target)) || cacheChanged.has(cacheKey(clean, target)));
+    });
+    if (affected.length) {
+      tagRevision++;
+      // Any previous network response now belongs to an older revision.
+      nodes.forEach((a) => { delete a.dataset.hePending; });
+      affected.forEach((a) => { if (a.dataset.heTr === 'auto') delete a.dataset.heTr; });
+    } else {
+      onTagRefresh?.();
+      return;
+    }
+  } else if (!dictChanged) {
+    return;
+  }
+  if (lastSettings?.tags) void translateTags(document, lastSettings).then(() => onTagRefresh?.());
+  else onTagRefresh?.();
 });
 
 // 改写标签文本前，把原文存进 data-he-orig。
@@ -287,6 +479,8 @@ function keepOrig(a: HTMLAnchorElement, raw: string): void {
  *    这里用同一张 UI_DICT 反向替换回英文。
  */
 export function restoreTranslations(root: ParentNode = document): void {
+  tagRevision++;
+  lastSettings = null;
   root.querySelectorAll<HTMLAnchorElement>('a[data-he-orig]').forEach((a) => {
     const orig = a.dataset.heOrig ?? '';
     if (orig) a.textContent = orig;
@@ -296,7 +490,7 @@ export function restoreTranslations(root: ParentNode = document): void {
     if (a.title) a.removeAttribute('title');
   });
   root.querySelectorAll<HTMLElement>('.he-tr-title, .he-tr-row').forEach((n) => n.remove());
-  root.querySelectorAll<HTMLElement>('[data-he-tr]').forEach((n) => {
+  root.querySelectorAll<HTMLElement>('[data-he-tr], [data-he-pending]').forEach((n) => {
     delete n.dataset.heTr;
     delete n.dataset.hePending;
   });
@@ -334,104 +528,154 @@ function genderMark(raw: string): string {
   return '';
 }
 
+function tagPreviewTitle(original: string, translated: string): string {
+  const source = original.trim();
+  const target = translated.trim();
+  return target && target !== source ? '原文：' + source + '\n译名：' + target : source;
+}
+
+// 用标签专用请求处理词库缺词，避免将拒答写入与标题共用的缓存。
+const rejectedTags = new Set<string>();
+const bundledLabels = new Map<string, string | null>();
+const dictionaryKey = (text: string, ns?: string) => (ns ?? '') + ':' + text;
+
+async function lookupBundledTags(queries: { text: string; ns?: string }[]): Promise<void> {
+  const unique = [...new Map(queries.map((q) => [dictionaryKey(q.text, q.ns), q])).values()]
+    .filter((q) => !bundledLabels.has(dictionaryKey(q.text, q.ns)));
+  for (let i = 0; i < unique.length; i += 256) {
+    const batch = unique.slice(i, i + 256);
+    try {
+      const reply = (await chrome.runtime.sendMessage({
+        type: 'hitomi-enhancer:dict-bundled-tags', queries: batch,
+      })) as { ready?: boolean; labels?: (string | null)[] } | undefined;
+      if (reply?.ready && reply.labels?.length === batch.length) {
+        const labels = reply.labels;
+        batch.forEach((q, index) => bundledLabels.set(dictionaryKey(q.text, q.ns), labels[index]));
+      }
+    } catch {
+      // Leave the lookup unresolved: an unavailable dictionary is not a confirmed miss.
+    }
+  }
+}
+
 export async function translateTags(root: ParentNode, s: Settings['translate']): Promise<void> {
-  if (!s.tags) return;
-  await loadCache();
-  await loadDict();
-  await loadAuto();
+  const previous = lastSettings;
+  const changed = previous && (previous.tags !== s.tags || previous.target !== s.target || previous.offlineDict !== s.offlineDict);
+  if (changed) {
+    tagRevision++;
+    for (const a of root.querySelectorAll<HTMLAnchorElement>(TAG_SELECTOR)) {
+      if (a.dataset.heOrig) {
+        a.textContent = a.dataset.heOrig;
+        a.title = a.dataset.heOrig;
+      }
+      delete a.dataset.heTr;
+      delete a.dataset.hePending;
+    }
+  }
   lastSettings = s;
+  if (!s.tags) return;
+  const revision = tagRevision;
+  await loadDict();
+  if (revision !== tagRevision) return;
+  await Promise.all([loadCache(), loadAuto()]);
+  if (revision !== tagRevision) return;
 
   const localDict = dictFor(s);
   const nodes = [...root.querySelectorAll<HTMLAnchorElement>(TAG_SELECTOR)];
-  const todo: Array<{ el: HTMLAnchorElement; text: string; mark: string }> = [];
+  const useDict = s.offlineDict && s.target === 'zh-Hans';
+  if (useDict) {
+    const missing = nodes.filter((a) => !a.dataset.heTr && !a.dataset.hePending).map((a) =>
+      tagSource(a.getAttribute('href') ?? '', normalizeTagKey(a.dataset.heOrig ?? a.textContent ?? ''))
+    ).filter(({ text, ns }) => text && !ehtagLookup(localDict, text, ns));
+    await lookupBundledTags(missing);
+    if (revision !== tagRevision) return;
+  }
+  const todo: Array<{ el: HTMLAnchorElement; raw: string; text: string; key: string }> = [];
+  let removed = false;
+  const renderTag = (a: HTMLAnchorElement, raw: string, label: string, source: 'dict' | 'auto') => {
+    const { text, ns } = tagSource(a.getAttribute('href') ?? '', raw.replace(/[♂♀]/g, '').trim());
+    const shown = s.target === 'zh-Hans' ? normalizeKnownTagLabel(text, ns, label) : label;
+    keepOrig(a, raw);
+    a.textContent = shown + genderMark(raw);
+    a.title = tagPreviewTitle(raw, shown);
+    a.dataset.heTr = source;
+  };
 
   for (const a of nodes) {
     if (a.dataset.heTr || a.dataset.hePending) continue;
-    const raw = (a.textContent ?? '').trim();
-    if (!raw) continue;
+    const raw = a.dataset.heOrig ?? (a.textContent ?? '').trim();
     const clean = raw.replace(/[♂♀]/g, '').trim();
-    // 纯中文或纯符号跳过
-    if (!clean || !/[a-zA-Z]/.test(clean)) continue;
-
-    a.dataset.hePending = '1';
-
-    // 1) 离线词库优先：href 能解析出 namespace 时按全 slug 精确查，否则查裸名
-    const zh = ehtagLookup(localDict, clean, namespaceFromHref(a.getAttribute('href') ?? ''));
-    if (zh) {
-      keepOrig(a, raw);
-      a.textContent = zh + genderMark(raw);
-      a.title = raw;
-      a.dataset.heTr = 'dict';
-      delete a.dataset.hePending;
+    const { text, ns } = tagSource(a.getAttribute('href') ?? '', clean);
+    if (!text) continue;
+    const label = ehtagLookup(localDict, text, ns) || (useDict ? bundledLabels.get(dictionaryKey(text, ns)) : null);
+    if (label) {
+      renderTag(a, raw, label, 'dict');
       continue;
     }
-
-    // 2) 已缓存的自动翻译（云同步下发或本机此前机翻过）
-    const auto = sanitizeText(autoTags[autoKey(clean, s.target)]);
-    if (auto) {
-      keepOrig(a, raw);
-      a.textContent = auto + genderMark(raw);
+    // 热更新重查时，先还原原文；旧译文不能作为下一轮输入，也不能继续留在页面上。
+    if (a.dataset.heOrig && a.textContent !== raw) {
+      a.textContent = raw;
       a.title = raw;
-      a.dataset.heTr = 'auto';
-      delete a.dataset.hePending;
-      continue;
     }
+    if (!/[a-zA-Z぀-ヿ㐀-鿿가-힯]/u.test(text)) continue;
 
-    // 3) 未命中 → 沿用原有的在线结果缓存
-    const hit = cache[cacheKey(clean, s.target)];
-    if (hit) {
-      keepOrig(a, raw);
-      a.textContent = hit + genderMark(raw);
-      a.title = raw;
-      a.dataset.heTr = 'auto';
-      delete a.dataset.hePending;
-    } else {
-      todo.push({ el: a, text: clean, mark: genderMark(raw) });
+    if (useDict && !bundledLabels.has(dictionaryKey(text, ns))) continue;
+    const key = autoKey(text, s.target);
+    const stored = shortTagLabel(autoTags[key]);
+    if (!stored && Object.hasOwn(autoTags, key)) {
+      delete autoTags[key];
+      autoPending.set(key, null);
+      autoRevision++;
+      removed = true;
+    }
+    const cached = stored || shortTagLabel(cache[cacheKey(text, s.target)]) || shortTagLabel(cache[cacheKey(clean, s.target)]);
+    if (cached) {
+      renderTag(a, raw, cached, 'auto');
+    } else if (!rejectedTags.has(key)) {
+      a.dataset.hePending = '1';
+      todo.push({ el: a, raw, text, key });
     }
   }
+  if (removed) persistAuto();
 
-  // 观测点：本页标签的词库命中情况。面板与 tools/verify.mjs 都读这个标记，用来区分「汉化来自词库」与「汉化来自在线机翻」，避免网络故障时误判。
-  let dictFinal = 0;
-  let autoFinal = 0;
-  for (const a of nodes) {
-    if (a.dataset.heTr === 'dict') dictFinal += 1;
-    else if (a.dataset.heTr === 'auto') autoFinal += 1;
-  }
-  document.documentElement.dataset.heDict = localDict ? `hit:${dictFinal}` : 'off';
-  // 自动翻译命中数单独一个观测点，别和词库混在一起（两者语义不同，混了就看不出缓存是否生效）
-  document.documentElement.dataset.heAutoTags = `hit:${autoFinal}`;
-
+  const updateCounters = () => {
+    document.documentElement.dataset.heDict = useDict ? 'hit:' + nodes.filter((a) => a.dataset.heTr === 'dict').length : 'off';
+    document.documentElement.dataset.heAutoTags = 'hit:' + nodes.filter((a) => a.dataset.heTr === 'auto').length;
+  };
+  updateCounters();
   if (todo.length === 0) return;
-  // 词库没收录这批标签 → 顺手让 SW 去 GitHub 问一次有没有新版（60 分钟限流一次）。
-  // 不等它的结果：这一轮该机翻就机翻，词库拿回来会写 storage 触发 onChanged 再重译。
-  void chrome.runtime.sendMessage({ type: 'hitomi-enhancer:dict-ensure' }).catch(() => undefined);
-  await fetchTranslations(
-    todo.map((t) => t.text),
-    s
-  );
-
-  let fresh = 0;
-  for (const { el, text, mark } of todo) {
-    // 同一类脏值也可能躺在机翻缓存里（translateCache 同样参与云同步），出口剥一次
-    const hit = sanitizeText(cache[cacheKey(text, s.target)]);
-    if (hit) {
-      keepOrig(el, (el.textContent ?? '').trim());
-      el.textContent = hit + mark;
-      el.title = text;
-      el.dataset.heTr = 'auto';
-      // 在线机翻结果额外落一份进「自动翻译的标签表」：这份要参与云同步，且词库更新后能被精确剪掉（见 pruneAutoByDict）。
-      const k = autoKey(text, s.target);
-      if (autoTags[k] !== hit) {
-        autoTags[k] = hit;
-        fresh += 1;
+  if (s.offlineDict && s.target === 'zh-Hans') {
+    void chrome.runtime.sendMessage({ type: 'hitomi-enhancer:dict-ensure' }).catch(() => undefined);
+  }
+  try {
+    const res = (await chrome.runtime.sendMessage({
+      type: 'hitomi-enhancer:translate', purpose: 'tag',
+      texts: [...new Set(todo.map((t) => t.text))], to: s.target, provider: s.provider,
+    })) as { ok?: boolean; map?: Record<string, string> } | undefined;
+    if (revision !== tagRevision) return;
+    let changed = false;
+    for (const { el, raw, text, key } of todo) {
+      if (!el.isConnected) continue;
+      const value = res?.ok && res.map && Object.hasOwn(res.map, text) ? res.map[text] : undefined;
+      const label = shortTagLabel(value);
+      if (label) {
+        renderTag(el, raw, label, 'auto');
+        if (autoTags[key] !== label) {
+          autoTags[key] = label;
+          autoPending.set(key, label);
+          autoRevision++;
+          changed = true;
+        }
+      } else if (value !== undefined) {
+        rejectedTags.add(key);
       }
     }
-    // 失败则清除 pending，下次触发时重试
-    delete el.dataset.hePending;
-  }
-  if (fresh > 0) {
-    persistAuto();
-    document.documentElement.dataset.heAutoTags = `added:${fresh}`;
+    if (changed) persistAuto();
+    updateCounters();
+  } catch {
+    // 网络失败时保留原标签，下次翻译触发时允许重试。
+  } finally {
+    if (revision === tagRevision) todo.forEach(({ el }) => { delete el.dataset.hePending; });
   }
 }
 
@@ -439,31 +683,18 @@ export async function translateTags(root: ParentNode, s: Settings['translate']):
 
 const LIST_LIMIT = 15;
 
-function hasTrans(host: HTMLElement): boolean {
-  return !!host.querySelector(':scope > .he-tr-title');
-}
-
-/** 列表卡标题属于「换行 + 独立译文行」体系，译文不挂在 h1 里，见 insertListTrans。 */
-function isListTitle(host: HTMLElement): boolean {
-  return host.tagName === 'H1' && !!host.closest('.gallery-content');
-}
-
 /**
- * 详情页标题（#gallery-brand）的译文必须放在标题元素**内部**：它是站点的标题块，
- * 放在外面就脱离了标题的字号与内边距。
- *
- * 列表卡（h1.lillie）则相反 —— 它是 padding-left:300px 的「色带」，译文塞进去会把色带撑高
- * （实测手机端 32px → 73~143px），而封面 .dj-img-cont 绝对定位在 top:60px，色带一高就压住封面。
- * 所以列表卡改成把译文作为**同级的独立行**插在 .artist-list 之后，见 insertListTrans。
+ * 译文统一成标题正下方的独立一行 `.he-tr-row`：
+ *  - 列表卡：紧跟 `h1.lillie` 之后（在作者行之前），不再塞进色带 h1；
+ *  - 详情页：紧跟 `#gallery-brand` 之后，不再塞进标题块内部。
+ * 两页位置一致（标题下方第一行），样式共用 `.he-tr-row`（带底色容器，见 PAGE_CSS）。
  */
-function makeTransNode(text: string): HTMLElement {
-  const span = document.createElement('span');
-  span.className = 'he-tr-title';
-  span.textContent = text;
-  return span;
+function hasTrans(host: HTMLElement): boolean {
+  if (host.dataset.heTr === '1') return true;
+  const next = host.nextElementSibling;
+  return !!next && next.classList.contains('he-tr-row');
 }
 
-/** 列表卡的独立译文行：与 h1 同级，靠 CSS 的 padding-left 对齐色带内的文字起点。 */
 function makeTransRow(text: string): HTMLElement {
   const row = document.createElement('div');
   row.className = 'he-tr-row';
@@ -471,30 +702,9 @@ function makeTransRow(text: string): HTMLElement {
   return row;
 }
 
-/** 列表卡是否已有译文行（独立行挂在卡片上，不在 h1 里）。 */
-function hasListTrans(card: HTMLElement): boolean {
-  return !!card.querySelector(':scope > .he-tr-row');
-}
-
-function insertListTrans(h1: HTMLElement, text: string): void {
-  const card = h1.parentElement;
-  if (!card || !h1.isConnected) return;
-  if (hasListTrans(card)) return;
-  const row = makeTransRow(text);
-  // 紧跟作者行插入；没有作者行就插在 h1 之后。顺序靠 CSS 的 order 兜底。
-  const artist = card.querySelector(':scope > .artist-list');
-  const anchor = artist ?? h1;
-  anchor.insertAdjacentElement('afterend', row);
-}
-
 function putTrans(host: HTMLElement, text: string): void {
-  if (!host.isConnected) return;
-  if (isListTitle(host)) {
-    insertListTrans(host, text);
-    return;
-  }
-  if (hasTrans(host)) return;
-  host.appendChild(makeTransNode(text));
+  if (!host.isConnected || host.nextElementSibling?.classList.contains('he-tr-row')) return;
+  host.insertAdjacentElement('afterend', makeTransRow(text));
 }
 
 export async function translateTitles(root: ParentNode, s: Settings['translate']): Promise<void> {
@@ -519,7 +729,20 @@ async function translateTitlesOnce(root: ParentNode, s: Settings['translate']): 
     document.querySelector<HTMLElement>('.gallery-info h1') ??
     document.querySelector<HTMLElement>('.cover h1') ??
     null;
-  if (detail && !detail.dataset.heTr && !detail.dataset.hePending) {
+  const migrateInline = (host: HTMLElement) => {
+    const inline = host.querySelectorAll('.he-tr-title');
+    if (!inline.length) return;
+    const text = inline[0].textContent?.trim();
+    inline.forEach((node) => node.remove());
+    if (text) {
+      putTrans(host, text);
+      host.dataset.heTr = '1';
+    } else if (!host.nextElementSibling?.classList.contains('he-tr-row')) {
+      delete host.dataset.heTr;
+    }
+  };
+  if (detail) migrateInline(detail);
+  if (detail && !hasTrans(detail) && !detail.dataset.hePending) {
     // 排除我们自己插入的页数徽章，避免把 "(11)" 也送去翻译
     const clone = detail.cloneNode(true) as HTMLElement;
     clone.querySelector('.he-detail-pages')?.remove();
@@ -537,7 +760,10 @@ async function translateTitlesOnce(root: ParentNode, s: Settings['translate']): 
   // 表现就是「第一页翻译了，往下滚出来的都不翻译」（v0.8.4 用户报的就是这个）。
   // 改成「取前 N 个还没处理的」之后，每次追加都会自然轮到新卡片，单次请求量仍有上限。
   const fresh = [...root.querySelectorAll<HTMLElement>('.gallery-content h1.lillie')].filter(
-    (h1) => !h1.dataset.heTr && !h1.dataset.hePending
+    (h1) => {
+      migrateInline(h1);
+      return !hasTrans(h1) && !h1.dataset.hePending;
+    }
   );
   const list = fresh.slice(0, LIST_LIMIT);
   for (const h1 of list) {

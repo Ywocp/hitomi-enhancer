@@ -1,15 +1,60 @@
 import type { DownloadFile, DownloadJobRecord, DownloadProgress, Settings } from '../shared/types';
-import { DEFAULT_SETTINGS, DL_HISTORY_KEY, DL_JOB_PREFIX } from '../shared/types';
+import { DEFAULT_SETTINGS, DL_DEBUG_KEY, DL_HISTORY_KEY, DL_JOB_PREFIX } from '../shared/types';
 import { clamp } from '../shared/settings';
 import { buildZip, type ZipEntry } from '../shared/zip';
 import { translateBatch, type TranslateProvider } from '../shared/translate';
 import { clearImageCache, translateImageUrl } from './transimage';
+import { downloadFolder, exactDownloadPath, galleryZipStem, imageExtension } from '../shared/download-path';
+
+const workerId = location.hash.slice(1);
+let releaseGlobalLock: (() => void) | undefined;
+let inFlightJobs = 0;
+let finishPending = false;
+let archiveSaveFailed = false;
+
+function releaseIfIdle(): void {
+  if (!running && !launching && !finalizing && !finishPending && inFlightJobs === 0) {
+    releaseGlobalLock?.();
+  }
+}
+
+/** Hold one extension-wide lock until the owning iframe has drained its task. */
+function withDownloadLock<T>(busy: T, run: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    void navigator.locks.request('hitomi-download-task', { ifAvailable: true }, async (lock) => {
+      if (!lock) return resolve(busy);
+      const drained = new Promise<void>((release) => { releaseGlobalLock = release; });
+      try {
+        resolve(await run());
+      } catch (e) {
+        reject(e);
+      } finally {
+        releaseIfIdle();
+        await drained;
+        releaseGlobalLock = undefined;
+      }
+    }).catch(reject);
+  });
+}
 
 const MAX_ATTEMPTS = 8;
 const RETRY_DELAY = 1200;
 const CHANNEL = 'hitomi-enhancer';
-/** 进度落盘节流：600 页的图集逐页写 storage 太吵，500ms 一次足够面板刷新 */
-const JOB_SAVE_INTERVAL = 500;
+const DEBUG_EVENT_LIMIT = 400;
+const PROGRESS_WRITE_MS = 120;
+const THROTTLE_COOLDOWN_MS = 2500;
+let debugEvents: Array<Record<string, unknown>> = [];
+let debugDirty = false;
+let debugTimer: ReturnType<typeof setTimeout> | null = null;
+let progressTimer: ReturnType<typeof setTimeout> | null = null;
+let progressWriteChain: Promise<void> = Promise.resolve();
+let throttleWindowAt = 0;
+let successesSinceIncrease = 0;
+let taskSequence = 0;
+let currentTaskId = 0;
+let taskStartedAt = 0;
+/** 长任务记录快照会复制整份 okNames；降低频率，面板独立使用高频轻量 downloadProgress。 */
+const JOB_SAVE_INTERVAL = 1500;
 /** zip 模式下「只补失败页」必须换个名字，否则会覆盖掉上一次的完整包 */
 const RETRY_FOLDER_SUFFIX = '.retry';
 
@@ -21,6 +66,13 @@ interface Job {
 
 let queue: Job[] = [];
 let entries: ZipEntry[] = [];
+const zipEntryNames = new Set<string>();
+const activeDownloadIds = new Set<number>();
+let bytesFetched = 0;
+const FETCH_TIMEOUT_MS = 45000;
+const activeFetchControllers = new Set<AbortController>();
+let successfulFetches = 0;
+let attemptsTotal = 0;
 let active = 0;
 let done = 0;
 let failed = 0;
@@ -28,6 +80,7 @@ let total = 0;
 let running = false;
 let cancelled = false;
 let zipping = false;
+let awaitingSave = false;
 let finalizing = false;
 let archiveFolder = 'hitomi/untitled';
 let volumeBytes = 0;
@@ -64,7 +117,7 @@ let runToken = 0;
 /** 失败页重试要原始 URL，而面板只发 galleryid。worker iframe 是常驻的（不像 SW 会被回收），所以按 galleryid 缓存本次页面会话的清单就够 */
 const fileCache = new Map<
   number,
-  { title: string; files: DownloadFile[]; format: 'webp' | 'avif'; archive: 'none' | 'zip'; volumeMB: number; concurrency: number }
+  { title: string; files: DownloadFile[]; format: 'webp' | 'avif'; archive: 'none' | 'zip'; volumeMB: number; concurrency: number; zipBase?: string }
 >();
 
 /**
@@ -83,52 +136,123 @@ async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(bin);
 }
 
-function sanitize(name: string): string {
-  return (
-    name
-      .replace(/[\\/:*?"<>|]/g, '_')
-      .replace(/[\u0000-\u001f]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 100) || 'untitled'
-  );
-}
 
 function progress(): DownloadProgress {
   return {
     type: `${CHANNEL}:progress`,
+    galleryid: jobGalleryId,
     total,
     done,
     failed,
+    settled: Math.min(total, done + failed),
     active: running,
     cancelled: cancelled || undefined,
     effectiveConcurrency: effective,
     lastError: lastError || undefined,
-    phase: zipping ? 'zipping' : undefined,
+    phase: running ? (awaitingSave ? 'awaiting-save' : zipping ? 'zipping' : undefined) : undefined,
+    archiveSaveFailed: (!cancelled && archiveSaveFailed) || undefined,
+    bytesFetched,
+    attemptsTotal,
+    startedAt: taskStartedAt,
   };
 }
 
+function queueStorageWrite(value: Record<string, unknown>): Promise<void> {
+  progressWriteChain = progressWriteChain
+    .then(() => chrome.storage.local.set(value))
+    .then(() => undefined, () => undefined);
+  return progressWriteChain;
+}
+
+function recordDebug(event: string, details: Record<string, unknown> = {}): void {
+  debugEvents.push({
+    at: Date.now(),
+    taskId: currentTaskId,
+    event,
+    active,
+    queued: queue.length,
+    total,
+    done,
+    failed,
+    effectiveConcurrency: effective,
+    bytesFetched,
+    attemptsTotal,
+    ...details,
+  });
+  if (debugEvents.length > DEBUG_EVENT_LIMIT) debugEvents.splice(0, debugEvents.length - DEBUG_EVENT_LIMIT);
+  debugDirty = true;
+  if (debugTimer != null) return;
+  debugTimer = setTimeout(() => {
+    debugTimer = null;
+    void flushDebugLog();
+  }, 1000);
+}
+
+async function flushDebugLog(): Promise<void> {
+  if (debugTimer != null) {
+    clearTimeout(debugTimer);
+    debugTimer = null;
+  }
+  if (debugDirty) {
+    debugDirty = false;
+    queueStorageWrite({
+      [DL_DEBUG_KEY]: {
+        version: 1,
+        taskId: currentTaskId,
+        galleryid: jobGalleryId,
+        title: jobTitle,
+        updatedAt: Date.now(),
+        events: [...debugEvents],
+      },
+    });
+  }
+  await progressWriteChain;
+}
+
+/** 合并突发进度并串行写 storage，防止并发完成回调以乱序快照覆盖较新的进度。 */
 function broadcast(): void {
-  void chrome.storage.local.set({ downloadProgress: progress() });
+  if (progressTimer != null) return;
+  progressTimer = setTimeout(flushBroadcast, PROGRESS_WRITE_MS);
+}
+
+function flushBroadcast(): void {
+  if (progressTimer != null) {
+    clearTimeout(progressTimer);
+    progressTimer = null;
+  }
+  queueStorageWrite({ downloadProgress: progress() });
   void chrome.action.setBadgeText({ text: running ? `${done}/${total}` : '' }).catch(() => undefined);
   void chrome.action.setBadgeBackgroundColor({ color: running ? '#2563eb' : '#1f883d' }).catch(() => undefined);
 }
 
 function isThrottle(msg: string): boolean {
-  return /HTTP 5\d\d|timeout|Failed to fetch|network/i.test(msg);
+  return /HTTP (429|5\d\d)|timeout|Failed to fetch|network/i.test(msg);
 }
 
-/** 指数退避：1.2s → 2.4s → 4.8s → 9.6s → 19s → 30s 封顶 */
+/** 指数退避加入随机抖动，分散大量并发请求在 503 后的重试波峰。 */
 function backoff(attempts: number): number {
-  return Math.min(30000, RETRY_DELAY * 2 ** (attempts - 1));
+  const base = Math.min(30000, RETRY_DELAY * 2 ** (attempts - 1));
+  return Math.round(base * (0.8 + Math.random() * 0.4));
 }
-
-async function fetchToBuffer(url: string): Promise<Uint8Array<ArrayBuffer>> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const buf = await res.arrayBuffer();
-  if (buf.byteLength === 0) throw new Error('empty body');
-  return new Uint8Array(buf);
+async function fetchToBuffer(url: string, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(signal?.reason);
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(new Error('fetch timeout')), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0) throw new Error('empty body');
+    return new Uint8Array(buf);
+  } catch (e) {
+    if (controller.signal.aborted && !signal?.aborted) throw new Error('network timeout');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 // Blob 的 MIME 决定**最终落盘的扩展名**（Chromium 会按 MIME 覆盖 filename 里写的后缀）。
@@ -182,35 +306,69 @@ const STALL_LIMIT_MS = 12000;
 
 /** 下载落盘看门狗的时间参数。自测要跑「卡死 12 秒」的场景不现实，所以把两个数值暴露出来供测试临时改小 */
 export const __heDownloadTiming = { stallLimitMs: STALL_LIMIT_MS, pollMs: 700 };
+const ZIP_SAVE_TIMEOUT_MS = 90_000;
 
-/** 只负责提交下载；Edge 对 zip 的安全扫描会让 promise 拖几分钟，必须限时 */
-function submitDownload(blobUrl: string, filename: string): Promise<number | null> {
-  return Promise.race([
-    chrome.downloads.download({
-      url: blobUrl,
-      filename,
-      conflictAction: 'overwrite',
-      saveAs: false,
-    }),
-    new Promise<null>((r) => setTimeout(() => r(null), 4000)),
-  ]);
+/** Extension downloads use one explicit relative name and a consistent overwrite policy. */
+async function submitDownload(blobUrl: string, filename: string): Promise<number> {
+  recordDebug('download_submit', { filename });
+  const id = await chrome.downloads.download({ url: blobUrl, filename, conflictAction: 'overwrite', saveAs: false });
+  recordDebug('download_accepted', { filename, downloadId: id });
+  return id;
 }
-
-/** zip 的落盘完成靠 onChanged 事件驱动收尾（promise 可能被安全扫描拖住）。提交后 4 秒拿不到 id 时，用 filenameRegex 轮询找回。 */
-let pendingSaveId: number | null = null;
-
-chrome.downloads.onChanged.addListener((delta) => {
-  if (pendingSaveId == null || delta.id !== pendingSaveId) return;
-  const state = delta.state?.current;
-  if (state === 'complete' || state === 'interrupted') {
-    if (state === 'interrupted') lastError = delta.error?.current ?? 'save interrupted';
-    pendingSaveId = null;
-    entries = [];
-    zipping = false;
-    running = false;
-    broadcast();
+/** Set the title on the DOM download itself, as the original userscript does. */
+async function saveArchive(blobUrl: string, filename: string): Promise<void> {
+  const anchor = document.createElement('a');
+  anchor.href = blobUrl;
+  anchor.download = filename.split('/').pop()!;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onCreated: ((item: chrome.downloads.DownloadItem) => void) | undefined;
+  let id: number | undefined;
+  const onName = (item: chrome.downloads.DownloadItem, suggest: (value?: chrome.downloads.DownloadFilenameSuggestion) => void) => {
+    if (item.url === blobUrl) suggest({ filename, conflictAction: 'overwrite' });
+    else suggest();
+  };
+  chrome.downloads.onDeterminingFilename.addListener(onName);
+  try {
+    id = await new Promise<number>((resolve, reject) => {
+      onCreated = (item) => {
+        if (item.url === blobUrl) resolve(item.id);
+      };
+      chrome.downloads.onCreated.addListener(onCreated);
+      timer = setTimeout(() => {
+        reject(new Error('浏览器未确认 ZIP 下载。请检查下载面板；扩展没有再次提交。'));
+      }, 30000);
+      recordDebug('download_submit', { filename, method: 'anchor' });
+      document.body.appendChild(anchor);
+      awaitingSave = true;
+      flushBroadcast();
+      anchor.click();
+    });
+    recordDebug('download_accepted', { filename, downloadId: id, method: 'anchor' });
+    activeDownloadIds.add(id);
+    if (cancelled) await chrome.downloads.cancel(id).catch(() => undefined);
+    await waitComplete(id, ZIP_SAVE_TIMEOUT_MS);
+    await logSavedFile(id, filename);
+  } finally {
+    anchor.remove();
+    clearTimeout(timer);
+    if (onCreated) chrome.downloads.onCreated.removeListener(onCreated);
+    chrome.downloads.onDeterminingFilename.removeListener(onName);
+    if (id !== undefined) activeDownloadIds.delete(id);
   }
-});
+}
+async function logSavedFile(id: number, requested: string): Promise<void> {
+  const [item] = await chrome.downloads.search({ id }).catch(() => []);
+  if (!item) {
+    recordDebug('download_filename_unavailable', { requested, downloadId: id });
+    return;
+  }
+  const matches = exactDownloadPath(item.filename, requested);
+  recordDebug('download_saved', {
+    requested, downloadId: id, matches, actualName: item.filename.replaceAll('\\', '/').split('/').pop(),
+    state: item.state, byThisExtension: item.byExtensionId === chrome.runtime.id,
+  });
+  if (!matches) lastError = '浏览器保存的文件名或目录与扩展请求不同，请导出下载诊断日志。';
+}
 
 /** 按累计字节数把条目切成多卷；maxBytes<=0 表示不分卷 */
 export function splitEntries(entries: ZipEntry[], maxBytes: number): ZipEntry[][] {
@@ -250,46 +408,50 @@ async function finalizeZip(): Promise<void> {
       lastError = '没有取到任何页面，已跳过打包';
       return;
     }
-    const groups = splitEntries(entries, volumeBytes);
-    const urls: string[] = [];
-    let submitted = 0;
-
+    const orderedEntries = [...entries].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const groups = splitEntries(orderedEntries, volumeBytes);
+    recordDebug('archive_plan', { volumes: groups.length, entries: orderedEntries.length, partial: failedNames.length > 0 });
+    lastError = '';
+    const base = archiveFolder.endsWith(RETRY_FOLDER_SUFFIX)
+      ? archiveFolder + '-' + fallbackGalleryId(orderedEntries.map((entry) => entry.name).join(','))
+      : archiveFolder + (failedNames.length > 0 ? '.partial' : '');
     for (let i = 0; i < groups.length; i++) {
-      const name = groups.length === 1 ? `${archiveFolder}.zip` : `${archiveFolder}.part${i + 1}.zip`;
+      if (cancelled) throw new CancelError();
+      const name = groups.length === 1 ? `${base}.zip` : `${base}.part${i + 1}.zip`;
+      const pending = await chrome.downloads.search({ state: 'in_progress', filenameRegex: folderPattern(name) });
+      if (cancelled) throw new CancelError();
+      if (pending.some((item) => item.byExtensionId === chrome.runtime.id && exactDownloadPath(item.filename, name))) {
+        throw new Error('浏览器仍有同名压缩包等待保存，请先完成或取消该下载。');
+      }
+      awaitingSave = false;
+      broadcast();
       const blobUrl = URL.createObjectURL(buildZip(groups[i]));
-      urls.push(blobUrl);
-      const id = await submitDownload(blobUrl, name);
-      if (id != null) submitted++;
-      // 不在卷间等待落盘：Edge 对 zip 的安全扫描会把 in_progress 挂几分钟，串行等待会让队列永远停在「打包中」。提交完即算交付。
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
+      try {
+        await saveArchive(blobUrl, name);
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
     }
 
-    lastError =
-      groups.length > 1
-        ? `已提交 ${submitted} 个分卷（共 ${groups.length} 卷，浏览器安全检查可能延迟落盘）`
-        : '';
-    if (submitted === 0) lastError = `压缩包未能交给浏览器保存。${FATAL_DOWNLOAD_HINT}`;
   } catch (e) {
-    lastError = e instanceof Error ? e.message : String(e);
-  } finally {
-    if (pendingSaveId == null) {
-      entries = [];
-      zipping = false;
-      running = false;
-      broadcast();
+    if (!isCancelError(e)) {
+      archiveSaveFailed = true;
+      lastError = e instanceof Error ? e.message : String(e);
+      recordDebug('archive_save_failed');
     }
+  } finally {
+    entries = [];
+    zipping = false;
+    awaitingSave = false;
+    broadcast();
   }
 }
 
 // 等待一次下载落盘。除了「complete / interrupted」，还必须处理第三种结局：**永远停在 in_progress**。
 // 典型场景是浏览器弹出「另存为」对话框（用户开了「下载前询问每个文件的保存位置」）或 Edge 的安全扫描卡住——此时 bytesReceived 已经等于 totalBytes，
 // 但 state 永不推进，onChanged 也不会再来。
-async function waitComplete(id: number): Promise<void> {
-  const [existing] = await chrome.downloads.search({ id });
+async function waitComplete(id: number, timeoutMs?: number): Promise<void> {
   if (cancelled) throw new CancelError();
-  if (existing?.state === 'complete') return;
-  if (existing?.state === 'interrupted') throw new Error(existing.error ?? 'interrupted');
-
   return new Promise((resolve, reject) => {
     let settled = false;
     let stalledSince = 0;
@@ -298,73 +460,107 @@ async function waitComplete(id: number): Promise<void> {
       settled = true;
       chrome.downloads.onChanged.removeListener(listener);
       clearInterval(watchdog);
+      clearTimeout(deadline);
       fn();
     };
     const listener = (delta: chrome.downloads.DownloadDelta) => {
       if (delta.id !== id) return;
       const state = delta.state?.current;
-      if (state === 'complete') finish(resolve);
+      if (state === 'complete') {
+        if (lastError === '等待浏览器确认下载保存') lastError = '';
+        finish(resolve);
+      }
       else if (state === 'interrupted') {
         // 取消时 downloads.cancel() 会让这里收到 USER_CANCELED；转成取消专用错误，否则 runWithRetry 会把它当成「浏览器拒绝保存」写进 lastError。
         if (cancelled) finish(() => reject(new CancelError()));
         else finish(() => reject(new Error(delta.error?.current ?? 'interrupted')));
       }
     };
-    const watchdog = setInterval(() => {
-      void (async () => {
-        if (settled) return;
-        // 用户点了取消：不等浏览器回调、也不等 12s 停滞看门狗，立刻收尾
-        if (cancelled) {
-          void chrome.downloads.cancel(id).catch(() => undefined);
-          finish(() => reject(new CancelError()));
-          return;
+    const check = async () => {
+      if (settled) return;
+      // 用户点了取消：不等浏览器回调、也不等 12s 停滞看门狗，立刻收尾
+      if (cancelled) {
+        finish(() => reject(new CancelError()));
+        return;
+      }
+      let item: chrome.downloads.DownloadItem | undefined;
+      try {
+        [item] = await chrome.downloads.search({ id });
+      } catch {
+        return;
+      }
+      if (!item || settled) return;
+      if (item.state === 'complete') return finish(resolve);
+      if (item.state === 'interrupted') {
+        if (cancelled) return finish(() => reject(new CancelError()));
+        return finish(() => reject(new Error(item?.error ?? 'interrupted')));
+      }
+      const total = Number(item.totalBytes) || 0;
+      const got = Number(item.bytesReceived) || 0;
+      if (total <= 0 || got < total) {
+        stalledSince = 0;
+        return;
+      }
+      if (stalledSince === 0) {
+        stalledSince = Date.now();
+        return;
+      }
+      if (Date.now() - stalledSince >= __heDownloadTiming.stallLimitMs) {
+        if (lastError !== '等待浏览器确认下载保存') {
+          lastError = '等待浏览器确认下载保存';
+          broadcast();
         }
-        let item: chrome.downloads.DownloadItem | undefined;
-        try {
-          [item] = await chrome.downloads.search({ id });
-        } catch {
-          return;
-        }
-        if (!item || settled) return;
-        if (item.state === 'complete') return finish(resolve);
-        if (item.state === 'interrupted') {
-          if (cancelled) return finish(() => reject(new CancelError()));
-          return finish(() => reject(new Error(item?.error ?? 'interrupted')));
-        }
-        const total = Number(item.totalBytes) || 0;
-        const got = Number(item.bytesReceived) || 0;
-        if (total <= 0 || got < total) {
-          stalledSince = 0;
-          return;
-        }
-        if (stalledSince === 0) {
-          stalledSince = Date.now();
-          return;
-        }
-        if (Date.now() - stalledSince >= __heDownloadTiming.stallLimitMs) {
-          finish(() => reject(new Error(`保存对话框未完成：文件已下载完毕但浏览器没有落盘（${item?.filename || '未知文件'}）`)));
-        }
-      })();
-    }, __heDownloadTiming.pollMs);
+        stalledSince = Date.now();
+      }
+    };
+    const watchdog = setInterval(() => void check(), __heDownloadTiming.pollMs);
+    const deadline = timeoutMs === undefined ? undefined : setTimeout(() => {
+      recordDebug('download_save_timeout', { downloadId: id, timeoutMs });
+      void chrome.downloads.cancel(id).catch(() => undefined);
+      finish(() => reject(new Error('浏览器在 90 秒内未完成 ZIP 保存，任务已结束，未自动重试。请检查浏览器下载面板。')));
+    }, timeoutMs);
     chrome.downloads.onChanged.addListener(listener);
+    void check();
   });
 }
 
 async function runWithRetry(job: Job, mode: 'none' | 'zip'): Promise<boolean> {
   while (job.attempts < MAX_ATTEMPTS && !cancelled) {
     job.attempts++;
+    attemptsTotal++;
+    let saving = false;
+    const controller = new AbortController();
+    activeFetchControllers.add(controller);
+    const attemptStartedAt = Date.now();
     try {
-      const data = await fetchToBuffer(job.url);
+      const data = await fetchToBuffer(job.url, controller.signal);
+      if (cancelled) throw new CancelError();
+      const durationMs = Date.now() - attemptStartedAt;
+      bytesFetched += data.byteLength;
+      successfulFetches++;
+      if (successfulFetches % 25 === 0) {
+        recordDebug('fetch_sample', { sampleCount: 25, lastPageBytes: data.byteLength, lastPageDurationMs: durationMs });
+      }
       if (mode === 'zip') {
-        entries.push({ name: job.filename, data });
+        if (!zipEntryNames.has(job.filename)) {
+          zipEntryNames.add(job.filename);
+          entries.push({ name: job.filename, data });
+        }
       } else {
         // MIME 必须跟着真实类型走，否则 Chromium 会把 .webp 存成 .txt
         const blobUrl = URL.createObjectURL(new Blob([data], { type: mimeFor(job.filename) }));
         try {
-          const id = await submitDownload(blobUrl, `${archiveFolder}/${job.filename}`);
-          // 散图模式下 downloads.download 正常应在毫秒级返回 id；当成成功会让记录虚报，必须报错。
-          if (id == null) throw new Error('提交下载超时：浏览器未受理该文件');
-          await waitComplete(id);
+          saving = true;
+          const filename = `${archiveFolder}/${job.filename}`;
+          const id = await submitDownload(blobUrl, filename);
+          if (cancelled) await chrome.downloads.cancel(id).catch(() => undefined);
+          activeDownloadIds.add(id);
+          try {
+            await waitComplete(id);
+            await logSavedFile(id, filename);
+          } finally {
+            activeDownloadIds.delete(id);
+          }
         } finally {
           URL.revokeObjectURL(blobUrl);
         }
@@ -375,6 +571,7 @@ async function runWithRetry(job: Job, mode: 'none' | 'zip'): Promise<boolean> {
       // 也不能让它落进下面的 isFatalDownload 分支（那里会提示「请关闭下载前询问」）。
       if (cancelled || isCancelError(e)) return false;
       const msg = e instanceof Error ? e.message : String(e);
+      recordDebug('attempt_failed', { filename: job.filename, attempt: job.attempts, error: msg, durationMs: Date.now() - attemptStartedAt });
       lastError = msg;
       if (isFatalDownload(msg)) {
         // 浏览器级拒绝（含开着「下载前询问保存位置」）：后面每一页都会同样失败，
@@ -387,9 +584,25 @@ async function runWithRetry(job: Job, mode: 'none' | 'zip'): Promise<boolean> {
         broadcast();
         return false;
       }
-      if (isThrottle(msg)) effective = Math.max(1, Math.floor(effective / 2));
+      // Do not assume a browser save error means it is safe to submit another download.
+      if (saving || /^HTTP (400|401|403|404|410)$/.test(msg)) return false;
+      if (isThrottle(msg)) {
+        const now = Date.now();
+        if (now - throttleWindowAt >= THROTTLE_COOLDOWN_MS) {
+          const previous = effective;
+          throttleWindowAt = now;
+          successesSinceIncrease = 0;
+          effective = Math.max(1, Math.floor(effective * 0.7));
+          recordDebug('throttle', { filename: job.filename, attempt: job.attempts, error: msg, previousConcurrency: previous });
+        }
+      }
+      const delay = backoff(job.attempts);
+      recordDebug('retry_scheduled', { filename: job.filename, attempt: job.attempts, error: msg, delayMs: delay });
       if (job.attempts >= MAX_ATTEMPTS || cancelled) return false;
-      await new Promise((r) => setTimeout(r, backoff(job.attempts)));
+      await new Promise((r) => setTimeout(r, delay));
+    }
+    finally {
+      activeFetchControllers.delete(controller);
     }
   }
   return false;
@@ -408,14 +621,24 @@ export function fallbackGalleryId(title: string): number {
 }
 
 /** 文件名按「原图序位」生成（001.webp），断点续传与失败页重试全靠它对上号，所以位宽/扩展名规则必须稳定，别按 DOM 顺序或下载完成顺序编号。 */
-export function buildJobs(files: DownloadFile[]): Job[] {
-  const usable = files.filter((f) => f.url);
-  const width = String(usable.length).length < 3 ? 3 : String(usable.length).length;
-  return usable.map((f, i) => ({
-    url: f.url,
-    filename: `${String(i + 1).padStart(width, '0')}.${/\.([a-z0-9]{2,5})(?:\?|#|$)/i.exec(f.url)?.[1] ?? 'webp'}`,
-    attempts: 0,
-  }));
+export function buildJobs(files: DownloadFile[], format: 'webp' | 'avif' = 'webp'): Job[] {
+  const urls = new Set<string>();
+  const jobs: Job[] = [];
+  for (const file of files) {
+    try {
+      const url = new URL(file.url.trim());
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') continue;
+      url.hash = '';
+      if (urls.has(url.href)) continue;
+      urls.add(url.href);
+    } catch { /* Missing or malformed source URL. */ }
+  }
+  const width = Math.max(3, String(urls.size).length);
+  for (const url of urls) {
+    const ext = imageExtension(new URL(url), format);
+    jobs.push({ url, filename: `${String(jobs.length + 1).padStart(width, '0')}.${ext}`, attempts: 0 });
+  }
+  return jobs;
 }
 
 // 同一轮里同一 filename 只保留第一次出现。
@@ -499,11 +722,11 @@ export async function makeLandedProbe(folder: string): Promise<((name: string) =
     const items = await chrome.downloads.search({ filenameRegex: folderPattern(folder) });
     const base = new Set<string>();
     for (const it of items) {
-      if (it.state !== 'complete') continue;
-      if (it.exists === false) continue;
-      const fn = String(it.filename ?? '');
-      const cut = Math.max(fn.lastIndexOf('/'), fn.lastIndexOf('\\'));
-      if (cut >= 0) base.add(fn.slice(cut + 1));
+      if (it.state !== 'complete' || it.exists !== true) continue;
+      if (it.byExtensionId && it.byExtensionId !== chrome.runtime.id) continue;
+      const fn = String(it.filename ?? '').replaceAll('\\', '/');
+      const name = fn.split('/').pop() ?? '';
+      if (name && exactDownloadPath(fn, folder + '/' + name)) base.add(name);
     }
     return (name: string) => base.has(name);
   } catch {
@@ -541,7 +764,7 @@ function jobSnapshot(status: DownloadJobRecord['status']): DownloadJobRecord {
 async function saveJob(status: DownloadJobRecord['status']): Promise<void> {
   if (!jobGalleryId) return;
   try {
-    await chrome.storage.local.set({ [DL_JOB_PREFIX + jobGalleryId]: jobSnapshot(status) });
+    await queueStorageWrite({ [DL_JOB_PREFIX + jobGalleryId]: jobSnapshot(status) });
   } catch {
     /* 记录写失败不影响下载本体 */
   }
@@ -577,19 +800,27 @@ async function pushHistory(rec: DownloadJobRecord, token: number): Promise<void>
 
 function settleStatus(): 'done' | 'failed' | 'cancelled' {
   if (cancelled) return 'cancelled';
-  return failedNames.length > 0 ? 'failed' : 'done';
+  return failedNames.length > 0 || archiveSaveFailed ? 'failed' : 'done';
 }
 
 async function finishJob(token: number, status: 'done' | 'failed' | 'cancelled'): Promise<void> {
   if (token !== runToken || jobFinished) return;
+  recordDebug('task_finished', { status, durationMs: taskStartedAt ? Date.now() - taskStartedAt : 0 });
+  flushBroadcast();
   jobFinished = true;
   if (jobSaveTimer != null) {
     clearTimeout(jobSaveTimer);
     jobSaveTimer = null;
   }
-  const rec = jobSnapshot(status);
-  await saveJob(status);
-  await pushHistory(rec, token);
+  finishPending = true;
+  try {
+    const rec = jobSnapshot(status);
+    await saveJob(status);
+    await pushHistory(rec, token);
+  } finally {
+    finishPending = false;
+    releaseIfIdle();
+  }
 }
 
 function pump(mode: 'none' | 'zip', token: number = runToken): void {
@@ -601,6 +832,7 @@ function pump(mode: 'none' | 'zip', token: number = runToken): void {
       const job = takeNextJob(queue, seenNames);
       if (job == null) break;
       active++;
+      inFlightJobs++;
       void runWithRetry(job, mode).then((ok) => {
         // 上一轮任务迟到的回调：active / queue 已经是新一轮的状态了，动它就是污染。
         // cancelled 也要挡：取消时 active 已被强制归零，这里再减就成了负数。
@@ -609,13 +841,21 @@ function pump(mode: 'none' | 'zip', token: number = runToken): void {
         if (ok) {
           if (!okNames.includes(job.filename)) okNames.push(job.filename);
           if (failedNames.length > 0) failedNames = failedNames.filter((n) => n !== job.filename);
-          // 爬坡：成功就试探更高并发，直到贴住限流线或用户上限
-          if (effective < baseConcurrency) effective++;
+          successesSinceIncrease++;
+          if (successesSinceIncrease >= 4 && effective < baseConcurrency) {
+            const previous = effective;
+            effective++;
+            successesSinceIncrease = 0;
+            recordDebug('concurrency_increase', { previousConcurrency: previous });
+          }
         } else if (!failedNames.includes(job.filename)) {
           failedNames.push(job.filename);
         }
         done = okNames.length;
         failed = failedNames.length;
+        if ((done + failed) > 0 && (done + failed) % 25 === 0) {
+          recordDebug('progress_checkpoint', { settled: Math.min(total, done + failed), bytesFetched });
+        }
         broadcast();
         scheduleJobSave();
         // 补位调度（两种模式都需要），zip 模式额外在全部完成时打包
@@ -624,9 +864,16 @@ function pump(mode: 'none' | 'zip', token: number = runToken): void {
           finalizing = true;
           void finalizeZip().finally(() => {
             finalizing = false;
+            running = false;
+            activeDownloadIds.clear();
+            broadcast();
             void finishJob(token, settleStatus());
+            releaseIfIdle();
           });
         }
+      }).finally(() => {
+        inFlightJobs--;
+        releaseIfIdle();
       });
     }
   } finally {
@@ -648,6 +895,7 @@ interface LaunchOptions {
   archive: 'none' | 'zip';
   volumeMB: number;
   concurrency: number;
+  zipBase?: string;
   /** 断点续传开关（仅全量启动时生效） */
   resume: boolean;
   /** 失败页重试：只跑这批文件名 */
@@ -667,27 +915,43 @@ async function launch(opts: LaunchOptions): Promise<void> {
   jobFormat = opts.format;
   jobArchive = opts.archive;
   jobStartedAt = opts.baseStartedAt ?? Date.now();
+  taskStartedAt = Date.now();
+  currentTaskId = ++taskSequence;
+  debugEvents = [];
+  bytesFetched = 0;
+  attemptsTotal = 0;
+  successfulFetches = 0;
+  done = 0;
+  failed = 0;
+  total = 0;
+  successesSinceIncrease = 0;
+  throttleWindowAt = 0;
   okNames = [...new Set(opts.baseOk)];
   failedNames = [...new Set(opts.baseFailed)];
-  archiveFolder = `hitomi/${sanitize(opts.title)}`;
+  archiveFolder = opts.zipBase ?? downloadFolder(opts.title, opts.galleryid);
+  archiveSaveFailed = false;
+  zipEntryNames.clear();
   volumeBytes = Math.max(0, Number(opts.volumeMB) || 0) * 1024 * 1024;
   baseConcurrency = clamp(Number(opts.concurrency) || 8, 1, 512);
-  // 慢启动：从 4 爬到用户上限。必须跟用户上限取小，否则用户把并发设成 1 时这里仍然 4 路齐发，
-  // 既违背设置、也让「浏览器拒绝保存」这类错误在同一个 tick 里被撞出好几次。
-  effective = Math.min(4, baseConcurrency);
+  // 64 线程以前被这里硬性压成 4，导致用户设置几乎不起作用。直接使用设置值，
+  // 发生服务端限速时 runWithRetry 会动态减半，成功后再逐步恢复。
+  effective = baseConcurrency;
   lastError = '';
+  recordDebug('task_started', { requestedConcurrency: opts.concurrency, archive: opts.archive, format: opts.format, fileCount: opts.files.length });
   cancelled = false;
   entries = [];
   zipping = false;
   finalizing = false;
   jobFinished = false;
 
-  const allJobs = dedupeJobs(buildJobs(opts.files));
+  const allJobs = dedupeJobs(buildJobs(opts.files, opts.format));
   total = allJobs.length;
+  recordDebug('queue_ready', { uniquePages: total, firstBatchConcurrency: Math.min(total, effective) });
 
   let jobs = allJobs;
   const only = opts.onlyNames && opts.onlyNames.length > 0 ? new Set(opts.onlyNames) : null;
-
+  const available = new Set(allJobs.map((job) => job.filename));
+  okNames = okNames.filter((name) => available.has(name) && !only?.has(name));
   if (only) {
     jobs = allJobs.filter((j) => only.has(j.filename));
     failedNames = failedNames.filter((n) => only.has(n));
@@ -704,7 +968,7 @@ async function launch(opts: LaunchOptions): Promise<void> {
       resume: opts.resume,
       archive: opts.archive,
       format: opts.format,
-      landed,
+      landed: landed ?? (() => false),
     });
     if (plan.applied) {
       const skipSet = new Set(plan.skip);
@@ -716,10 +980,13 @@ async function launch(opts: LaunchOptions): Promise<void> {
   done = okNames.length;
   failed = failedNames.length;
   queue = jobs;
+  if (cancelled) return;
   active = 0;
   // 本轮去重表：已成功的（含续传跳过）先占位，其余由 pump 逐个登记
   seenNames = new Set(okNames);
   running = queue.length > 0;
+  broadcast();
+  recordDebug('worker_pool_started', { plannedPages: queue.length, resumeSkipped: okNames.length });
   broadcast();
   void saveJob('running');
 
@@ -734,9 +1001,31 @@ async function launch(opts: LaunchOptions): Promise<void> {
 // 抢占启动权：**必须在任何 await 之前同步调用**。
 // 返回 false 表示已有任务在跑，或另一个 start-download / retry-failed 正在启动途中（后者正是「点两下就下两遍」的来源，光看 running 挡不住）。
 function acquireLaunch(): boolean {
-  if (running || launching) return false;
+  if (running || launching || finalizing || finishPending || inFlightJobs > 0 || activeDownloadIds.size > 0) return false;
+  cancelled = false;
   launching = true;
   return true;
+}
+
+// Web Locks already serialize download launches across tabs. Persist ownership so a different
+// gallery with the same visible filename gets its own directory, not an overwrite.
+type ZipNaming = { author: string; language: string; pageCount?: number; multipleAuthors: boolean };
+
+async function reserveZipBase(gid: number, title: string, naming: ZipNaming): Promise<string> {
+  const stem = galleryZipStem(naming.author, title, naming.language, naming.pageCount, naming.multipleAuthors);
+  const key = 'dl:zip-owner:' + stem.toLowerCase().normalize('NFC');
+  try {
+    const stored = await chrome.storage.local.get(key);
+    const owner = stored[key];
+    if (owner === gid) return 'hitomi/' + stem;
+    if (owner === undefined) {
+      await chrome.storage.local.set({ [key]: gid });
+      return 'hitomi/' + stem;
+    }
+  } catch {
+    // Without ownership metadata, isolate by ID instead of risking an overwrite.
+  }
+  return 'hitomi/' + gid + '/' + stem;
 }
 
 async function startDownload(
@@ -746,9 +1035,10 @@ async function startDownload(
   archive?: 'none' | 'zip',
   volumeMB?: number,
   galleryid?: number,
-  format?: 'webp' | 'avif'
-): Promise<void> {
-  if (!acquireLaunch()) return;
+  format?: 'webp' | 'avif',
+  naming?: ZipNaming
+): Promise<boolean> {
+  if (!acquireLaunch()) return false;
   try {
     // 无论调用方给了几项，都要读一次 settings：resume / historyLimit 只有这里能拿到
     const cfg = (await chrome.storage.local.get('settings')) as { settings?: Settings };
@@ -759,12 +1049,18 @@ async function startDownload(
     const fmt = format ?? s?.format ?? DEFAULT_SETTINGS.download.format;
     const resume = s?.resume ?? DEFAULT_SETTINGS.download.resume;
     historyLimit = clamp(Number(s?.historyLimit ?? DEFAULT_SETTINGS.download.historyLimit) || 0, 0, 100);
+    if (cancelled) return false;
     const gid = galleryid && galleryid > 0 ? galleryid : fallbackGalleryId(title);
 
-    fileCache.set(gid, { title, files, format: fmt, archive: arch, volumeMB: vol, concurrency: conc });
+    const zipBase = arch === 'zip' && naming
+      ? await reserveZipBase(gid, title, naming)
+      : undefined;
+    if (cancelled) return false;
+    fileCache.set(gid, { title, files, format: fmt, archive: arch, volumeMB: vol, concurrency: conc, zipBase });
     await launch({
       galleryid: gid,
       title,
+      zipBase,
       files,
       format: fmt,
       archive: arch,
@@ -774,6 +1070,7 @@ async function startDownload(
       baseOk: [],
       baseFailed: [],
     });
+    return !cancelled;
   } finally {
     launching = false;
   }
@@ -795,10 +1092,11 @@ async function retryFailedPages(
 
     const cfg = (await chrome.storage.local.get('settings')) as { settings?: Settings };
     historyLimit = clamp(Number(cfg.settings?.download?.historyLimit ?? DEFAULT_SETTINGS.download.historyLimit) || 0, 0, 100);
-
+    if (cancelled) return { ok: false, error: '已取消' };
     await launch({
       galleryid,
       title: cached.title,
+      zipBase: cached.zipBase,
       files: cached.files,
       format: cached.format,
       archive: cached.archive,
@@ -817,22 +1115,16 @@ async function retryFailedPages(
 }
 
 function cancelDownload(): void {
-  if (!running && !launching) return;
+  if (!running && !launching && !finalizing) return;
   cancelled = true;
   queue = [];
-  // 取消必须立刻把 running / active 归零：progress() 的 active 直接读 running，
-  // 不置 false 的话按钮永远停在「取消下载」、面板永远显示运行中，再点一次又走取消分支，
-  // 用户看到的就是「取消下载失效」。active 归零后迟到的 .then 会被 token 守卫挡掉。
   running = false;
   active = 0;
-  // 取消不是失败：上一轮可能残留的 lastError（例如某一页真的失败了）不该再挂在取消态上
   lastError = '';
-  // 取消也要立刻落一条 cancelled 记录（in-flight 请求还可能回来，但用户已经不想等了）
   void finishJob(runToken, 'cancelled');
-  void chrome.downloads
-    .search({ state: 'in_progress' })
-    .then((items) => items.forEach((i) => void chrome.downloads.cancel(i.id)))
-    .catch(() => undefined);
+  for (const controller of activeFetchControllers) controller.abort(new CancelError());
+  for (const id of activeDownloadIds) void chrome.downloads.cancel(id).catch(() => undefined);
+  recordDebug('task_cancelled');
   broadcast();
 }
 
@@ -840,33 +1132,42 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
   (window as unknown as { __heLastMsg?: string }).__heLastMsg = String(msg?.type ?? 'unknown');
   switch (msg?.type) {
     case `${CHANNEL}:start-download`:
-      void startDownload(
-        String(msg.title ?? 'untitled'),
+      if (!workerId || msg.workerId !== workerId) return false;
+      void withDownloadLock(false, () => startDownload(
+        String(msg.title ?? ''),
         (msg.files as DownloadFile[]) ?? [],
         msg.concurrency as number | undefined,
         msg.archive as 'none' | 'zip' | undefined,
         msg.volumeMB as number | undefined,
         Number(msg.galleryid) > 0 ? Number(msg.galleryid) : undefined,
-        (msg.format as 'webp' | 'avif' | undefined) ?? undefined
-      ).catch((e: unknown) => {
-        running = false;
-        lastError = e instanceof Error ? e.message : String(e);
-        broadcast();
-      });
-      sendResponse({ accepted: true });
-      return false;
+        msg.format as 'webp' | 'avif' | undefined,
+        typeof msg.author === 'string'
+          ? { author: msg.author, language: typeof msg.language === 'string' ? msg.language : '',
+              pageCount: typeof msg.pageCount === 'number' ? msg.pageCount : undefined, multipleAuthors: msg.multipleAuthors === true }
+          : undefined
+      )).then(
+        (accepted) => sendResponse({ accepted }),
+        (e: unknown) => sendResponse({ accepted: false, error: e instanceof Error ? e.message : String(e) })
+      );
+      return true;
 
     case `${CHANNEL}:retry-failed`:
-      void retryFailedPages(Number(msg.galleryid) || 0).then(
-        (r) => sendResponse(r),
-        (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })
-      );
+      if (!workerId || msg.workerId !== workerId) return false;
+      void withDownloadLock<{ ok: boolean; error?: string; retried?: number }>(
+        { ok: false, error: '已有下载任务在进行中' },
+        () => retryFailedPages(Number(msg.galleryid) || 0)
+      ).then(sendResponse, (e: unknown) => sendResponse({ ok: false, error: String(e) }));
       return true;
 
     case `${CHANNEL}:cancel-download`:
       cancelDownload();
       sendResponse({ ok: true });
       return false;
+
+    case `${CHANNEL}:download-debug-flush`:
+      if (!workerId || msg.workerId !== workerId) return false;
+      void flushDebugLog().then(() => sendResponse({ ok: true, taskId: currentTaskId }));
+      return true;
 
     case `${CHANNEL}:translate-image`:
       // 回的是**服务端画好译文的整图**（JPEG），转成 base64 才能过扩展消息。
@@ -891,7 +1192,9 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
       void translateBatch(
         (msg.texts as string[]) ?? [],
         String(msg.to ?? 'zh-Hans'),
-        (msg.provider as TranslateProvider) ?? 'auto'
+        (msg.provider as TranslateProvider) ?? 'auto',
+        4,
+        msg.purpose === 'tag' ? 'tag' : undefined
       ).then(
         (map) => sendResponse({ ok: true, map }),
         (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) })

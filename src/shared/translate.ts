@@ -111,7 +111,8 @@ export async function translateGoogle(text: string, to = 'zh-Hans'): Promise<str
 export async function translateText(
   text: string,
   to: string,
-  provider: TranslateProvider = 'auto'
+  provider: TranslateProvider = 'auto',
+  skipIndex = false
 ): Promise<string> {
   // 熔断：Bing 返回空 body + Google 被网络阻断时（本机实测 2026-10），每条文本都会白跑「拉 /translator 页面 → POST 空 → Google 失败」三次请求，
   // 列表页一次 15 个标题就是 45 次。
@@ -128,6 +129,7 @@ export async function translateText(
           : ['index', 'bing', 'google'];
   let lastErr: unknown = null;
   for (const p of order) {
+    if (p === 'index' && skipIndex) continue;
     try {
       const out =
         p === 'index'
@@ -164,13 +166,14 @@ export async function translateBatch(
   texts: string[],
   to: string,
   provider: TranslateProvider = 'auto',
-  concurrency = 4
+  concurrency = 4,
+  purpose?: 'tag'
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   // index 优先：一次请求翻完整批，省掉 N-1 次往返。失败它会自己退化成逐条并发。
   if (provider === 'index' || provider === 'auto') {
     try {
-      const map = await translateIndexBatch(texts, { to, concurrency });
+      const map = await translateIndexBatch(texts, { to, concurrency, purpose });
       const got = Object.keys(map).length;
       if (got > 0) {
         mtFailStreak = 0;
@@ -190,7 +193,8 @@ export async function translateBatch(
     while (idx < rest.length) {
       const t = rest[idx++];
       try {
-        out[t] = await translateText(t, to, provider);
+        // Tag requests already tried Index with its tag prompt; avoid the generic Index fallback.
+        out[t] = await translateText(t, to, provider, purpose === 'tag');
       } catch {
         /* 单条失败跳过，下次重试 */
       }

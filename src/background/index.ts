@@ -1,6 +1,7 @@
 import type { DownloadFile } from '../shared/types';
-import { ADBLOCK_SUBS_KEY, DEFAULT_SETTINGS, EHTAG_KEY, type EhtagCache } from '../shared/types';
-import { fromDictPayload, parseEhtagDatabase, toDictPayload } from '../shared/ehtag';
+import { ADBLOCK_SUBS_KEY, AUTO_TAG_KEY, DEFAULT_SETTINGS, EHTAG_KEY, type EhtagCache } from '../shared/types';
+import { buildTagSuggestionIndex, findTagSuggestions } from '../shared/search-suggest';
+import { ehtagLookup, fromDictPayload, parseEhtagDatabase, toDictPayload } from '../shared/ehtag';
 import { buildAdRules, adRuleIds, MAX_SUB_DOMAINS, parseSubscription } from '../shared/ads';
 import { normalizeSettings } from '../shared/settings';
 import {
@@ -359,7 +360,13 @@ let dictInflight: Promise<EhtagCache> | null = null;
 
 // 读扩展自带的捆绑词库（`dist/dict.json`，由 `tools/build-bundled-dict.mjs` 生成）。
 // 用户要求「扩展默认带词库」：首装开箱可用、断网可用，不必等一次 4 MB 的下载。
-async function loadBundledDict(): Promise<EhtagCache | null> {
+let bundledDict: Promise<EhtagCache | null> | undefined;
+
+function loadBundledDict(): Promise<EhtagCache | null> {
+  return (bundledDict ??= readBundledDict());
+}
+
+async function readBundledDict(): Promise<EhtagCache | null> {
   try {
     const res = await fetch(chrome.runtime.getURL('dict.json'), { cache: 'no-store' });
     if (!res.ok) return null;
@@ -367,6 +374,35 @@ async function loadBundledDict(): Promise<EhtagCache | null> {
   } catch {
     return null;
   }
+}
+
+// Built lazily, shared by tabs, and invalidated when a translation cache changes.
+let searchIndexRevision = 0;
+let searchIndexReady: Promise<ReturnType<typeof buildTagSuggestionIndex>> | null = null;
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && (changes[EHTAG_KEY] || changes[AUTO_TAG_KEY] || changes.translateCache)) {
+    searchIndexRevision++;
+    searchIndexReady = null;
+  }
+});
+
+function loadSearchIndex(): Promise<ReturnType<typeof buildTagSuggestionIndex>> {
+  if (!searchIndexReady) {
+    const revision = searchIndexRevision;
+    const pending: Promise<ReturnType<typeof buildTagSuggestionIndex>> = Promise.all([
+      chrome.storage.local.get([EHTAG_KEY, AUTO_TAG_KEY, 'translateCache']),
+      loadBundledDict(),
+    ]).then(([stored, bundled]) => {
+      if (revision !== searchIndexRevision) return loadSearchIndex();
+      return buildTagSuggestionIndex(stored[EHTAG_KEY] as EhtagCache | undefined, bundled, stored[AUTO_TAG_KEY], stored.translateCache);
+    }).catch((error: unknown) => {
+      if (searchIndexReady === pending) searchIndexReady = null;
+      console.warn('[hitomi-enhancer] 搜索标签缓存读取失败，将在下次重试', error);
+      return [];
+    });
+    searchIndexReady = pending;
+  }
+  return searchIndexReady;
 }
 
 async function downloadDict(): Promise<EhtagCache> {
@@ -568,19 +604,35 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, sender, send
       return true;
 
     /** 缺词补拉。content 侧翻到词库没收录的标签时发过来，fire-and-forget：那边不等结果，这一轮该机翻就机翻；词库拿回来会写 storage 触发重译。 */
+    case `${CHANNEL}:tag-suggestions`: {
+      const keyword = typeof msg.keyword === 'string' ? msg.keyword.slice(0, 129) : '';
+      const namespace = typeof msg.namespace === 'string' ? msg.namespace.slice(0, 33) : '';
+      if (!keyword || keyword.length > 128 || namespace.length > 32) {
+        sendResponse({ suggestions: [] });
+        return false;
+      }
+      void loadSearchIndex().then((index) => sendResponse({ suggestions: findTagSuggestions(index, keyword, namespace) }));
+      return true;
+    }
+
+    case `${CHANNEL}:dict-bundled-tags`: {
+      const queries: unknown[] = Array.isArray(msg.queries) ? msg.queries.slice(0, 256) : [];
+      void loadBundledDict().then((local) => sendResponse({
+        ready: local !== null,
+        labels: queries.map((value) => {
+          const q = value as { text?: unknown; ns?: unknown } | null;
+          return typeof q?.text === 'string' && q.text.length <= 256
+            ? ehtagLookup(local, q.text, typeof q.ns === 'string' ? q.ns : undefined) ?? null
+            : null;
+        }),
+      }));
+      return true;
+    }
+
     case `${CHANNEL}:dict-ensure`:
       void ensureDict().finally(() => sendResponse({ ok: true }));
       return true;
 
-    case `${CHANNEL}:start-download`:
-      // 广播即达 content 注入的 worker iframe，SW 无需转发
-      sendResponse({ accepted: true });
-      return false;
-
-    case `${CHANNEL}:cancel-download`:
-      // 广播即达 worker
-      sendResponse({ ok: true });
-      return false;
 
     case `${CHANNEL}:fetch-pages`:
       // withChars：列表页要补「角色」行（站点自己不渲染），content 侧按开关传

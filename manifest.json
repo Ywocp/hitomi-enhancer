@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hitomi 增强",
-  "version": "0.9.5",
+  "version": "0.9.24",
   "description": "页内常驻侧栏、筛选高亮、ZIP 批量下载与翻译",
   "minimum_chrome_version": "114",
   "icons": {
@@ -62,18 +62,19 @@
       "matches": ["*://*.hitomi.la/*"],
       "js": ["content.js"],
       "run_at": "document_end",
-      "all_frames": false
+      "all_frames": true
     },
     {
       "matches": ["*://*.hitomi.la/*"],
       "js": ["guard.js"],
       "run_at": "document_start",
-      "all_frames": false
+      "all_frames": true
     },
     {
       "matches": ["*://*.hitomi.la/*"],
       "js": ["probe.js"],
       "run_at": "document_start",
+      "all_frames": true,
       "world": "MAIN"
     },
     {

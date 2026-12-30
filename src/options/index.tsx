@@ -13,6 +13,7 @@ import { CHANNEL } from '../shared/types';
 import type { ConflictSummary } from '../shared/sync';
 import type { ProviderId } from '../shared/providers/types';
 import { originFromBaseUrl, originPatternOf } from '../shared/origin';
+import { DEFAULT_THEME, normalizeTheme, watchTheme } from '../shared/theme';
 
 interface Status {
   provider: ProviderId | 'off';
@@ -298,14 +299,31 @@ export function App() {
   }
 
   useEffect(() => {
-    const pick = (s: unknown): boolean =>
-      (s as { ui?: { showHints?: boolean } } | undefined)?.ui?.showHints !== false;
-    void chrome.storage.local.get('settings').then((c) => setShowHints(pick(c.settings)));
+    let revision = 0;
+    let mounted = true;
+    let enabled = true;
+    const watcher = watchTheme(DEFAULT_THEME, (dark) => document.documentElement.classList.toggle('he-dark', enabled && dark));
+    const apply = (raw: unknown): void => {
+      const current = raw as { enabled?: boolean; ui?: { showHints?: boolean; theme?: unknown } } | undefined;
+      enabled = current?.enabled !== false;
+      setShowHints(current?.ui?.showHints !== false);
+      watcher.update(normalizeTheme(current?.ui?.theme));
+    };
     const onChanged = (ch: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area === 'local' && ch.settings) setShowHints(pick(ch.settings.newValue));
+      if (area !== 'local' || !ch.settings) return;
+      revision++;
+      apply(ch.settings.newValue);
     };
     chrome.storage.onChanged.addListener(onChanged);
-    return () => chrome.storage.onChanged.removeListener(onChanged);
+    const startRevision = revision;
+    void chrome.storage.local.get('settings').then((c) => {
+      if (mounted && revision === startRevision) apply(c.settings);
+    }).catch(() => undefined);
+    return () => {
+      mounted = false;
+      watcher.dispose();
+      chrome.storage.onChanged.removeListener(onChanged);
+    };
   }, []);
 
   return (
